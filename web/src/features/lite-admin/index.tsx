@@ -297,7 +297,7 @@ export function LiteAdmin() {
     <div className='bg-background flex min-h-screen'>
       <aside className='hidden w-56 shrink-0 flex-col gap-1 border-r p-3 sm:flex'>
         <div className='mb-3 flex items-center gap-2 px-2 py-1'>
-          <img src='/whale-logo.png' alt='' className='size-6 rounded-md' />
+          <img src='/whale-girl.png' alt='' className='size-6 rounded-md' />
           <span className='text-sm font-semibold'>小虎鲸管理后台</span>
         </div>
         {(
@@ -325,7 +325,7 @@ export function LiteAdmin() {
 
       <div className='flex min-w-0 flex-1 flex-col'>
         <header className='flex items-center gap-2 border-b px-4 py-3 sm:px-6'>
-          <img src='/whale-logo.png' alt='' className='size-6 rounded-md sm:hidden' />
+          <img src='/whale-girl.png' alt='' className='size-6 rounded-md sm:hidden' />
           <span className='text-sm font-semibold sm:hidden'>小虎鲸</span>
           <div className='ml-auto'>
             <a
