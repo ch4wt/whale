@@ -4,7 +4,13 @@ import { createId } from '../../utils/id.js'
 import { ApiError, streamMessage } from '../api/client.js'
 import type { ChatModel, CreateMessageRequest } from '../api/types.js'
 import { extractFileIds, getFileErrorCode, isRetryableApiError } from '../api/errors.js'
-import { cancelUpload, describeUploadError, uploadAttachment, useUploads } from '../attachments.js'
+import {
+  cancelUpload,
+  describeUploadError,
+  resetUploads,
+  uploadAttachment,
+  useUploads,
+} from '../attachments.js'
 import { useSettings } from '../settings.js'
 import { appendBranch, getVisibleMessages, normalizeSession, selectVersion } from './branches.js'
 import * as db from './db.js'
@@ -228,7 +234,7 @@ export const retrySaveSessions = () => {
 /** 离开前先合并尚未绘制的增量；隐藏期间浏览器可能暂停动画帧。 */
 export const bindChatPersistence = () => {
   const save = () => {
-    if (get().importingHistory) {
+    if (get().importingHistory || !get().ready) {
       return
     }
     for (const [id, flush] of streamFlushes) {
@@ -287,6 +293,41 @@ const settleInterrupted = (session: Session): Session => {
         : m
     ),
   }
+}
+
+/**
+ * 切换账号或退出登录时重置全部内存会话状态、草稿与上传任务，并关闭当前 IndexedDB 连接。
+ * 同时递增 historyEpoch，确保旧账号在途的异步读取、落盘、流式回复和标题生成不会写入新账号。
+ */
+export const resetChatStore = (): void => {
+  historyEpoch += 1
+  initTask = undefined
+  for (const controller of Object.values(get().streaming)) {
+    controller.abort()
+  }
+  titleRequests.clear()
+  sessionLoads.clear()
+  sessionAccess.clear()
+  unsavedSessions.clear()
+  pendingFiles.clear()
+  deletingSessions.clear()
+  deletionTasks.clear()
+  streamFlushes.clear()
+  accessSequence = 0
+  clearAllDrafts()
+  resetUploads()
+  set({
+    ready: false,
+    initError: false,
+    importingHistory: false,
+    sessions: [],
+    sessionCache: {},
+    sessionLoadErrors: {},
+    sessionSaveErrors: {},
+    activeId: null,
+    streaming: {},
+  })
+  void db.closeDB()
 }
 
 export const initChat = (): Promise<void> => {
@@ -529,8 +570,8 @@ const removeSessionData = async (id: string): Promise<boolean> => {
     return false
   } finally {
     deletingSessions.delete(id)
-    // 删除失败时保留会话，并保存停止生成后的最新状态。
-    if (getSession(id)) {
+    // 删除失败时保留会话，并保存停止生成后的最新状态；已切账号/替换历史后跳过。
+    if (epoch === historyEpoch && getSession(id)) {
       if (get().importingHistory) {
         unsavedSessions.add(id)
       } else {
@@ -960,13 +1001,19 @@ const waitForRetry = (attempt: number, signal: AbortSignal) =>
  * 只取第一句用户内容，要求模型只输出标题本身。
  */
 const generateTitle = async (sessionId: string) => {
+  const epoch = historyEpoch
   const session = getSession(sessionId)
   if (!session) return
   const firstUser = session.messages.find((message) => message.role === 'user')
   const firstAssistant = session.messages.find((message) => message.role === 'assistant')
   const question = firstUser?.content?.trim()
   if (!question) return
-  const answer = (firstAssistant?.content ?? '').slice(0, 300)
+  const answer =
+    firstAssistant?.blocks
+      .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
+      .map((block) => block.text)
+      .join('')
+      .slice(0, 300) ?? ''
 
   const controller = new AbortController()
   try {
@@ -989,7 +1036,11 @@ const generateTitle = async (sessionId: string) => {
     )
     let text = ''
     for await (const event of events) {
-      if (event.type === 'content_block_delta' && event.delta.text) {
+      if (epoch !== historyEpoch) {
+        controller.abort()
+        return
+      }
+      if (event.type === 'content_block_delta' && event.delta.type === 'text_delta' && event.delta.text) {
         text += event.delta.text
         if (text.length > 40) {
           controller.abort()
@@ -997,6 +1048,7 @@ const generateTitle = async (sessionId: string) => {
         }
       }
     }
+    if (epoch !== historyEpoch) return
     const title = text.replace(/[\n"“”《》【】]/g, '').trim().slice(0, 14)
     if (title && !getSession(sessionId)?.title) {
       updateSession(sessionId, (value) => (value.title ? value : { ...value, title }))
@@ -1013,6 +1065,7 @@ const generateTitle = async (sessionId: string) => {
  * 服务端判定 file_id 失效时重新补传后重发，退避重试且次数有上限，超过则按原始报错收尾。
  */
 const streamReply = async (sessionId: string, initial: AssistantMessage, request: Request) => {
+  const epoch = historyEpoch
   const controller = new AbortController()
   if (!getSession(sessionId)?.title) {
     titleRequests.add(controller)
@@ -1023,6 +1076,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   const flush = () => {
     cancelAnimationFrame(frame)
     frame = 0
+    if (epoch !== historyEpoch) {
+      return
+    }
     updateReply(sessionId, reply)
   }
   streamFlushes.set(sessionId, flush)
@@ -1034,6 +1090,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
       let receivedContent = false
       try {
         const prepared = await prepareFiles(sessionId, request, controller.signal)
+        if (epoch !== historyEpoch) {
+          return
+        }
         preparing = false
         // 附件就绪后获取本轮信息；续写沿用原回答快照，重新生成的快照独立保存。
         const latestReminder = prepared.prefix
@@ -1063,6 +1122,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         )
         const blockIndexes = new Map<number, number>()
         for await (const event of events) {
+          if (epoch !== historyEpoch) {
+            return
+          }
           receivedContent ||= event.type === 'content_block_start'
           if (
             event.type === 'message_delta' &&
@@ -1084,12 +1146,15 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           }
         }
         reply = settleReply(reply, 'done', Date.now())
-        if (!getSession(sessionId)?.title && titleRequests.has(controller)) {
+        if (epoch === historyEpoch && !getSession(sessionId)?.title && titleRequests.has(controller)) {
           titleRequests.delete(controller)
           void generateTitle(sessionId)
         }
         break
       } catch (error) {
+        if (epoch !== historyEpoch) {
+          return
+        }
         if (controller.signal.aborted) {
           reply = settleReply(reply, 'stopped', Date.now())
           break
@@ -1110,6 +1175,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           reuploadInvalidatedFiles(sessionId, request, error)
         ) {
           await waitForRetry(attempt, controller.signal)
+          if (epoch !== historyEpoch) {
+            return
+          }
           if (controller.signal.aborted) {
             reply = settleReply(reply, 'stopped', Date.now())
             break
@@ -1137,14 +1205,18 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     }
   } finally {
     titleRequests.delete(controller)
-    streamFlushes.delete(sessionId)
+    if (streamFlushes.get(sessionId) === flush) {
+      streamFlushes.delete(sessionId)
+    }
     cancelAnimationFrame(frame)
-    updateReply(sessionId, reply)
-    set((state) => ({
-      streaming: Object.fromEntries(
-        Object.entries(state.streaming).filter(([id]) => id !== sessionId)
-      ),
-    }))
-    persist(sessionId)
+    if (epoch === historyEpoch) {
+      updateReply(sessionId, reply)
+      set((state) => ({
+        streaming: Object.fromEntries(
+          Object.entries(state.streaming).filter(([id]) => id !== sessionId)
+        ),
+      }))
+      persist(sessionId)
+    }
   }
 }

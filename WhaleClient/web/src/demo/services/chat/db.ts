@@ -1,6 +1,6 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
 import { toSessionSummary, type Session, type SessionSummary } from './types.js'
-import { dbName } from '../account.js'
+import { chatDbName } from '../../../gate/session.js'
 
 /** IndexedDB 存储结构版本；新增或调整存储、索引时递增。 */
 const DB_VERSION = 11
@@ -33,6 +33,23 @@ interface ChatDB extends DBSchema {
 }
 
 let dbPromise: Promise<IDBPDatabase<ChatDB>> | null = null
+let dbPromiseName: string | null = null
+
+/** 关闭并清空当前缓存的 IndexedDB 连接（切换账号或退出登录时调用）。 */
+export const closeDB = async (): Promise<void> => {
+  const pending = dbPromise
+  dbPromise = null
+  dbPromiseName = null
+  if (!pending) {
+    return
+  }
+  try {
+    const db = await pending
+    db.close()
+  } catch {
+    // 打开失败时无需关闭
+  }
+}
 
 const storedSummary = (session: Session): StoredSessionSummary => ({
   ...toSessionSummary(session),
@@ -54,13 +71,23 @@ const abortTransaction = (tx: { abort(): void }) => {
 }
 
 // 每个操作拿到连接后立即创建事务；IndexedDB 按创建顺序执行范围重叠的事务，读取总能看到之前发起的写入。
-const getDB = () =>
-  (dbPromise ??= openDB<ChatDB>(dbName(), DB_VERSION, {
+// 每次按当前账号解析库名，若账号已切换则先关闭旧连接再打开新库。
+const getDB = (): Promise<IDBPDatabase<ChatDB>> => {
+  const name = chatDbName()
+  if (dbPromise && dbPromiseName === name) {
+    return dbPromise
+  }
+  if (dbPromise) {
+    const stale = dbPromise
+    void stale.then((db) => db.close()).catch(() => {})
+  }
+  dbPromiseName = name
+  const opening = openDB<ChatDB>(name, DB_VERSION, {
     upgrade(db, _oldVersion, _newVersion, tx) {
       // 初始化当前格式需要的存储与索引，不迁移旧消息。
-      for (const name of ['sessions', 'files', 'sessionsStaging', 'filesStaging'] as const) {
-        if (!db.objectStoreNames.contains(name)) {
-          db.createObjectStore(name, { keyPath: 'id' })
+      for (const storeName of ['sessions', 'files', 'sessionsStaging', 'filesStaging'] as const) {
+        if (!db.objectStoreNames.contains(storeName)) {
+          db.createObjectStore(storeName, { keyPath: 'id' })
         }
       }
       const summaries = db.objectStoreNames.contains('sessionSummaries')
@@ -70,11 +97,30 @@ const getDB = () =>
         summaries.createIndex('fileIds', 'fileIds', { multiEntry: true })
       }
     },
+    blocking(_currentVersion, _blockedVersion, event) {
+      ;(event.target as IDBDatabase | null)?.close()
+      if (dbPromise === opening) {
+        dbPromise = null
+        dbPromiseName = null
+      }
+    },
+    terminated() {
+      if (dbPromise === opening) {
+        dbPromise = null
+        dbPromiseName = null
+      }
+    },
   }).catch((error: unknown) => {
     // 打开失败后允许界面重试，避免一直复用已拒绝的 Promise。
-    dbPromise = null
+    if (dbPromise === opening) {
+      dbPromise = null
+      dbPromiseName = null
+    }
     throw error
-  }))
+  })
+  dbPromise = opening
+  return opening
+}
 
 export const loadSessionSummaries = async (): Promise<SessionSummary[]> =>
   (await (await getDB()).getAll('sessionSummaries')).map(toSessionSummary)

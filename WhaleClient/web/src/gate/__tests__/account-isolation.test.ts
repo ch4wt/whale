@@ -1,0 +1,303 @@
+import assert from 'node:assert/strict'
+import { afterEach, beforeEach, test } from 'node:test'
+import {
+  AUTH_STORAGE_KEY,
+  loadAuth,
+  saveAvatar,
+  saveAuth,
+  updateAuthUser,
+  type StoredAuth,
+} from '../api/auth.js'
+import { ensureApiKey } from '../api/chat.js'
+import { isPinned, readPinned, togglePin } from '../pins.js'
+import {
+  SIGN_OUT_EVENT,
+  accountStorageScope,
+  chatDbName,
+  readSession,
+  rememberUser,
+  signOut,
+} from '../session.js'
+// rspack 构建期 DefinePlugin 注入的常量，单测环境补空串即可
+;(globalThis as { __API_ORIGIN__?: string }).__API_ORIGIN__ ??= ''
+const { setDraftText, useDrafts } = await import('../../demo/services/chat/drafts.js')
+const { resetChatStore, useChatStore } = await import('../../demo/services/chat/store.js')
+const { useUploads } = await import('../../demo/services/attachments.js')
+
+class MemoryStorage implements Storage {
+  private readonly data = new Map<string, string>()
+
+  get length(): number {
+    return this.data.size
+  }
+
+  clear(): void {
+    this.data.clear()
+  }
+
+  getItem(key: string): string | null {
+    return this.data.get(key) ?? null
+  }
+
+  key(index: number): string | null {
+    return [...this.data.keys()][index] ?? null
+  }
+
+  removeItem(key: string): void {
+    this.data.delete(key)
+  }
+
+  setItem(key: string, value: string): void {
+    this.data.set(key, String(value))
+  }
+}
+
+const originalGlobals = {
+  localStorage: globalThis.localStorage,
+  window: globalThis.window,
+  location: globalThis.location,
+  fetch: globalThis.fetch,
+}
+
+let events: EventTarget
+
+beforeEach(() => {
+  events = new EventTarget()
+  const storage = new MemoryStorage()
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true })
+  Object.defineProperty(globalThis, 'window', {
+    value: {
+      addEventListener: events.addEventListener.bind(events),
+      removeEventListener: events.removeEventListener.bind(events),
+      dispatchEvent: events.dispatchEvent.bind(events),
+    },
+    configurable: true,
+  })
+  Object.defineProperty(globalThis, 'location', {
+    value: { origin: 'https://chat.example.com', reload: () => {} },
+    configurable: true,
+  })
+})
+
+afterEach(() => {
+  resetChatStore()
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: originalGlobals.localStorage,
+    configurable: true,
+  })
+  Object.defineProperty(globalThis, 'window', {
+    value: originalGlobals.window,
+    configurable: true,
+  })
+  Object.defineProperty(globalThis, 'location', {
+    value: originalGlobals.location,
+    configurable: true,
+  })
+  Object.defineProperty(globalThis, 'fetch', {
+    value: originalGlobals.fetch,
+    configurable: true,
+  })
+})
+
+test('chatDbName isolates distinct accounts on the same server and stays stable across renames and re-logins', () => {
+  const userA: StoredAuth = {
+    server: 'https://api.example.com',
+    token: 'pat-a-1',
+    expiresAt: 9999999999,
+    user: { id: 101, username: 'alice' },
+  }
+  const userARenamedRelogin: StoredAuth = {
+    server: 'https://API.example.com/',
+    token: 'pat-a-2',
+    expiresAt: 9999999999,
+    user: { id: 101, username: 'alice_new' },
+  }
+  const userB: StoredAuth = {
+    server: 'https://api.example.com',
+    token: 'pat-b-1',
+    expiresAt: 9999999999,
+    user: { id: 102, username: 'testzxw' },
+  }
+  const userAOtherServer: StoredAuth = {
+    server: 'https://staging.example.com',
+    token: 'pat-a-staging',
+    expiresAt: 9999999999,
+    user: { id: 101, username: 'alice' },
+  }
+
+  const dbA = chatDbName(userA)
+  const dbARenamed = chatDbName(userARenamedRelogin)
+  const dbB = chatDbName(userB)
+  const dbAOtherServer = chatDbName(userAOtherServer)
+  const dbGuest = chatDbName(null)
+
+  assert.equal(dbA, dbARenamed)
+  assert.notEqual(dbA, dbB)
+  assert.notEqual(dbA, dbAOtherServer)
+  assert.notEqual(dbA, dbGuest)
+  assert.notEqual(dbA, 'chat-demo')
+  assert.notEqual(dbB, 'chat-demo')
+  assert.equal(dbGuest, 'whale-chat:guest')
+})
+
+test('fallback scope without user.id isolates tokens without exposing raw PAT', () => {
+  const secretToken = 'pat-very-secret-token-value'
+  const first: StoredAuth = {
+    server: 'https://api.example.com',
+    token: secretToken,
+    expiresAt: 9999999999,
+  }
+  const second: StoredAuth = {
+    server: 'https://api.example.com',
+    token: 'pat-another-secret-token',
+    expiresAt: 9999999999,
+  }
+
+  const scope1 = accountStorageScope(first)
+  const scope2 = accountStorageScope(second)
+  assert.notEqual(scope1, scope2)
+  assert.notEqual(scope1, 'guest')
+  assert.equal(scope1.includes(secretToken), false)
+})
+
+test('pinned sessions are isolated per account', () => {
+  const userA: StoredAuth = {
+    server: 'https://api.example.com',
+    token: 'pat-a',
+    expiresAt: 9999999999,
+    user: { id: 10, username: 'alice' },
+  }
+  const userB: StoredAuth = {
+    server: 'https://api.example.com',
+    token: 'pat-b',
+    expiresAt: 9999999999,
+    user: { id: 11, username: 'bob' },
+  }
+
+  saveAuth(userA)
+  assert.equal(togglePin('session-a-1'), true)
+  assert.equal(isPinned('session-a-1'), true)
+
+  saveAuth(userB)
+  assert.equal(readPinned().size, 0)
+  assert.equal(isPinned('session-a-1'), false)
+  assert.equal(togglePin('session-b-1'), true)
+
+  saveAuth(userA)
+  assert.deepEqual([...readPinned()], ['session-a-1'])
+  assert.equal(isPinned('session-b-1'), false)
+})
+
+test('updateAuthUser preserves user.id and keeps chatDbName unchanged after username change', () => {
+  saveAuth({
+    server: 'https://api.example.com',
+    token: 'pat-a',
+    expiresAt: 9999999999,
+    user: { id: 42, username: 'before' },
+  })
+  const dbBefore = chatDbName()
+
+  const updated = updateAuthUser({ username: 'after' })
+  assert.equal(updated?.user?.id, 42)
+  assert.equal(updated?.user?.username, 'after')
+  assert.equal(chatDbName(), dbBefore)
+  assert.equal(readSession()?.username, 'after')
+})
+
+test('ensureApiKey does not reuse a cached API key belonging to a different userId on the same server', async () => {
+  localStorage.setItem(
+    'whaleclient:apikey',
+    JSON.stringify({ server: 'https://api.example.com', userId: 10, key: 'sk-user-10' })
+  )
+
+  const requestedUrls: string[] = []
+  Object.defineProperty(globalThis, 'fetch', {
+    value: async (input: string | URL) => {
+      const url = String(input)
+      requestedUrls.push(url)
+      if (url.endsWith('/api/token/?p=1&page_size=100')) {
+        return new Response(
+          JSON.stringify({ success: true, data: [{ id: 7, name: 'WhaleClient Web', status: 1 }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }
+      if (url.endsWith('/api/token/7/key')) {
+        return new Response(JSON.stringify({ success: true, data: { key: 'sk-user-11' } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      throw new Error(`Unexpected fetch: ${url}`)
+    },
+    configurable: true,
+  })
+
+  const keyForB = await ensureApiKey({
+    server: 'https://api.example.com',
+    token: 'pat-b',
+    expiresAt: 9999999999,
+    user: { id: 11, username: 'bob' },
+  })
+
+  assert.equal(keyForB, 'sk-user-11')
+  assert.equal(requestedUrls.length, 2)
+})
+
+test('signOut dispatches signout cleanup before clearing auth and resets chat store, drafts, and uploads', () => {
+  saveAuth({
+    server: 'https://api.example.com',
+    token: 'pat-a',
+    expiresAt: 9999999999,
+    user: { id: 10, username: 'alice' },
+  })
+  rememberUser('alice')
+  saveAvatar('/avatars/alice.png')
+  localStorage.setItem('whaleclient:apikey', JSON.stringify({ server: 'https://api.example.com', userId: 10, key: 'sk-a' }))
+  localStorage.setItem('chat-demo:api-key', 'sk-a')
+
+  const streamController = new AbortController()
+  useChatStore.setState({
+    ready: true,
+    sessions: [{ id: 's1', title: 'Old chat', createdAt: 1, updatedAt: 2 }],
+    sessionCache: {
+      s1: { id: 's1', title: 'Old chat', createdAt: 1, updatedAt: 2, messages: [], rootMessageId: null },
+    },
+    activeId: 's1',
+    streaming: { s1: streamController },
+  })
+  setDraftText('s1', 'unsent message')
+  useUploads.setState({ tasks: { f1: { status: 'done', serverId: 'srv-1' } } })
+
+  let authPresentDuringSignOutEvent = false
+  let reloaded = false
+  Object.defineProperty(globalThis, 'location', {
+    value: {
+      origin: 'https://chat.example.com',
+      reload: () => {
+        reloaded = true
+      },
+    },
+    configurable: true,
+  })
+  window.addEventListener(SIGN_OUT_EVENT, () => {
+    authPresentDuringSignOutEvent = Boolean(localStorage.getItem(AUTH_STORAGE_KEY))
+    resetChatStore()
+  })
+
+  signOut()
+
+  assert.equal(authPresentDuringSignOutEvent, true)
+  assert.equal(reloaded, true)
+  assert.equal(streamController.signal.aborted, true)
+  assert.equal(loadAuth(), null)
+  assert.equal(localStorage.getItem('whaleclient:user'), null)
+  assert.equal(localStorage.getItem('whaleclient:avatar'), null)
+  assert.equal(localStorage.getItem('whaleclient:apikey'), null)
+  assert.equal(localStorage.getItem('chat-demo:api-key'), null)
+  assert.equal(useChatStore.getState().ready, false)
+  assert.deepEqual(useChatStore.getState().sessions, [])
+  assert.deepEqual(useChatStore.getState().sessionCache, {})
+  assert.equal(useChatStore.getState().activeId, null)
+  assert.equal(useDrafts.getState().drafts.size, 0)
+  assert.deepEqual(useUploads.getState().tasks, {})
+})

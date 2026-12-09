@@ -6,6 +6,7 @@ import {
   loadAuth,
   readAvatar,
   saveAvatar,
+  updateAuthUser,
   updateUsername,
   uploadAvatar,
 } from '../api/auth.js'
@@ -55,6 +56,7 @@ export const AccountDialog = ({ onClose }: { onClose: () => void }) => {
       await updateUsername(auth, nameDraft.trim())
       const nextName = nameDraft.trim()
       rememberUser(nextName)
+      updateAuthUser({ username: nextName })
       setProfile((prev) => ({ ...(prev ?? {}), username: nextName }))
       window.dispatchEvent(new Event('whaleclient:user'))
       setMessage('用户名已更新')

@@ -11,19 +11,26 @@ type TokenList = TokenRow[] | { items?: TokenRow[]; data?: TokenRow[] }
 const rows = (list: TokenList): TokenRow[] =>
   Array.isArray(list) ? list : (list.items ?? list.data ?? [])
 
-const cachedKey = (server: string): string | null => {
+const cachedKey = (auth: StoredAuth): string | null => {
   try {
     const raw = localStorage.getItem(KEY_STORAGE)
     if (!raw) return null
-    const parsed = JSON.parse(raw) as { server: string; key: string }
-    return parsed.server === server ? parsed.key : null
+    const parsed = JSON.parse(raw) as { server?: string; userId?: number; key?: string }
+    if (!parsed.key || parsed.server !== auth.server) return null
+    const expectedUserId = auth.user?.id
+    if (expectedUserId != null && parsed.userId !== expectedUserId) return null
+    if (expectedUserId == null && parsed.userId != null) return null
+    return parsed.key
   } catch {
     return null
   }
 }
 
-const rememberKey = (server: string, key: string): void => {
-  localStorage.setItem(KEY_STORAGE, JSON.stringify({ server, key }))
+const rememberKey = (auth: StoredAuth, key: string): void => {
+  localStorage.setItem(
+    KEY_STORAGE,
+    JSON.stringify({ server: auth.server, userId: auth.user?.id, key })
+  )
 }
 
 /** 换账号登录前清掉上个账号缓存的 Key，否则会拿别人的 Key 聊天 */
@@ -33,7 +40,7 @@ export const forgetApiKey = (): void => {
 
 /** 找到或创建一个 API Key；PAT 需要 api_key:read / reveal / write 三个权限 */
 export const ensureApiKey = async (auth: StoredAuth): Promise<string> => {
-  const cached = cachedKey(auth.server)
+  const cached = cachedKey(auth)
   if (cached) return cached
 
   const list = await request<TokenList>(auth.server, '/api/token/?p=1&page_size=100', {
@@ -46,7 +53,7 @@ export const ensureApiKey = async (auth: StoredAuth): Promise<string> => {
       method: 'POST',
       bearer: auth.token,
     })
-    rememberKey(auth.server, revealed.key)
+    rememberKey(auth, revealed.key)
     return revealed.key
   }
 
@@ -75,7 +82,7 @@ export const ensureApiKey = async (auth: StoredAuth): Promise<string> => {
     method: 'POST',
     bearer: auth.token,
   })
-  rememberKey(auth.server, revealed.key)
+  rememberKey(auth, revealed.key)
   return revealed.key
 }
 

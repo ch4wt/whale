@@ -18,11 +18,19 @@ export const PAT_SCOPES = [
 ]
 const PAT_LIFETIME_SECONDS = 90 * 24 * 3600
 
+export type AuthUser = {
+  id?: number
+  username?: string
+  display_name?: string
+  avatar?: string
+  quota?: number
+}
+
 export type StoredAuth = {
   server: string
   token: string
   expiresAt: number
-  user?: { id?: number; username?: string; display_name?: string; quota?: number }
+  user?: AuthUser
   /** 没有长期令牌，只缓存了 API Key（见 keyOnlyAuth）：能聊天，不能调管理接口 */
   keyOnly?: boolean
   /** PAT 的权限；旧版本登录保存的凭证没有这个字段 */
@@ -32,7 +40,18 @@ export type StoredAuth = {
 /** 旧凭证不记录 scopes，一律视为没有，需要重新登录换新 PAT */
 export const hasScope = (auth: StoredAuth, scope: string): boolean => Boolean(auth.scopes?.includes(scope))
 
-const STORAGE_KEY = 'whaleclient:auth'
+export const AUTH_STORAGE_KEY = 'whaleclient:auth'
+
+const pickAuthUser = (raw: AuthUser | null | undefined): AuthUser | undefined => {
+  if (!raw) return undefined
+  const user: AuthUser = {}
+  if (typeof raw.id === 'number' && Number.isFinite(raw.id) && raw.id > 0) user.id = raw.id
+  if (typeof raw.username === 'string' && raw.username.trim()) user.username = raw.username.trim()
+  if (typeof raw.display_name === 'string' && raw.display_name.trim()) {
+    user.display_name = raw.display_name.trim()
+  }
+  return Object.keys(user).length > 0 ? user : undefined
+}
 
 /** 删除本客户端遗留的访问令牌（只按名称前缀匹配，不动别的客户端） */
 const pruneOldTokens = async (server: string, sessionToken: string): Promise<void> => {
@@ -54,7 +73,7 @@ const pruneOldTokens = async (server: string, sessionToken: string): Promise<voi
 
 export const loadAuth = (): StoredAuth | null => {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
+    const raw = localStorage.getItem(AUTH_STORAGE_KEY)
     return raw ? (JSON.parse(raw) as StoredAuth) : null
   } catch {
     return null
@@ -62,11 +81,21 @@ export const loadAuth = (): StoredAuth | null => {
 }
 
 export const saveAuth = (auth: StoredAuth): void => {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(auth))
+  localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(auth))
+}
+
+/** 合并更新本地凭证中的用户元数据（保留稳定 id，供分库与展示使用） */
+export const updateAuthUser = (patch: AuthUser): StoredAuth | null => {
+  const current = loadAuth()
+  if (!current) return null
+  const merged = pickAuthUser({ ...current.user, ...patch })
+  const next: StoredAuth = { ...current, user: merged }
+  saveAuth(next)
+  return next
 }
 
 export const clearAuth = (): void => {
-  localStorage.removeItem(STORAGE_KEY)
+  localStorage.removeItem(AUTH_STORAGE_KEY)
   // 头像缓存跟账号走，换账号登录不能沿用上一个人的
   localStorage.removeItem(AVATAR_KEY)
 }
@@ -98,10 +127,11 @@ type LoginResponse = {
   require_verification?: boolean
   flow_token?: string
   methods?: { method: string; available: boolean }[]
+  user?: AuthUser
 }
 
 /** 拿到临时会话、还没换成长期令牌时的中间状态 */
-export type PendingSession = { server: string; sessionToken: string }
+export type PendingSession = { server: string; sessionToken: string; user?: AuthUser }
 
 /**
  * 登录的下一步：
@@ -175,7 +205,10 @@ const afterLogin = async (server: string, result: LoginResponse, password: strin
     return { kind: 'loginCode', flowToken: result.flow_token }
   }
   if (!result.access_token) throw new ApiError('登录响应缺少 access_token')
-  return exchangeSession({ server, sessionToken: result.access_token }, password)
+  return exchangeSession(
+    { server, sessionToken: result.access_token, user: pickAuthUser(result.user) },
+    password
+  )
 }
 
 /**
@@ -205,6 +238,18 @@ const exchangeSession = async (pending: PendingSession, password: string | null)
   return { kind: 'done', auth: await keyOnlyAuth(pending) }
 }
 
+const resolvePendingUser = async (pending: PendingSession): Promise<AuthUser | undefined> => {
+  if (typeof pending.user?.id === 'number' && Number.isFinite(pending.user.id) && pending.user.id > 0) {
+    return pending.user
+  }
+  const fetched = await fetchSelf({
+    server: pending.server,
+    token: pending.sessionToken,
+    expiresAt: 0,
+  }).catch(() => undefined)
+  return pickAuthUser({ ...pending.user, ...fetched })
+}
+
 const createAccessToken = async (pending: PendingSession, verification: Record<string, unknown>): Promise<StoredAuth> => {
   const { server, sessionToken } = pending
   // 安全证明绑定了这组 scopes 和过期时间，两个请求必须一致
@@ -228,19 +273,23 @@ const createAccessToken = async (pending: PendingSession, verification: Record<s
     json: { name: `小虎鲸 Web · ${navigator.platform || 'browser'}`, scopes, expires_at: expiresAt },
   })
 
+  const user = await resolvePendingUser(pending)
   await endSession(pending)
   forgetApiKey()
-  const auth: StoredAuth = { server, token: created.token, expiresAt, scopes }
+  localStorage.removeItem(AVATAR_KEY)
+  const auth: StoredAuth = { server, token: created.token, expiresAt, scopes, user }
   saveAuth(auth)
   return auth
 }
 
-/** 无法创建 PAT 时，趁临时会话还有效取到 API Key 并缓存，然后注销会话 */
+/** 无法创建 PAT 时，趁临时会话还有效取到 API Key 与用户标识并缓存，然后注销会话 */
 const keyOnlyAuth = async (pending: PendingSession): Promise<StoredAuth> => {
   forgetApiKey()
-  await ensureApiKey({ server: pending.server, token: pending.sessionToken, expiresAt: 0 })
+  localStorage.removeItem(AVATAR_KEY)
+  const user = await resolvePendingUser(pending)
+  await ensureApiKey({ server: pending.server, token: pending.sessionToken, expiresAt: 0, user })
   await endSession(pending)
-  const auth: StoredAuth = { server: pending.server, token: '', expiresAt: 0, keyOnly: true }
+  const auth: StoredAuth = { server: pending.server, token: '', expiresAt: 0, keyOnly: true, user }
   saveAuth(auth)
   return auth
 }

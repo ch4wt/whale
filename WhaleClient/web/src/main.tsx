@@ -4,7 +4,7 @@ import { App as DemoApp } from './demo/app/App.js'
 import { setupTheme } from './demo/app/theme.js'
 import { ensureKatex } from './demo/services/markdown/katex.js'
 import { setApiKey } from './demo/services/settings.js'
-import { sendMessage, useChatStore } from './demo/services/chat/store.js'
+import { resetChatStore, sendMessage, useChatStore } from './demo/services/chat/store.js'
 import { setDraftText } from './demo/services/chat/drafts.js'
 import './demo/app/theme.css'
 import './demo/app/global.css'
@@ -12,8 +12,20 @@ import './demo/app/global.css'
 setupTheme()
 ensureKatex()
 import { ensureApiKey } from './gate/api/chat.js'
-import { fetchSelf, loadAuth, type StoredAuth } from './gate/api/auth.js'
-import { rememberUser } from './gate/session.js'
+import {
+  AUTH_STORAGE_KEY,
+  fetchSelf,
+  loadAuth,
+  updateAuthUser,
+  type StoredAuth,
+} from './gate/api/auth.js'
+import {
+  SIGN_OUT_EVENT,
+  accountStorageScope,
+  hasStableUserId,
+  rememberUser,
+  signOut,
+} from './gate/session.js'
 import { Landing } from './gate/views/Landing.js'
 import { Usage } from './gate/views/Usage.js'
 import { Login } from './gate/views/Login.js'
@@ -68,28 +80,88 @@ const Root = () => {
     return initial
   })
   const [error, setError] = useState('')
+  const [prepAttempt, setPrepAttempt] = useState(0)
+
+  const needsUserIdentity = Boolean(!demo && auth && !auth.keyOnly && !hasStableUserId(auth))
+  const chatScope = demo ? 'demo' : accountStorageScope(auth)
+
+  // 同标签页退出登录，以及其他标签页切换/退出账号时，立即清理内存态与 IndexedDB 连接
+  useEffect(() => {
+    const onSignOut = () => {
+      resetChatStore()
+      setApiKey(null)
+    }
+    const onStorage = (event: StorageEvent) => {
+      if (demo || (event.key !== AUTH_STORAGE_KEY && event.key !== null)) return
+      const nextAuth = loadAuth()
+      if (accountStorageScope(nextAuth) !== chatScope) {
+        resetChatStore()
+        setApiKey(null)
+        setKey(null)
+        setError('')
+        setAuth(nextAuth)
+      }
+    }
+    window.addEventListener(SIGN_OUT_EVENT, onSignOut)
+    window.addEventListener('storage', onStorage)
+    return () => {
+      window.removeEventListener(SIGN_OUT_EVENT, onSignOut)
+      window.removeEventListener('storage', onStorage)
+    }
+  }, [chatScope, demo])
 
   useEffect(() => {
-    if (!auth || key) return
+    if (!auth || demo || (key && !needsUserIdentity)) return
     let alive = true
-    ensureApiKey(auth)
-      .then(async (value) => {
-        if (!alive) return
+    setError('')
+    ;(async () => {
+      let resolvedAuth = auth
+      if (!auth.keyOnly && (!hasStableUserId(auth) || !key)) {
         try {
           const self = await fetchSelf(auth)
-          if (self?.username) rememberUser(self.username)
-        } catch {
-          // 拿不到用户信息不影响使用
+          if (!alive) return
+          if (self) {
+            resolvedAuth = updateAuthUser(self) ?? { ...auth, user: { ...auth.user, ...self } }
+            if (self.username) rememberUser(self.username)
+          }
+        } catch (err) {
+          if (!alive) return
+          if (needsUserIdentity) {
+            setError((err as Error).message)
+            return
+          }
         }
-        localStorage.setItem(KEY_STORAGE, value)
-        setApiKey(value)
-        setKey(value)
-      })
-      .catch((e) => alive && setError((e as Error).message))
+      }
+      if (!alive) return
+      if (needsUserIdentity && !hasStableUserId(resolvedAuth)) {
+        setError('获取用户信息失败，请重新登录')
+        return
+      }
+      const apiKey = key ?? (await ensureApiKey(resolvedAuth))
+      if (!alive) return
+      localStorage.setItem(KEY_STORAGE, apiKey)
+      setApiKey(apiKey)
+      if (resolvedAuth !== auth) {
+        setAuth(resolvedAuth)
+      }
+      setKey(apiKey)
+    })().catch((e) => alive && setError((e as Error).message))
     return () => {
       alive = false
     }
-  }, [auth, key])
+  }, [auth, demo, key, needsUserIdentity, prepAttempt])
+
+  const handleLoginDone = (value: StoredAuth) => {
+    resetChatStore()
+    localStorage.removeItem(KEY_STORAGE)
+    setApiKey(null)
+    setKey(null)
+    setError('')
+    if (value.user?.username) {
+      rememberUser(value.user.username)
+    }
+    setAuth(value)
+  }
 
   if ((route === '#usage' || route === '#billing') && auth) {
     return <Usage />
@@ -97,26 +169,19 @@ const Root = () => {
 
   // 未登录看用量：先登录，登录后自动停在本页
   if (route === '#usage') {
-    return (
-      <Login
-        onDone={(value) => {
-          localStorage.removeItem(KEY_STORAGE)
-          setAuth(value)
-        }}
-      />
-    )
+    return <Login onDone={handleLoginDone} />
   }
 
-  if (route === '#chat' && auth && key) {
+  if (route === '#chat' && auth && key && !needsUserIdentity) {
     return (
       <>
         <AutoSend />
-        <DemoApp />
+        <DemoApp key={chatScope} />
       </>
     )
   }
 
-  if (route === '#chat' && auth && !key) {
+  if (route === '#chat' && auth) {
     return (
       <div className="login">
         <div className="login-card">
@@ -124,7 +189,23 @@ const Root = () => {
             <img className="brand-logo" src="brand-avatar.png" alt="" />
             <div className="brand-name">小虎鲸</div>
           </div>
-          {error ? <div className="error">{error}</div> : <div className="notice">正在准备…</div>}
+          {error ? (
+            <>
+              <div className="error">{error}</div>
+              <button
+                type="button"
+                className="primary"
+                onClick={() => setPrepAttempt((value) => value + 1)}
+              >
+                重试
+              </button>
+              <button type="button" className="link-button" onClick={signOut}>
+                重新登录
+              </button>
+            </>
+          ) : (
+            <div className="notice">正在准备…</div>
+          )}
         </div>
       </div>
     )
@@ -132,17 +213,10 @@ const Root = () => {
 
   // 首页：只要不在 #chat，就先看首页
   if (route !== '#chat') {
-    return <Landing signedIn={Boolean(auth)} />
+    return <Landing />
   }
 
-  return (
-    <Login
-      onDone={(value) => {
-        localStorage.removeItem(KEY_STORAGE)
-        setAuth(value)
-      }}
-    />
-  )
+  return <Login onDone={handleLoginDone} />
 }
 
 createRoot(document.getElementById('root') as HTMLElement).render(<Root />)
