@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting"
@@ -463,15 +464,16 @@ func SavePlatformKey(c *gin.Context) {
 	if req.Status == 0 {
 		req.Status = 1
 	}
-	baseURL := req.BaseURL
+	baseURL := strings.TrimRight(strings.TrimSpace(req.BaseURL), "/")
 	channel := model.Channel{
-		Id:      req.Id,
-		Name:    req.Name,
-		Type:    1,
-		BaseURL: &baseURL,
-		Status:  req.Status,
-		Models:  "deepseek-chat,deepseek-reasoner,deepseek-flash,deepseek-v4-flash",
-		Group:   "default",
+		Id:          req.Id,
+		Name:        req.Name,
+		Type:        constant.ChannelTypeDeepSeek,
+		BaseURL:     &baseURL,
+		Status:      req.Status,
+		Models:      "deepseek-chat,deepseek-reasoner,deepseek-flash,deepseek-v4-flash,deepseek-v4-pro",
+		Group:       "default",
+		CreatedTime: common.GetTimestamp(),
 	}
 	if req.Key != "" {
 		channel.Key = req.Key
@@ -481,13 +483,14 @@ func SavePlatformKey(c *gin.Context) {
 			common.ApiErrorT(c, "Key 不能为空")
 			return
 		}
-		if err := model.DB.Create(&channel).Error; err != nil {
+		if err := model.BatchInsertChannels([]model.Channel{channel}); err != nil {
 			common.ApiError(c, err)
 			return
 		}
 	} else {
 		updates := map[string]any{
 			"name":     req.Name,
+			"type":     constant.ChannelTypeDeepSeek,
 			"base_url": baseURL,
 			"status":   req.Status,
 		}
@@ -498,7 +501,14 @@ func SavePlatformKey(c *gin.Context) {
 			common.ApiError(c, err)
 			return
 		}
+		if updated, err := model.GetChannelById(req.Id, false); err == nil && updated != nil {
+			if err := updated.UpdateAbilities(nil); err != nil {
+				common.ApiError(c, err)
+				return
+			}
+		}
 	}
+	model.InitChannelCache()
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": ""})
 }
 
@@ -509,10 +519,12 @@ func DeletePlatformKey(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	if err := model.DB.Delete(&model.Channel{}, id).Error; err != nil {
+	channel := model.Channel{Id: id}
+	if err := channel.Delete(); err != nil {
 		common.ApiError(c, err)
 		return
 	}
+	model.InitChannelCache()
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": ""})
 }
 

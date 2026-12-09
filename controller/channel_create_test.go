@@ -3,14 +3,17 @@ package controller
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -257,4 +260,76 @@ func TestAddChannelPanicRollsBackWithoutSuccess(t *testing.T) {
 	require.NoError(t, database.Model(&model.Ability{}).Count(&abilities).Error)
 	assert.Zero(t, channels)
 	assert.Zero(t, abilities)
+}
+
+func TestSaveAndDeletePlatformKeyUsesDeepSeekChannel(t *testing.T) {
+	setupChannelCreateTest(t)
+	gin.SetMode(gin.TestMode)
+
+	callSave := func(body string) *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(recorder)
+		ctx.Request = httptest.NewRequest(http.MethodPost, "/api/user/platform/keys", strings.NewReader(body))
+		ctx.Request.Header.Set("Content-Type", "application/json")
+		SavePlatformKey(ctx)
+		return recorder
+	}
+
+	// Creating a new platform key must use DeepSeek channel type and populate abilities.
+	createResp := callSave(`{"name":"ds-primary","base_url":"https://api.deepseek.com/","key":"sk-ds-test","status":1}`)
+	require.Equal(t, http.StatusOK, createResp.Code)
+	var createResult map[string]any
+	require.NoError(t, common.Unmarshal(createResp.Body.Bytes(), &createResult))
+	require.Equal(t, true, createResult["success"])
+
+	var created model.Channel
+	require.NoError(t, model.DB.Where("name = ?", "ds-primary").First(&created).Error)
+	assert.Equal(t, constant.ChannelTypeDeepSeek, created.Type)
+	require.NotNil(t, created.BaseURL)
+	assert.Equal(t, "https://api.deepseek.com", *created.BaseURL)
+
+	var flashAbilityCount int64
+	require.NoError(t, model.DB.Model(&model.Ability{}).Where("channel_id = ? AND model = ?", created.Id, "deepseek-flash").Count(&flashAbilityCount).Error)
+	assert.Equal(t, int64(1), flashAbilityCount)
+
+	// Editing a legacy channel that was previously saved with OpenAI type (1) must repair it to DeepSeek (43).
+	legacyBase := "https://api.deepseek.com"
+	legacy := model.Channel{
+		Name:    "ds-legacy",
+		Type:    constant.ChannelTypeOpenAI,
+		Key:     "sk-ds-legacy",
+		BaseURL: &legacyBase,
+		Status:  1,
+		Models:  "deepseek-flash",
+		Group:   "default",
+	}
+	require.NoError(t, model.DB.Create(&legacy).Error)
+
+	editBody := fmt.Sprintf(`{"id":%d,"name":"ds-legacy","base_url":"https://api.deepseek.com/","status":1}`, legacy.Id)
+	editResp := callSave(editBody)
+	require.Equal(t, http.StatusOK, editResp.Code)
+
+	var repaired model.Channel
+	require.NoError(t, model.DB.First(&repaired, legacy.Id).Error)
+	assert.Equal(t, constant.ChannelTypeDeepSeek, repaired.Type)
+	require.NotNil(t, repaired.BaseURL)
+	assert.Equal(t, "https://api.deepseek.com", *repaired.BaseURL)
+
+	var repairedAbilityCount int64
+	require.NoError(t, model.DB.Model(&model.Ability{}).Where("channel_id = ? AND model = ?", legacy.Id, "deepseek-flash").Count(&repairedAbilityCount).Error)
+	assert.Equal(t, int64(1), repairedAbilityCount)
+
+	// Deleting a platform key must remove both the channel and its abilities.
+	deleteRecorder := httptest.NewRecorder()
+	deleteCtx, _ := gin.CreateTestContext(deleteRecorder)
+	deleteCtx.Params = gin.Params{{Key: "id", Value: strconv.Itoa(created.Id)}}
+	deleteCtx.Request = httptest.NewRequest(http.MethodDelete, "/api/user/platform/keys/"+strconv.Itoa(created.Id), nil)
+	DeletePlatformKey(deleteCtx)
+	require.Equal(t, http.StatusOK, deleteRecorder.Code)
+
+	var remainingChannels, remainingAbilities int64
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", created.Id).Count(&remainingChannels).Error)
+	require.NoError(t, model.DB.Model(&model.Ability{}).Where("channel_id = ?", created.Id).Count(&remainingAbilities).Error)
+	assert.Zero(t, remainingChannels)
+	assert.Zero(t, remainingAbilities)
 }
