@@ -131,6 +131,7 @@ type ClaudeMessageSource struct {
 	MediaType string `json:"media_type,omitempty"`
 	Data      any    `json:"data,omitempty"`
 	Url       string `json:"url,omitempty"`
+	FileId    string `json:"file_id,omitempty"`
 }
 
 type ClaudeMessage struct {
@@ -243,6 +244,7 @@ type ClaudeRequest struct {
 	Stream            *bool           `json:"stream,omitempty"`
 	Tools             any             `json:"tools,omitempty"`
 	Safeguards        json.RawMessage `json:"safeguards,omitempty"`
+	SafetyCheck       json.RawMessage `json:"safety_check,omitempty"`
 	ContextManagement json.RawMessage `json:"context_management,omitempty"`
 	OutputConfig      json.RawMessage `json:"output_config,omitempty"`
 	OutputFormat      json.RawMessage `json:"output_format,omitempty"`
