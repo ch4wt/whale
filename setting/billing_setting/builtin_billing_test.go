@@ -209,4 +209,18 @@ func TestDeepSeekBuiltinBilling(t *testing.T) {
 		assert.Equal(t, billingexpr.BillingUnitRequest, result.BillingUnit, model)
 		assert.Equal(t, 375, result.ActualQuotaAfterGroup, model)
 	}
+	asrExpr, ok := billing_setting.GetBillingExpr("deepseek-asr")
+	require.True(t, ok)
+	for _, tc := range []struct {
+		seconds int
+		quota   int
+	}{
+		{1, 16},
+		{4, 64},
+		{60, 967},
+		{120, 1933},
+	} {
+		result := quota(asrExpr, &dto.Usage{PromptTokens: tc.seconds, TotalTokens: tc.seconds})
+		assert.Equal(t, tc.quota, result.ActualQuotaAfterGroup, "seconds=%d", tc.seconds)
+	}
 }

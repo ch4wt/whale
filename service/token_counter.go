@@ -64,6 +64,20 @@ func CountRequestToken(c *gin.Context, meta *types.TokenCountMeta, info *relayco
 	if info.RelayFormat == types.RelayFormatOpenAIRealtime {
 		return 0, nil
 	}
+	if info.RelayMode == constant2.RelayModeToolsASR {
+		asrReq, ok := info.Request.(*dto.DeepSeekToolsASRRequest)
+		if !ok || asrReq == nil {
+			return 0, nil
+		}
+		duration := asrReq.AudioDurationSec
+		if math.IsNaN(duration) || math.IsInf(duration, 0) || duration <= 0 {
+			return 0, nil
+		}
+		if duration > 120 {
+			duration = 120
+		}
+		return common.QuotaRound(math.Ceil(duration)), nil
+	}
 	if info.RelayMode == constant2.RelayModeAudioTranscription || info.RelayMode == constant2.RelayModeAudioTranslation {
 		multiForm, err := common.ParseMultipartFormReusable(c)
 		if err != nil {

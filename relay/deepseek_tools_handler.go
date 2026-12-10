@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -19,10 +21,10 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// DeepSeekToolsHelper relays the DeepSeek Search and Fetch APIs like
-// /v1/alpha/search: the raw body is forwarded, the response is returned
-// unchanged, and the call is billed at the routing name's request price with
-// no tokens.
+// DeepSeekToolsHelper relays the DeepSeek Search, Fetch, and ASR APIs:
+// Search/Fetch forward raw JSON and settle at their per-request price;
+// ASR forwards raw multipart/form-data preserving the boundary and settles
+// by clamped billed seconds (ceil(duration_ms/1000)).
 func DeepSeekToolsHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
 	info.InitChannelMeta(c)
 
@@ -37,6 +39,10 @@ func DeepSeekToolsHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIErr
 			fmt.Errorf("channel does not support %s", c.Request.URL.Path),
 			types.ErrorCodeInvalidRequest,
 		)
+	}
+
+	if info.RelayMode == relayconstant.RelayModeToolsASR {
+		return deepSeekToolsASRHelper(c, info)
 	}
 
 	request, ok := info.Request.(*dto.DeepSeekToolsRequest)
@@ -124,4 +130,97 @@ func DeepSeekToolsHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIErr
 
 	service.PostTextConsumeQuota(c, info, &dto.Usage{}, nil)
 	return nil
+}
+
+func deepSeekToolsASRHelper(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
+	request, ok := info.Request.(*dto.DeepSeekToolsASRRequest)
+	if !ok {
+		return types.NewErrorWithStatusCode(
+			fmt.Errorf("invalid request type, expected *dto.DeepSeekToolsASRRequest, got %T", info.Request),
+			types.ErrorCodeInvalidRequest,
+			http.StatusBadRequest,
+			types.ErrOptionWithSkipRetry(),
+		)
+	}
+
+	if err := helper.ModelMappedHelper(c, info, request); err != nil {
+		return types.NewError(err, types.ErrorCodeChannelModelMappedError, types.ErrOptionWithSkipRetry())
+	}
+
+	storage, err := common.GetBodyStorage(c)
+	if err != nil {
+		return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
+	body := common.NewReplayableBodyReader(storage)
+
+	adaptor := GetAdaptor(info.ApiType)
+	if adaptor == nil {
+		return types.NewError(fmt.Errorf("invalid api type: %d", info.ApiType), types.ErrorCodeInvalidApiType, types.ErrOptionWithSkipRetry())
+	}
+	adaptor.Init(info)
+
+	resp, err := adaptor.DoRequest(c, info, body)
+	if err != nil {
+		return types.NewOpenAIError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
+	}
+
+	statusCodeMappingStr := c.GetString("status_code_mapping")
+	httpResp, ok := resp.(*http.Response)
+	if !ok || httpResp == nil {
+		return types.NewOpenAIError(errors.New("invalid http response"), types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
+	}
+	defer httpResp.Body.Close()
+
+	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
+		newAPIError := service.RelayErrorHandler(c.Request.Context(), httpResp, false)
+		service.ResetStatusCode(newAPIError, statusCodeMappingStr)
+		return newAPIError
+	}
+
+	responseBody, err := io.ReadAll(httpResp.Body)
+	if err != nil {
+		return types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError, types.ErrOptionWithSkipRetry())
+	}
+	service.IOCopyBytesGracefully(c, httpResp, responseBody)
+
+	billedSec := resolveDeepSeekASRBilledSeconds(responseBody, request.AudioDurationSec)
+	if billedSec <= 0 {
+		if info.Billing != nil {
+			info.Billing.Refund(c)
+		}
+		return nil
+	}
+
+	service.PostTextConsumeQuota(c, info, &dto.Usage{
+		PromptTokens: billedSec,
+		TotalTokens:  billedSec,
+	}, nil)
+	return nil
+}
+
+// resolveDeepSeekASRBilledSeconds derives billed seconds from DeepSeek's
+// duration_ms response field, clamped to [0, DeepSeekASRMaxDurationMs],
+// falling back to the validated request duration when absent or non-numeric.
+func resolveDeepSeekASRBilledSeconds(responseBody []byte, fallbackSec float64) int {
+	res := ojson.GetBytes(responseBody, "duration_ms")
+	if res.Exists() && res.Type == ojson.Number {
+		ms := res.Float()
+		if !math.IsNaN(ms) {
+			if ms <= 0 {
+				return 0
+			}
+			maxMs := float64(helper.DeepSeekASRMaxDurationMs)
+			if ms > maxMs {
+				ms = maxMs
+			}
+			return common.QuotaRound(math.Ceil(ms / 1000.0))
+		}
+	}
+	if math.IsNaN(fallbackSec) || math.IsInf(fallbackSec, 0) || fallbackSec <= 0 {
+		return 0
+	}
+	if fallbackSec > helper.DeepSeekASRMaxDurationSeconds {
+		fallbackSec = helper.DeepSeekASRMaxDurationSeconds
+	}
+	return common.QuotaRound(math.Ceil(fallbackSec))
 }

@@ -36,4 +36,7 @@ var builtinBillingExpr = map[string]string{
 	// requests each, the same pricing page. The calls carry no tokens.
 	constant.DeepSeekSearchModel: `tier("request", fixed(0.00075))`,
 	constant.DeepSeekFetchModel:  `tier("request", fixed(0.00075))`,
+	// The Tools ASR routing name: $0.116 per audio hour billed per ceil(second)
+	// ($0.116 / 3600 * 1,000,000 = $32.222222 per 1M billed seconds).
+	constant.DeepSeekASRModel: `tier("base", p * 32.222222)`,
 }
