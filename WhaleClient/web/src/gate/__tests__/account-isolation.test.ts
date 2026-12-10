@@ -13,7 +13,6 @@ import { isPinned, readPinned, togglePin } from '../pins.js'
 import {
   SIGN_OUT_EVENT,
   accountStorageScope,
-  chatDbName,
   readSession,
   rememberUser,
   signOut,
@@ -21,6 +20,7 @@ import {
 // rspack 构建期 DefinePlugin 注入的常量，单测环境补空串即可
 ;(globalThis as { __API_ORIGIN__?: string }).__API_ORIGIN__ ??= ''
 const { setDraftText, useDrafts } = await import('../../demo/services/chat/drafts.js')
+const { getMemoryFileCount, saveFiles } = await import('../../demo/services/chat/db.js')
 const { resetChatStore, useChatStore } = await import('../../demo/services/chat/store.js')
 const { useUploads } = await import('../../demo/services/attachments.js')
 
@@ -99,7 +99,7 @@ afterEach(() => {
   })
 })
 
-test('chatDbName isolates distinct accounts on the same server and stays stable across renames and re-logins', () => {
+test('accountStorageScope isolates distinct accounts on the same server and stays stable across renames and re-logins', () => {
   const userA: StoredAuth = {
     server: 'https://api.example.com',
     token: 'pat-a-1',
@@ -125,19 +125,17 @@ test('chatDbName isolates distinct accounts on the same server and stays stable 
     user: { id: 101, username: 'alice' },
   }
 
-  const dbA = chatDbName(userA)
-  const dbARenamed = chatDbName(userARenamedRelogin)
-  const dbB = chatDbName(userB)
-  const dbAOtherServer = chatDbName(userAOtherServer)
-  const dbGuest = chatDbName(null)
+  const scopeA = accountStorageScope(userA)
+  const scopeARenamed = accountStorageScope(userARenamedRelogin)
+  const scopeB = accountStorageScope(userB)
+  const scopeAOtherServer = accountStorageScope(userAOtherServer)
+  const scopeGuest = accountStorageScope(null)
 
-  assert.equal(dbA, dbARenamed)
-  assert.notEqual(dbA, dbB)
-  assert.notEqual(dbA, dbAOtherServer)
-  assert.notEqual(dbA, dbGuest)
-  assert.notEqual(dbA, 'chat-demo')
-  assert.notEqual(dbB, 'chat-demo')
-  assert.equal(dbGuest, 'whale-chat:guest')
+  assert.equal(scopeA, scopeARenamed)
+  assert.notEqual(scopeA, scopeB)
+  assert.notEqual(scopeA, scopeAOtherServer)
+  assert.notEqual(scopeA, scopeGuest)
+  assert.equal(scopeGuest, 'guest')
 })
 
 test('fallback scope without user.id isolates tokens without exposing raw PAT', () => {
@@ -188,19 +186,19 @@ test('pinned sessions are isolated per account', () => {
   assert.equal(isPinned('session-b-1'), false)
 })
 
-test('updateAuthUser preserves user.id and keeps chatDbName unchanged after username change', () => {
+test('updateAuthUser preserves user.id and keeps accountStorageScope unchanged after username change', () => {
   saveAuth({
     server: 'https://api.example.com',
     token: 'pat-a',
     expiresAt: 9999999999,
     user: { id: 42, username: 'before' },
   })
-  const dbBefore = chatDbName()
+  const scopeBefore = accountStorageScope()
 
   const updated = updateAuthUser({ username: 'after' })
   assert.equal(updated?.user?.id, 42)
   assert.equal(updated?.user?.username, 'after')
-  assert.equal(chatDbName(), dbBefore)
+  assert.equal(accountStorageScope(), scopeBefore)
   assert.equal(readSession()?.username, 'after')
 })
 
@@ -243,7 +241,7 @@ test('ensureApiKey does not reuse a cached API key belonging to a different user
   assert.equal(requestedUrls.length, 2)
 })
 
-test('signOut dispatches signout cleanup before clearing auth and resets chat store, drafts, and uploads', () => {
+test('signOut dispatches signout cleanup before clearing auth and resets chat store, drafts, uploads, and memory files', async () => {
   saveAuth({
     server: 'https://api.example.com',
     token: 'pat-a',
@@ -267,6 +265,8 @@ test('signOut dispatches signout cleanup before clearing auth and resets chat st
   })
   setDraftText('s1', 'unsent message')
   useUploads.setState({ tasks: { f1: { status: 'done', serverId: 'srv-1' } } })
+  await saveFiles([{ id: 'f1', blob: new Blob(['img'], { type: 'image/png' }) }])
+  assert.equal(getMemoryFileCount(), 1)
 
   let authPresentDuringSignOutEvent = false
   let reloaded = false
@@ -300,4 +300,5 @@ test('signOut dispatches signout cleanup before clearing auth and resets chat st
   assert.equal(useChatStore.getState().activeId, null)
   assert.equal(useDrafts.getState().drafts.size, 0)
   assert.deepEqual(useUploads.getState().tasks, {})
+  assert.equal(getMemoryFileCount(), 0)
 })

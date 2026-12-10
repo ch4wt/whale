@@ -1,22 +1,14 @@
 import clsx from 'clsx'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import {
   IconDarkOutline16,
   IconDataOutline16,
   IconDownloadOutline16,
   IconFollowsystemOutline16,
   IconLightOutline16,
-  IconLoadingOutline16,
   IconSettingsOutline16,
-  IconUploadOutline14,
 } from '../base/icons.js'
-import {
-  BackupError,
-  clearHistory,
-  exportHistory,
-  importHistory,
-} from '../../services/chat/backup.js'
-import { useIsMobile } from '../../app/viewport.js'
+import { BackupError, clearHistory, exportHistory } from '../../services/chat/backup.js'
 import { useChatStore } from '../../services/chat/store.js'
 import { regionCodes, getRegionName, provinces } from '../../services/location.js'
 import {
@@ -33,34 +25,17 @@ import { Button } from '../base/Button.js'
 import { Modal } from '../base/Modal.js'
 import { Select } from '../base/Select.js'
 import { showToast } from '../base/toastState.js'
-import {
-  changePassword,
-  fetchSelf,
-  loadAuth,
-  readAvatar,
-  saveAvatar,
-  updateUsername,
-} from '../../../gate/api/auth.js'
-import { readSession, signOut } from '../../../gate/session.js'
 import { closeSettings, useSettingsDialog, type SettingsSection } from './settingsDialogState.js'
 import styles from './Settings.module.css'
 
 /**
- * 设置弹窗：分「通用设置」（主题、语言、朗读音色、位置）与「数据管理」（API Key、导入、导出、删除）。
+ * 设置弹窗：分「通用设置」（主题、语言、朗读音色、位置）与「数据管理」（导出、删除）。
  * 桌面端为居中弹窗、左侧导航；移动端为底部弹层、导航横排在内容上方
  */
 export const SettingsDialog = () => {
   const open = useSettingsDialog((state) => state.open)
-  const historyImport = useHistoryImport()
-  return open ? <SettingsContent historyImport={historyImport} /> : null
+  return open ? <SettingsContent /> : null
 }
-
-const IconAccount = () => (
-  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden>
-    <circle cx="8" cy="5.6" r="2.6" stroke="currentColor" strokeWidth="1.2" />
-    <path d="M3.2 13.2c.8-2.2 2.6-3.4 4.8-3.4s4 1.2 4.8 3.4" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-  </svg>
-)
 
 const IconDocument = () => (
   <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden>
@@ -79,19 +54,13 @@ const sections: { value: SettingsSection; label: TranslationKey; icon: ReactNode
   { value: 'terms', label: 'settingDialogAsideTermsOptionLabel', icon: <IconDocument /> },
 ]
 
-const SettingsContent = ({
-  historyImport,
-}: {
-  historyImport: ReturnType<typeof useHistoryImport>
-}) => {
+const SettingsContent = () => {
   const t = useTranslate()
-  const isMobile = useIsMobile()
   // 打开时按调用方指定的分组选中，之后在弹窗内切换
   const [section, setSection] = useState(() => useSettingsDialog.getState().section)
-  // 切换分组不丢失正在输入的 API Key
   const historyDelete = useHistoryDelete()
   const replacingHistory = useChatStore((state) => state.importingHistory)
-  const historyBusy = historyImport.busy || historyDelete.busy || replacingHistory
+  const historyBusy = historyDelete.busy || replacingHistory
   return (
     <>
       <Modal
@@ -101,7 +70,6 @@ const SettingsContent = ({
         mainClassName={styles.dialogMain}
         onClose={() => {
           if (!historyDelete.busy) {
-            historyImport.dismiss()
             closeSettings()
           }
         }}
@@ -133,7 +101,6 @@ const SettingsContent = ({
             </>
           ) : (
             <>
-              <ImportHistory historyImport={historyImport} disabled={historyBusy} />
               <ExportHistory disabled={historyBusy} />
               <SettingCell
                 label={t('deleteAllSessions')}
@@ -154,7 +121,6 @@ const SettingsContent = ({
           )}
         </div>
       </Modal>
-      {historyImport.file ? <ImportConfirm historyImport={historyImport} /> : null}
       {historyDelete.opened ? <DeleteAllConfirm historyDelete={historyDelete} /> : null}
     </>
   )
@@ -342,34 +308,6 @@ const TtsVoiceSetting = () => {
   )
 }
 
-/** 覆盖导入的二次确认，叠在设置弹窗上 */
-const ImportConfirm = ({
-  historyImport,
-}: {
-  historyImport: ReturnType<typeof useHistoryImport>
-}) => {
-  const t = useTranslate()
-  return (
-    <Modal
-      title={t('historyImportConfirmTitle')}
-      className={styles.importConfirm}
-      onClose={historyImport.cancel}
-      footer={
-        <>
-          <Button variant="outlined" size="m" autoFocus onClick={historyImport.cancel}>
-            {t('cancel')}
-          </Button>
-          <Button variant="dangerOutlined" size="m" onClick={() => void historyImport.confirm()}>
-            {t('historyImportConfirm')}
-          </Button>
-        </>
-      }
-    >
-      <div className={styles.importConfirmText}>{t('historyImportConfirmDescription')}</div>
-    </Modal>
-  )
-}
-
 const themeOptions: { value: ThemePreference; label: TranslationKey; icon: ReactNode }[] = [
   {
     value: 'light',
@@ -437,7 +375,7 @@ const TermsPanel = () => (
   <div className={styles.terms}>
     <p>小虎鲸是个人项目，与 DeepSeek 官方无关。</p>
     <p>使用即表示你同意：不将本服务用于违法用途，不转售或公开传播接口凭据。</p>
-    <p>对话内容默认只存在本机浏览器，不上传服务器。</p>
+    <p>对话记录与当前登录账号关联并同步至云端服务器，方便跨设备查看与管理；退出登录后将自动清理本机缓存。</p>
     <p>模型输出由上游服务提供商生成，可能存在错误，请自行判断。</p>
   </div>
 )
@@ -473,128 +411,7 @@ const SettingCell = ({
   )
 }
 
-/** 选文件后先提示覆盖；确认后才检查文件并执行导入，任何错误都提示导入失败。 */
-const useHistoryImport = () => {
-  const [file, setFile] = useState<File | null>(null)
-  const [progress, setProgress] = useState<{ processed: number; total?: number } | null>(null)
-  const [status, setStatus] = useState<Status>(null)
-  const importing = useRef(false)
-
-  const confirm = async () => {
-    if (!file || importing.current) {
-      return
-    }
-    importing.current = true
-    setFile(null)
-    setProgress({ processed: 0 })
-    setStatus(null)
-    try {
-      const count = await importHistory(file, (processed, total) =>
-        setProgress({ processed, total })
-      )
-      setStatus({ key: count === 1 ? 'historyImportedOne' : 'historyImported', params: { count } })
-    } catch {
-      setStatus({ key: 'historyImportFailed', error: true })
-    } finally {
-      importing.current = false
-      setProgress(null)
-    }
-  }
-
-  return {
-    file,
-    busy: progress !== null,
-    progress,
-    status,
-    select: setFile,
-    cancel: () => setFile(null),
-    dismiss: () => {
-      setFile(null)
-      setStatus(null)
-    },
-    confirm,
-  }
-}
-
-/** 导入 = 覆盖：用选中文件替换本地全部会话与附件。 */
-const ImportHistory = ({
-  historyImport,
-  disabled,
-}: {
-  historyImport: ReturnType<typeof useHistoryImport>
-  disabled: boolean
-}) => {
-  const t = useTranslate()
-  const inputRef = useRef<HTMLInputElement>(null)
-  const { progress } = historyImport
-
-  return (
-    <SettingCell
-      className={progress ? styles.importing : undefined}
-      label={t('historyImport')}
-      description={t('historyImportDescription')}
-      status={historyImport.status}
-      action={
-        <>
-          <Button
-            variant="outlined"
-            size="m"
-            className={clsx(styles.cellButton, styles.uploadButton)}
-            aria-busy={historyImport.busy}
-            aria-label={historyImport.busy ? t('historyImport') : undefined}
-            disabled={disabled}
-            onClick={() => inputRef.current?.click()}
-          >
-            {progress ? (
-              <IconLoadingOutline16 />
-            ) : (
-              <>
-                <IconUploadOutline14 />
-                {t('upload')}
-              </>
-            )}
-          </Button>
-          <input
-            ref={inputRef}
-            type="file"
-            accept=".zip,application/zip,application/x-zip-compressed"
-            hidden
-            onChange={(event) => {
-              const file = event.target.files?.[0]
-              event.target.value = ''
-              if (file) {
-                historyImport.select(file)
-              }
-            }}
-          />
-          {progress?.total !== undefined && (
-            <div className={styles.importProgress}>
-              <div
-                className={styles.importTrack}
-                role="progressbar"
-                aria-label={t('historyImport')}
-                aria-valuemin={0}
-                aria-valuemax={progress.total}
-                aria-valuenow={progress.processed}
-              >
-                <span
-                  style={{
-                    width: `${progress.total ? (progress.processed / progress.total) * 100 : 0}%`,
-                  }}
-                />
-              </div>
-              <span>
-                {progress.processed} / {progress.total}
-              </span>
-            </div>
-          )}
-        </>
-      }
-    />
-  )
-}
-
-/** 将全部会话及图片导出为 ZIP 文件并下载 */
+/** 将全部云端会话导出为 ZIP 文件并下载 */
 const ExportHistory = ({ disabled }: { disabled: boolean }) => {
   const t = useTranslate()
   const empty = useChatStore((state) => state.sessions.length === 0)

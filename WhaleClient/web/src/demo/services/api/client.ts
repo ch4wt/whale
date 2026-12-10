@@ -1,8 +1,10 @@
 import { translate, type TranslationMessage } from '../../i18n/index.js'
+import type { FileAttachment } from '../chat/types.js'
 import { readMessageEvent } from './parseEvent.js'
 import { readServerSentEvents } from './sse.js'
 import type {
   ApiErrorBody,
+  ChatModel,
   CreateMessageRequest,
   FileObject,
   FilePurpose,
@@ -167,6 +169,68 @@ const hasFile = (body: CreateMessageRequest) =>
       message.content.some((block) => block.type === 'image' || block.type === 'document')
   )
 
+export type StreamSyncContext = {
+  conversationId: string
+  userMessageId: string
+  assistantMessageId: string
+  parentMessageId?: string | null
+  attachments?: FileAttachment[]
+  meta?: {
+    model?: ChatModel | null
+    thinking?: boolean
+    search?: boolean
+    latestReminder?: string
+  }
+}
+
+/** UTF-8 安全 Base64 编码：支持中文文件名等非 Latin-1 字符，避免 btoa 抛 InvalidCharacterError。 */
+export const encodeUtf8Base64 = (value: string): string => {
+  const bytes = new TextEncoder().encode(value)
+  const chunkSize = 0x8000
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize))
+  }
+  return btoa(binary)
+}
+
+/** 生成 SSE 自动落库请求头；仅真实对话轮次携带，标题生成等辅助请求不传。 */
+export const buildSyncHeaders = (syncContext?: StreamSyncContext): Record<string, string> => {
+  if (!syncContext?.conversationId) {
+    return {}
+  }
+  const headers: Record<string, string> = {
+    'X-Conversation-Id': syncContext.conversationId,
+    'X-User-Message-Id': syncContext.userMessageId,
+    'X-Assistant-Message-Id': syncContext.assistantMessageId,
+  }
+  if (syncContext.parentMessageId) {
+    headers['X-Parent-Message-Id'] = syncContext.parentMessageId
+  }
+  if (syncContext.attachments && syncContext.attachments.length > 0) {
+    headers['X-Message-Attachments'] = encodeUtf8Base64(JSON.stringify(syncContext.attachments))
+  }
+  if (syncContext.meta) {
+    const metaPayload: Record<string, unknown> = {}
+    if (syncContext.meta.model !== undefined) {
+      metaPayload.model = syncContext.meta.model
+    }
+    if (syncContext.meta.thinking !== undefined) {
+      metaPayload.thinking = syncContext.meta.thinking
+    }
+    if (syncContext.meta.search !== undefined) {
+      metaPayload.search = syncContext.meta.search
+    }
+    if (syncContext.meta.latestReminder !== undefined) {
+      metaPayload.latestReminder = syncContext.meta.latestReminder
+    }
+    if (Object.keys(metaPayload).length > 0) {
+      headers['X-Message-Meta'] = encodeUtf8Base64(JSON.stringify(metaPayload))
+    }
+  }
+  return headers
+}
+
 /**
  * POST /anthropic/v1/messages（stream: true），逐个产出流式事件，收到 message_stop 时结束。
  * ping、保活注释与无法解析的内容不产出；中止请求时抛出 signal 的 AbortError。
@@ -174,12 +238,14 @@ const hasFile = (body: CreateMessageRequest) =>
 export async function* streamMessage(
   apiKey: string,
   body: CreateMessageRequest,
-  signal: AbortSignal
+  signal: AbortSignal,
+  syncContext?: StreamSyncContext
 ): AsyncGenerator<MessageStreamEvent> {
   const response = await request(`${ANTHROPIC_BASE_URL}/messages`, {
     method: 'POST',
     headers: {
       ...anthropicHeaders(apiKey, hasFile(body)),
+      ...buildSyncHeaders(syncContext),
       'Content-Type': 'application/json',
       Accept: 'text/event-stream',
     },

@@ -2,14 +2,13 @@ import clsx from 'clsx'
 import { memo, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import {
-  IconCopyOutline16,
   IconEditOutline16,
   IconEllipsisOutline16,
-  IconRightUpOutline14,
   IconTrashOutline16,
 } from '../base/icons.js'
 import { isPinned, togglePin } from '../../../gate/pins.js'
 import { showToast } from '../base/toastState.js'
+import { getReplyText } from '../../services/chat/reply.js'
 import { renameSession, selectSession, useChatStore } from '../../services/chat/store.js'
 import type { SessionSummary } from '../../services/chat/types.js'
 import { IconButton } from '../base/IconButton.js'
@@ -63,8 +62,12 @@ export const SessionItem = memo(function SessionItem({
   const share = async () => {
     const detail = useChatStore.getState().sessionCache[session.id]
     const lines = (detail?.messages ?? [])
-      .filter((message) => typeof message.content === 'string' && message.content)
-      .map((message) => `${message.role === 'user' ? '我' : '小虎鲸'}：${message.content}`)
+      .map((message) => ({
+        role: message.role,
+        text: message.role === 'user' ? message.content : getReplyText(message),
+      }))
+      .filter((entry) => Boolean(entry.text))
+      .map((entry) => `${entry.role === 'user' ? '我' : '小虎鲸'}：${entry.text}`)
     const text = [displayTitle, '', ...lines].join('\n').slice(0, 8000)
     try {
       await navigator.clipboard.writeText(text)
@@ -79,7 +82,7 @@ export const SessionItem = memo(function SessionItem({
     const finish = (title: string) => {
       setEditing(false)
       if (title.trim() && title.trim() !== displayTitle) {
-        renameSession(session.id, title.trim())
+        void renameSession(session.id, title.trim())
       }
     }
     return (

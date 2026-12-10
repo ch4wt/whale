@@ -4,7 +4,6 @@ import { forgetApiKey } from './api/chat.js'
 
 const USER_STORAGE = 'whaleclient:user'
 const API_KEY_STORAGE = 'chat-demo:api-key'
-const CHAT_DB_PREFIX = 'whale-chat'
 export const SIGN_OUT_EVENT = 'whaleclient:signout'
 
 export type Session = { id?: number; username: string; server: string; quota?: number }
@@ -60,9 +59,9 @@ export const hasStableUserId = (auth: StoredAuth | null | undefined): boolean =>
   typeof auth?.user?.id === 'number' && Number.isFinite(auth.user.id) && auth.user.id > 0
 
 /**
- * 当前账号的本地存储命名空间（供 IndexedDB 分库、置顶会话等按账号隔离）：
- * 优先使用服务端稳定的 server + user.id，改用户名不会导致丢失本地记录；
- * 缺少 user.id 时按 token/username 哈希隔离，绝不回落到公共默认库。
+ * 当前账号的本地隔离命名空间（供置顶会话、多标签页账号切换检测与 React 视图重置使用）：
+ * 优先使用服务端稳定的 server + user.id，改用户名不会导致命名空间漂移；
+ * 缺少 user.id 时按 token/username 哈希隔离，绝不回落到公共默认空间。
  */
 export const accountStorageScope = (auth: StoredAuth | null = loadAuth()): string => {
   if (!auth) return 'guest'
@@ -79,10 +78,6 @@ export const accountStorageScope = (auth: StoredAuth | null = loadAuth()): strin
   }
   return `${serverKey}:anon`
 }
-
-/** 当前账号专属的 IndexedDB 库名 */
-export const chatDbName = (auth: StoredAuth | null = loadAuth()): string =>
-  `${CHAT_DB_PREFIX}:${accountStorageScope(auth)}`
 
 export const readSession = (): Session | null => {
   const auth = loadAuth()

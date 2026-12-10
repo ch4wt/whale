@@ -8,20 +8,19 @@ import {
   IconPanelLeftOutline16,
   IconSearchOutline16,
   IconSettingsOutline16,
-  IconUploadOutline14,
   NewChatIcon,
 } from '../base/icons.js'
-import { setSiderCollapsed, useSettings } from '../../services/settings.js'
+import { setSiderCollapsed } from '../../services/settings.js'
 import { brand } from '../../app/brand.js'
 import { readSession, signOut } from '../../../gate/session.js'
 import { readPinned } from '../../../gate/pins.js'
+import { getReplyText } from '../../services/chat/reply.js'
 import { groupSessions } from '../../services/chat/sessionGroups.js'
-import { newChat, removeSession, useChatStore } from '../../services/chat/store.js'
-import type { SessionSummary } from '../../services/chat/types.js'
+import { newChat, removeSession, selectSession, useChatStore } from '../../services/chat/store.js'
+import type { Message, SessionSummary } from '../../services/chat/types.js'
 import { Button } from '../base/Button.js'
 import { IconButton } from '../base/IconButton.js'
 import { Modal } from '../base/Modal.js'
-import { showToast } from '../base/toastState.js'
 import { openSettings } from '../settings/settingsDialogState.js'
 import { closeMobileSider, useMobileSider } from './mobileSiderState.js'
 import { SessionItem } from './SessionItem.js'
@@ -29,7 +28,7 @@ import { fetchSelf, loadAuth, readAvatar, saveAvatar } from '../../../gate/api/a
 import { createPortal } from 'react-dom'
 
 import { DownloadPopover } from '../../../gate/views/DownloadPopover.js'
-import { AppDialog, isMobile } from '../../../gate/views/AppDialog.js'
+import { AppDialog } from '../../../gate/views/AppDialog.js'
 import { AccountDialog } from '../../../gate/views/AccountDialog.js'
 import { SearchDialog } from './SearchDialog.js'
 import styles from './Sider.module.css'
@@ -43,18 +42,20 @@ const SelectIcon = () => (
   </svg>
 )
 
+const getMessageText = (message: Message): string =>
+  message.role === 'user' ? message.content : getReplyText(message)
+
 /** 搜索命中片段：取第一条包含关键词的消息 */
 const snippet = (id: string, keyword: string): string => {
   const detail = useChatStore.getState().sessionCache[id]
   if (!detail) return ''
   const key = keyword.trim().toLowerCase()
-  const hit = detail.messages.find(
-    (message) => typeof message.content === 'string' && message.content.toLowerCase().includes(key)
-  )
-  if (!hit || typeof hit.content !== 'string') return ''
-  const index = hit.content.toLowerCase().indexOf(key)
+  const hit = detail.messages.find((message) => getMessageText(message).toLowerCase().includes(key))
+  if (!hit) return ''
+  const text = getMessageText(hit)
+  const index = text.toLowerCase().indexOf(key)
   const start = Math.max(0, index - 14)
-  return `${start > 0 ? '…' : ''}${hit.content.slice(start, index + 26)}…`
+  return `${start > 0 ? '…' : ''}${text.slice(start, index + 26)}…`
 }
 
 /** 展开的侧边栏：名称与收起按钮、开启新对话、按时间分组的会话列表、底部设置；移动端放在抽屉里，收起按钮关闭抽屉 */
@@ -102,7 +103,6 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
   const [selectMode, setSelectMode] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [pinVersion, setPinVersion] = useState(0)
-  const [hoverList, setHoverList] = useState(false)
   const [hoverDownload, setHoverDownload] = useState(false)
   const [anchor, setAnchor] = useState<DOMRect | null>(null)
   const [accountOpen, setAccountOpen] = useState(false)
@@ -114,10 +114,9 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
     window.addEventListener('whaleclient:pins', refresh)
     return () => window.removeEventListener('whaleclient:pins', refresh)
   }, [])
-  const [query, setQuery] = useState('')
+  const [query] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
   const [deleting, setDeleting] = useState<SessionSummary | null>(null)
-  const apiKey = useSettings((state) => state.apiKey)
   const session = readSession()
   const filtered = useMemo(() => {
     const value = query.trim().toLowerCase()
@@ -127,9 +126,7 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
       if ((item.title || '').toLowerCase().includes(value)) return true
       const detail = cache[item.id]
       if (!detail) return false
-      return detail.messages.some((message) =>
-        typeof message.content === 'string' && message.content.toLowerCase().includes(value)
-      )
+      return detail.messages.some((message) => getMessageText(message).toLowerCase().includes(value))
     })
   }, [sessions, query])
   const pinned = useMemo(() => readPinned(), [pinVersion])
@@ -141,24 +138,7 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
       ? [{ key: 'pinned', label: '置顶', sessions: pinnedList }, ...base]
       : base
   }, [filtered, now, t, pinned])
-  const importRef = useRef<HTMLInputElement>(null)
   const accountRef = useRef<HTMLDivElement>(null)
-  const [importing, setImporting] = useState(false)
-
-  const importFile = async (file: File | undefined) => {
-    if (!file || importing) return
-    setImporting(true)
-    try {
-      const { importHistory } = await import('../../services/chat/backup.js')
-      const count = await importHistory(file)
-      showToast(count === 1 ? t('historyImportedOne') : t('historyImported', { count: String(count) }))
-      window.setTimeout(() => location.reload(), 800)
-    } catch {
-      showToast(t('historyImportFailed'))
-      setImporting(false)
-    }
-  }
-  const [deletePending, setDeletePending] = useState(false)
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>
@@ -223,7 +203,7 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
         </span>
         {t('newChat')}
       </button>
-      <div className={styles.listWrap} onMouseEnter={() => setHoverList(true)} onMouseLeave={() => setHoverList(false)}>
+      <div className={styles.listWrap}>
         {query.trim() ? (
           <div className={styles.list}>
             {filtered.length === 0 ? (
@@ -315,7 +295,7 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
               className={styles.selectDelete}
               disabled={selected.size === 0}
               onClick={() => {
-                selected.forEach((id) => removeSession(id))
+                selected.forEach((id) => void removeSession(id))
                 setSelected(new Set())
                 setSelectMode(false)
               }}
@@ -326,28 +306,6 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
         </div>
       ) : null}
       <div className={styles.bottom}>
-        <button
-          type="button"
-          className={styles.importButton}
-          disabled={importing}
-          onClick={() => importRef.current?.click()}
-        >
-          <span className={styles.importIcon}>
-            <IconUploadOutline14 />
-          </span>
-          <span>{importing ? '导入中…' : t('historyImport')}</span>
-        </button>
-        <input
-          ref={importRef}
-          type="file"
-          accept=".zip,application/zip"
-          hidden
-          onChange={(event) => {
-            void importFile(event.target.files?.[0])
-            event.target.value = ''
-          }}
-        />
-
         <div className={styles.accountRow} ref={accountRef}>
           <button type="button" className={styles.account} onClick={() => setMenuOpen((v) => !v)}>
             <span className={styles.accountAvatarWrap}>
@@ -443,30 +401,18 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
       {deleting ? (
         <Modal
           title={t('deleteSessionModalContentTitle')}
-          onClose={() => {
-            if (!deletePending) {
-              setDeleting(null)
-            }
-          }}
+          onClose={() => setDeleting(null)}
           footer={
             <>
-              <Button variant="outlined" disabled={deletePending} onClick={() => setDeleting(null)}>
+              <Button variant="outlined" onClick={() => setDeleting(null)}>
                 {t('cancel')}
               </Button>
               <Button
                 variant="danger"
-                disabled={deletePending}
-                onClick={async () => {
-                  setDeletePending(true)
-                  try {
-                    if (await removeSession(deleting.id)) {
-                      setDeleting(null)
-                    } else {
-                      showToast({ key: 'sessionDeleteFailed', type: 'error' })
-                    }
-                  } finally {
-                    setDeletePending(false)
-                  }
+                onClick={() => {
+                  const targetId = deleting.id
+                  setDeleting(null)
+                  void removeSession(targetId)
                 }}
               >
                 {t('delete')}

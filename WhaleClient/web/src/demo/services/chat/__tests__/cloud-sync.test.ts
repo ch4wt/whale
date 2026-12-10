@@ -1,0 +1,694 @@
+import assert from 'node:assert/strict'
+import { afterEach, beforeEach, test } from 'node:test'
+import { saveAuth, type StoredAuth } from '../../../../gate/api/auth.js'
+import type { ConversationDTO, MessageDTO } from '../../../../gate/api/conversations.js'
+
+;(globalThis as { __API_ORIGIN__?: string }).__API_ORIGIN__ ??= 'https://api.example.com'
+
+const { buildSyncHeaders, encodeUtf8Base64 } = await import('../../api/client.js')
+const { useToast } = await import('../../../components/base/toastState.js')
+const { setApiKey } = await import('../../settings.js')
+const { useUploads } = await import('../../attachments.js')
+const { getMemoryFileCount, loadFile, saveFiles } = await import('../db.js')
+const { clearHistory } = await import('../backup.js')
+const { getVisibleMessages } = await import('../branches.js')
+const { getDraft, setDraftText, useDrafts } = await import('../drafts.js')
+const {
+  ensureSessionLoaded,
+  hydrateSessionFromCloud,
+  initChat,
+  removeSession,
+  renameSession,
+  resetChatStore,
+  selectSession,
+  sendMessage,
+  useChatStore,
+} = await import('../store.js')
+
+class MemoryStorage implements Storage {
+  private readonly data = new Map<string, string>()
+
+  get length(): number {
+    return this.data.size
+  }
+
+  clear(): void {
+    this.data.clear()
+  }
+
+  getItem(key: string): string | null {
+    return this.data.get(key) ?? null
+  }
+
+  key(index: number): string | null {
+    return [...this.data.keys()][index] ?? null
+  }
+
+  removeItem(key: string): void {
+    this.data.delete(key)
+  }
+
+  setItem(key: string, value: string): void {
+    this.data.set(key, String(value))
+  }
+}
+
+const originalGlobals = {
+  localStorage: globalThis.localStorage,
+  window: globalThis.window,
+  location: globalThis.location,
+  fetch: globalThis.fetch,
+}
+
+const AUTH_A: StoredAuth = {
+  server: 'https://api.example.com',
+  token: 'pat-user-a',
+  expiresAt: 9999999999,
+  user: { id: 101, username: 'alice' },
+}
+
+const jsonResponse = (data: unknown, status = 200): Response =>
+  new Response(JSON.stringify({ success: status < 400, message: status >= 400 ? 'boom' : '', data }), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  })
+
+const sseResponse = (events: { event: string; data: unknown }[]): Response => {
+  const payload = events.map((e) => `event: ${e.event}\ndata: ${JSON.stringify(e.data)}\n\n`).join('')
+  const encoder = new TextEncoder()
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoder.encode(payload))
+      controller.close()
+    },
+  })
+  return new Response(stream, {
+    status: 200,
+    headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+  })
+}
+
+const waitForCondition = async (predicate: () => boolean, timeoutMs = 2000): Promise<void> => {
+  const start = Date.now()
+  while (!predicate()) {
+    if (Date.now() - start > timeoutMs) {
+      throw new Error('Timed out waiting for condition')
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+}
+
+beforeEach(() => {
+  const storage = new MemoryStorage()
+  const events = new EventTarget()
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true })
+  Object.defineProperty(globalThis, 'window', {
+    value: {
+      addEventListener: events.addEventListener.bind(events),
+      removeEventListener: events.removeEventListener.bind(events),
+      dispatchEvent: events.dispatchEvent.bind(events),
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    },
+    configurable: true,
+  })
+  Object.defineProperty(globalThis, 'location', {
+    value: { origin: 'https://chat.example.com', hash: '#chat', reload: () => {} },
+    configurable: true,
+  })
+  useToast.setState({ id: 0, message: null })
+  setApiKey('sk-test-key')
+  resetChatStore()
+})
+
+afterEach(() => {
+  resetChatStore()
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: originalGlobals.localStorage,
+    configurable: true,
+  })
+  Object.defineProperty(globalThis, 'window', {
+    value: originalGlobals.window,
+    configurable: true,
+  })
+  Object.defineProperty(globalThis, 'location', {
+    value: originalGlobals.location,
+    configurable: true,
+  })
+  Object.defineProperty(globalThis, 'fetch', {
+    value: originalGlobals.fetch,
+    configurable: true,
+  })
+})
+
+test('encodeUtf8Base64 and buildSyncHeaders safely encode Chinese filenames and metadata', () => {
+  const headers = buildSyncHeaders({
+    conversationId: 'conv-1',
+    userMessageId: 'u-1',
+    assistantMessageId: 'a-1',
+    parentMessageId: 'prev-1',
+    attachments: [
+      {
+        id: 'att-1',
+        serverId: 'file_srv_1',
+        name: '需求文档_第一阶段.pdf',
+        size: 1024,
+        isImage: false,
+        mimeType: 'application/pdf',
+      },
+    ],
+    meta: {
+      model: 'deepseek-flash',
+      thinking: true,
+      search: false,
+      latestReminder: '当前时间：2026',
+    },
+  })
+
+  assert.equal(headers['X-Conversation-Id'], 'conv-1')
+  assert.equal(headers['X-User-Message-Id'], 'u-1')
+  assert.equal(headers['X-Assistant-Message-Id'], 'a-1')
+  assert.equal(headers['X-Parent-Message-Id'], 'prev-1')
+  assert.ok(headers['X-Message-Attachments'])
+  assert.ok(headers['X-Message-Meta'])
+
+  const decodedAttachments = JSON.parse(
+    Buffer.from(headers['X-Message-Attachments'], 'base64').toString('utf8')
+  )
+  assert.equal(decodedAttachments[0].name, '需求文档_第一阶段.pdf')
+  assert.equal(decodedAttachments[0].serverId, 'file_srv_1')
+
+  const decodedMeta = JSON.parse(Buffer.from(headers['X-Message-Meta'], 'base64').toString('utf8'))
+  assert.equal(decodedMeta.model, 'deepseek-flash')
+  assert.equal(decodedMeta.thinking, true)
+  assert.equal(decodedMeta.latestReminder, '当前时间：2026')
+
+  // Without attachments or parentId, optional headers are omitted
+  const minimal = buildSyncHeaders({
+    conversationId: 'conv-2',
+    userMessageId: 'u-2',
+    assistantMessageId: 'a-2',
+    parentMessageId: null,
+    attachments: [],
+  })
+  assert.equal(minimal['X-Parent-Message-Id'], undefined)
+  assert.equal(minimal['X-Message-Attachments'], undefined)
+  assert.equal(minimal['X-Message-Meta'], undefined)
+  assert.deepEqual(buildSyncHeaders(undefined), {})
+
+  // Round-trip sanity check on multi-byte unicode
+  const text = '小虎鲸🐳云同步'
+  assert.equal(Buffer.from(encodeUtf8Base64(text), 'base64').toString('utf8'), text)
+})
+
+test('#demo mode and unauthenticated state skip /api/conversations without crashing', async () => {
+  let fetchCalled = 0
+  Object.defineProperty(globalThis, 'fetch', {
+    value: async () => {
+      fetchCalled += 1
+      throw new Error('Should not call fetch in demo or unauthenticated mode')
+    },
+    configurable: true,
+  })
+
+  // Unauthenticated
+  await initChat()
+  assert.equal(useChatStore.getState().ready, true)
+  assert.deepEqual(useChatStore.getState().sessions, [])
+  assert.equal(fetchCalled, 0)
+
+  // Demo token
+  resetChatStore()
+  saveAuth({ server: 'https://api.example.com', token: 'demo', expiresAt: 0 })
+  await initChat()
+  assert.equal(useChatStore.getState().ready, true)
+  assert.deepEqual(useChatStore.getState().sessions, [])
+  assert.equal(fetchCalled, 0)
+})
+
+test('hydrateSessionFromCloud restores attachments, rich blocks, fallback text, interrupted status, and branches', () => {
+  const conv: ConversationDTO = {
+    id: 'conv-hydrate',
+    title: '云端对话',
+    model: 'deepseek-flash',
+    system_prompt: '',
+    created_at: 1000,
+    updated_at: 4000,
+  }
+  const items: MessageDTO[] = [
+    {
+      id: 'u1',
+      conversation_id: conv.id,
+      role: 'user',
+      content: '帮我看这张图',
+      attachments: [
+        {
+          id: 'file-1',
+          serverId: 'srv-file-1',
+          name: '截图.png',
+          size: 2048,
+          isImage: true,
+          mimeType: 'image/png',
+        },
+      ],
+      metadata: { parentId: null },
+      created_at: 1000,
+    },
+    {
+      id: 'a1',
+      conversation_id: conv.id,
+      role: 'assistant',
+      content: '第一版回答',
+      metadata: {
+        parentId: 'u1',
+        model: 'deepseek-flash',
+        thinking: true,
+        status: 'interrupted',
+        blocks: [
+          { type: 'thinking', thinking: '先分析图片', startedAt: 1001, endedAt: 1002 },
+          { type: 'text', text: '第一版回答' },
+        ],
+      },
+      created_at: 2000,
+    },
+    {
+      id: 'a2',
+      conversation_id: conv.id,
+      role: 'assistant',
+      content: '第二版回答（无 blocks 降级）',
+      metadata: {
+        parentId: 'u1',
+        status: 'done',
+      },
+      created_at: 3000,
+    },
+  ]
+
+  const session = hydrateSessionFromCloud(conv, items)
+  assert.equal(session.id, 'conv-hydrate')
+  assert.equal(session.rootMessageId, 'u1')
+  assert.equal(session.messages.length, 3)
+
+  const u1 = session.messages[0]
+  assert.equal(u1.role, 'user')
+  assert.equal(u1.files.length, 1)
+  assert.equal(u1.files[0].serverId, 'srv-file-1')
+
+  const a1 = session.messages[1]
+  assert.equal(a1.role, 'assistant')
+  assert.equal(a1.status, 'stopped') // interrupted maps to stopped so continueReply works
+  assert.equal(a1.blocks.length, 2)
+  assert.equal(a1.blocks[0].type, 'thinking')
+
+  const a2 = session.messages[2]
+  assert.equal(a2.role, 'assistant')
+  assert.equal(a2.status, 'done')
+  assert.equal(a2.prefix, true)
+  assert.deepEqual(a2.blocks, [{ type: 'text', text: '第二版回答（无 blocks 降级）' }])
+
+  // Latest sibling branch (a2) is selected by default
+  const visible = getVisibleMessages(session)
+  assert.deepEqual(
+    visible.map((m) => m.id),
+    ['u1', 'a2']
+  )
+
+  // Edited root user message (metadata: null on both u1 and u1b, matching backend ConversationSync)
+  const editedSession = hydrateSessionFromCloud(conv, [
+    { id: 'u1', conversation_id: conv.id, role: 'user', content: '原问题', attachments: [], metadata: null, created_at: 1000 },
+    { id: 'a1', conversation_id: conv.id, role: 'assistant', content: '原回答', attachments: [], metadata: { parentId: 'u1', status: 'done' }, created_at: 2000 },
+    { id: 'u1b', conversation_id: conv.id, role: 'user', content: '修改后的问题', attachments: [], metadata: null, created_at: 3000 },
+    { id: 'a1b', conversation_id: conv.id, role: 'assistant', content: '新回答', attachments: [], metadata: { parentId: 'u1b', status: 'done' }, created_at: 4000 },
+  ])
+  assert.equal(editedSession.rootMessageId, 'u1b')
+  assert.deepEqual(
+    getVisibleMessages(editedSession).map((m) => m.id),
+    ['u1b', 'a1b']
+  )
+})
+
+test('sendMessage creates cloud conversation before streaming and sends SSE sync headers without leaking to generateTitle', async () => {
+  saveAuth(AUTH_A)
+  const calls: { method: string; url: string; headers: Headers; body?: string }[] = []
+
+  Object.defineProperty(globalThis, 'fetch', {
+    value: async (input: string | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      const headers = new Headers(init?.headers)
+      const body = typeof init?.body === 'string' ? init.body : undefined
+      calls.push({ method, url, headers, body })
+
+      if (method === 'GET' && url.endsWith('/api/conversations')) {
+        return jsonResponse({ items: [] })
+      }
+      if (method === 'POST' && url.endsWith('/api/conversations')) {
+        const parsed = JSON.parse(body ?? '{}') as { id: string }
+        return jsonResponse({
+          id: parsed.id,
+          title: '',
+          model: 'deepseek-flash',
+          system_prompt: '',
+          created_at: 1000,
+          updated_at: 1000,
+        })
+      }
+      if (method === 'POST' && url.endsWith('/v1/messages')) {
+        // First call: main chat turn (has X-Conversation-Id); second call: generateTitle (MUST NOT have X-Conversation-Id)
+        if (headers.get('X-Conversation-Id')) {
+          return sseResponse([
+            { event: 'content_block_start', data: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } } },
+            { event: 'content_block_delta', data: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '你好！' } } },
+            { event: 'message_delta', data: { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null } } },
+            { event: 'message_stop', data: { type: 'message_stop' } },
+          ])
+        }
+        return sseResponse([
+          { event: 'content_block_start', data: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } } },
+          { event: 'content_block_delta', data: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '问候对话' } } },
+          { event: 'message_delta', data: { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null } } },
+          { event: 'message_stop', data: { type: 'message_stop' } },
+        ])
+      }
+      if (method === 'PATCH' && url.includes('/api/conversations/')) {
+        const parsed = JSON.parse(body ?? '{}') as { title?: string }
+        return jsonResponse({
+          id: 'ok',
+          title: parsed.title ?? '',
+          model: 'deepseek-flash',
+          system_prompt: '',
+          created_at: 1000,
+          updated_at: 1000,
+        })
+      }
+      throw new Error(`Unexpected request: ${method} ${url}`)
+    },
+    configurable: true,
+  })
+
+  await initChat()
+  setDraftText(null, '你好呀')
+  assert.equal(sendMessage(null), true)
+
+  // Optimistic session is immediately created and active
+  const activeId = useChatStore.getState().activeId
+  assert.ok(activeId)
+  assert.equal(useChatStore.getState().sessions.length, 1)
+
+  // Wait for streaming + generateTitle + PATCH to finish
+  await waitForCondition(
+    () =>
+      Object.keys(useChatStore.getState().streaming).length === 0 &&
+      useChatStore.getState().sessions[0]?.title === '问候对话'
+  )
+
+  const postConvIndex = calls.findIndex((c) => c.method === 'POST' && c.url.endsWith('/api/conversations'))
+  const streamCalls = calls.filter((c) => c.method === 'POST' && c.url.endsWith('/v1/messages'))
+  assert.ok(postConvIndex >= 0)
+  assert.equal(streamCalls.length, 2)
+  assert.ok(calls.indexOf(streamCalls[0]) > postConvIndex)
+
+  // Main turn carries sync headers
+  assert.equal(streamCalls[0].headers.get('X-Conversation-Id'), activeId)
+  assert.ok(streamCalls[0].headers.get('X-User-Message-Id'))
+  assert.ok(streamCalls[0].headers.get('X-Assistant-Message-Id'))
+  assert.ok(streamCalls[0].headers.get('X-Message-Meta'))
+
+  // generateTitle MUST NOT send X-Conversation-Id
+  assert.equal(streamCalls[1].headers.get('X-Conversation-Id'), null)
+  assert.equal(streamCalls[1].headers.get('X-User-Message-Id'), null)
+
+  // PATCH synced generated title to backend
+  const patchCall = calls.find((c) => c.method === 'PATCH' && c.url.endsWith(`/api/conversations/${activeId}`))
+  assert.ok(patchCall)
+  assert.deepEqual(JSON.parse(patchCall.body ?? '{}'), { title: '问候对话' })
+})
+
+test('sendMessage rolls back optimistic session, restores draft, and shows toast when POST /api/conversations fails', async () => {
+  saveAuth(AUTH_A)
+  let messagesCalled = false
+
+  Object.defineProperty(globalThis, 'fetch', {
+    value: async (input: string | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      if (method === 'GET' && url.endsWith('/api/conversations')) {
+        return jsonResponse({ items: [] })
+      }
+      if (method === 'POST' && url.endsWith('/api/conversations')) {
+        return jsonResponse(null, 500)
+      }
+      if (url.endsWith('/v1/messages')) {
+        messagesCalled = true
+      }
+      throw new Error(`Unexpected request: ${method} ${url}`)
+    },
+    configurable: true,
+  })
+
+  await initChat()
+  setDraftText(null, '不要丢掉我的输入')
+  assert.equal(sendMessage(null), true)
+  assert.equal(useChatStore.getState().sessions.length, 1)
+
+  await waitForCondition(() => Object.keys(useChatStore.getState().streaming).length === 0)
+
+  assert.equal(messagesCalled, false)
+  assert.equal(useChatStore.getState().sessions.length, 0)
+  assert.deepEqual(useChatStore.getState().sessionCache, {})
+  assert.equal(useChatStore.getState().activeId, null)
+  assert.equal(getDraft(null).text, '不要丢掉我的输入')
+  assert.deepEqual(useToast.getState().message, { key: 'sessionCreateFailed', type: 'error' })
+})
+
+test('renameSession optimistically updates title and rolls back with error toast on PATCH failure', async () => {
+  saveAuth(AUTH_A)
+  let failPatch = false
+
+  Object.defineProperty(globalThis, 'fetch', {
+    value: async (input: string | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      if (method === 'GET' && url.endsWith('/api/conversations')) {
+        return jsonResponse({
+          items: [
+            { id: 'c1', title: '原标题', model: 'deepseek-flash', system_prompt: '', created_at: 1, updated_at: 10 },
+          ],
+        })
+      }
+      if (method === 'PATCH' && url.endsWith('/api/conversations/c1')) {
+        if (failPatch) {
+          return jsonResponse(null, 500)
+        }
+        return jsonResponse({
+          id: 'c1',
+          title: '新标题',
+          model: 'deepseek-flash',
+          system_prompt: '',
+          created_at: 1,
+          updated_at: 10,
+        })
+      }
+      throw new Error(`Unexpected request: ${method} ${url}`)
+    },
+    configurable: true,
+  })
+
+  await initChat()
+  const ok = await renameSession('c1', '新标题')
+  assert.equal(ok, true)
+  assert.equal(useChatStore.getState().sessions[0]?.title, '新标题')
+
+  // Now fail PATCH and verify rollback + toast
+  failPatch = true
+  const renamePromise = renameSession('c1', '失败标题')
+  assert.equal(useChatStore.getState().sessions[0]?.title, '失败标题') // optimistic
+  const failed = await renamePromise
+  assert.equal(failed, false)
+  assert.equal(useChatStore.getState().sessions[0]?.title, '新标题') // rolled back
+  assert.deepEqual(useToast.getState().message, { key: 'sessionRenameFailed', type: 'error' })
+})
+
+test('removeSession optimistically removes session and rolls back with error toast on DELETE failure', async () => {
+  saveAuth(AUTH_A)
+  let failDelete = true
+
+  Object.defineProperty(globalThis, 'fetch', {
+    value: async (input: string | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      if (method === 'GET' && url.endsWith('/api/conversations')) {
+        return jsonResponse({
+          items: [
+            { id: 'c1', title: '会话一', model: 'deepseek-flash', system_prompt: '', created_at: 1, updated_at: 10 },
+          ],
+        })
+      }
+      if (method === 'GET' && url.endsWith('/api/conversations/c1/messages')) {
+        return jsonResponse({
+          conversation: { id: 'c1', title: '会话一', model: 'deepseek-flash', system_prompt: '', created_at: 1, updated_at: 10 },
+          items: [],
+        })
+      }
+      if (method === 'DELETE' && url.endsWith('/api/conversations/c1')) {
+        return failDelete ? jsonResponse(null, 500) : jsonResponse({ id: 'c1', deleted: true })
+      }
+      throw new Error(`Unexpected request: ${method} ${url}`)
+    },
+    configurable: true,
+  })
+
+  await initChat()
+  selectSession('c1')
+  await ensureSessionLoaded('c1')
+  setDraftText('c1', '草稿保留')
+  assert.equal(useChatStore.getState().activeId, 'c1')
+
+  const deletePromise = removeSession('c1')
+  // Optimistically removed immediately
+  assert.equal(useChatStore.getState().sessions.length, 0)
+  assert.equal(useChatStore.getState().activeId, null)
+
+  const ok = await deletePromise
+  assert.equal(ok, false)
+  // Rolled back!
+  assert.equal(useChatStore.getState().sessions.length, 1)
+  assert.equal(useChatStore.getState().sessions[0]?.id, 'c1')
+  assert.ok(useChatStore.getState().sessionCache['c1'])
+  assert.equal(useChatStore.getState().activeId, 'c1')
+  assert.equal(getDraft('c1').text, '草稿保留')
+  assert.deepEqual(useToast.getState().message, { key: 'sessionDeleteFailed', type: 'error' })
+
+  // Succeed on retry
+  failDelete = false
+  assert.equal(await removeSession('c1'), true)
+  assert.equal(useChatStore.getState().sessions.length, 0)
+  assert.equal(useChatStore.getState().activeId, null)
+  assert.equal(getDraft('c1').text, '')
+})
+
+test('removeSession treats HTTP 404 as already deleted without rolling back ghost session or showing error toast', async () => {
+  saveAuth(AUTH_A)
+
+  Object.defineProperty(globalThis, 'fetch', {
+    value: async (input: string | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      if (method === 'GET' && url.endsWith('/api/conversations')) {
+        return jsonResponse({
+          items: [
+            { id: 'c-ghost', title: '已在其他设备删除', model: 'deepseek-flash', system_prompt: '', created_at: 1, updated_at: 10 },
+          ],
+        })
+      }
+      if (method === 'DELETE' && url.endsWith('/api/conversations/c-ghost')) {
+        return jsonResponse(null, 404)
+      }
+      throw new Error(`Unexpected request: ${method} ${url}`)
+    },
+    configurable: true,
+  })
+
+  await initChat()
+  useChatStore.setState({
+    activeId: 'c-ghost',
+    sessionCache: {
+      'c-ghost': {
+        id: 'c-ghost',
+        title: '已在其他设备删除',
+        createdAt: 1,
+        updatedAt: 10,
+        messages: [],
+        rootMessageId: null,
+      },
+    },
+  })
+  setDraftText('c-ghost', 'stale draft')
+
+  const ok = await removeSession('c-ghost')
+  assert.equal(ok, true)
+  assert.equal(useChatStore.getState().sessions.length, 0)
+  assert.deepEqual(useChatStore.getState().sessionCache, {})
+  assert.equal(useChatStore.getState().activeId, null)
+  assert.equal(getDraft('c-ghost').text, '')
+  assert.equal(useToast.getState().message, null)
+})
+
+test('clearHistory deletes all cloud conversations and clears memory state and file blobs', async () => {
+  saveAuth(AUTH_A)
+  const deleted: string[] = []
+
+  Object.defineProperty(globalThis, 'fetch', {
+    value: async (input: string | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      if (method === 'GET' && url.endsWith('/api/conversations')) {
+        return jsonResponse({
+          items: [
+            { id: 'c1', title: '一', model: 'deepseek-flash', system_prompt: '', created_at: 1, updated_at: 10 },
+            { id: 'c2', title: '二', model: 'deepseek-flash', system_prompt: '', created_at: 2, updated_at: 20 },
+          ],
+        })
+      }
+      if (method === 'DELETE' && url.includes('/api/conversations/')) {
+        deleted.push(url.split('/').pop() ?? '')
+        return jsonResponse({ id: deleted.at(-1), deleted: true })
+      }
+      throw new Error(`Unexpected request: ${method} ${url}`)
+    },
+    configurable: true,
+  })
+
+  await initChat()
+  await saveFiles([{ id: 'blob-1', blob: new Blob(['x']) }])
+  setDraftText('c1', 'draft')
+  assert.equal(getMemoryFileCount(), 1)
+
+  await clearHistory()
+
+  assert.deepEqual(deleted.sort(), ['c1', 'c2'])
+  assert.deepEqual(useChatStore.getState().sessions, [])
+  assert.deepEqual(useChatStore.getState().sessionCache, {})
+  assert.equal(useChatStore.getState().activeId, null)
+  assert.equal(useDrafts.getState().drafts.size, 0)
+  assert.equal(getMemoryFileCount(), 0)
+})
+
+test('resetChatStore bumps historyEpoch so stale Account A fetches cannot leak into Account B', async () => {
+  saveAuth(AUTH_A)
+  let resolveAccountA: ((res: Response) => void) | undefined
+
+  Object.defineProperty(globalThis, 'fetch', {
+    value: async (input: string | URL) => {
+      const url = String(input)
+      if (url.endsWith('/api/conversations')) {
+        return new Promise<Response>((resolve) => {
+          resolveAccountA = resolve
+        })
+      }
+      throw new Error(`Unexpected fetch: ${url}`)
+    },
+    configurable: true,
+  })
+
+  await saveFiles([{ id: 'a-file', blob: new Blob(['secret']) }])
+  useUploads.setState({ tasks: { 'a-file': { status: 'done', serverId: 'srv-a' } } })
+
+  const initA = initChat()
+  // User logs out / switches account while Account A's list request is still in-flight
+  resetChatStore()
+
+  resolveAccountA?.(
+    jsonResponse({
+      items: [
+        { id: 'secret-a', title: 'Account A Secret', model: 'deepseek-flash', system_prompt: '', created_at: 1, updated_at: 2 },
+      ],
+    })
+  )
+  await initA
+
+  assert.deepEqual(useChatStore.getState().sessions, [])
+  assert.equal(useChatStore.getState().ready, false)
+  assert.equal(await loadFile('a-file'), undefined)
+  assert.deepEqual(useUploads.getState().tasks, {})
+})

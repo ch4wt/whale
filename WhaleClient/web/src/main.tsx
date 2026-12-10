@@ -85,7 +85,7 @@ const Root = () => {
   const needsUserIdentity = Boolean(!demo && auth && !auth.keyOnly && !hasStableUserId(auth))
   const chatScope = demo ? 'demo' : accountStorageScope(auth)
 
-  // 同标签页退出登录，以及其他标签页切换/退出账号时，立即清理内存态与 IndexedDB 连接
+  // 同标签页退出登录，以及其他标签页切换/退出账号时，立即清理内存态与缓存
   useEffect(() => {
     const onSignOut = () => {
       resetChatStore()
