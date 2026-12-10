@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -46,9 +47,12 @@ func GetAndValidateRequest(c *gin.Context, format types.RelayFormat) (request dt
 	case types.RelayFormatOpenAIAlphaSearch:
 		request, err = GetAndValidateAlphaSearchRequest(c)
 	case types.RelayFormatDeepSeekTools:
-		if relayMode == relayconstant.RelayModeToolsASR {
+		switch relayMode {
+		case relayconstant.RelayModeToolsASR:
 			request, err = GetAndValidateDeepSeekToolsASRRequest(c)
-		} else {
+		case relayconstant.RelayModeToolsTTS:
+			request, err = GetAndValidateDeepSeekToolsTTSRequest(c)
+		default:
 			request, err = GetAndValidateDeepSeekToolsRequest(c)
 		}
 
@@ -272,6 +276,64 @@ func GetAndValidateDeepSeekToolsRequest(c *gin.Context) (*dto.DeepSeekToolsReque
 		return nil, errors.New("request body is empty")
 	}
 	request.RawBody = rawBody
+	return request, nil
+}
+
+// DeepSeek Tools TTS limits published by DeepSeek (/v1/tools/tts).
+const (
+	DeepSeekTTSMaxBodyBytes   = 64 * 1024 // 64 KiB
+	DeepSeekTTSMaxBilledChars = 10_000
+)
+
+// CountDeepSeekTTSBilledChars counts DeepSeek TTS billed characters: each Han
+// rune counts as 2, and every other rune counts as 1.
+func CountDeepSeekTTSBilledChars(text string) int {
+	total := 0
+	for _, r := range text {
+		if unicode.Is(unicode.Han, r) {
+			total += 2
+		} else {
+			total++
+		}
+	}
+	return total
+}
+
+// GetAndValidateDeepSeekToolsTTSRequest validates /v1/tools/tts JSON requests
+// and enforces DeepSeek's 64 KiB body limit and 10,000 billed-character cap.
+func GetAndValidateDeepSeekToolsTTSRequest(c *gin.Context) (*dto.DeepSeekToolsTTSRequest, error) {
+	storage, err := common.GetBodyStorage(c)
+	if err != nil {
+		return nil, err
+	}
+	rawBody, err := storage.Bytes()
+	if err != nil {
+		return nil, err
+	}
+	if _, seekErr := storage.Seek(0, io.SeekStart); seekErr != nil {
+		return nil, seekErr
+	}
+	c.Request.Body = io.NopCloser(storage)
+	if len(rawBody) == 0 {
+		return nil, errors.New("request body is empty")
+	}
+	if len(rawBody) > DeepSeekTTSMaxBodyBytes {
+		return nil, fmt.Errorf("%w: request body exceeds 64 KiB limit", common.ErrRequestBodyTooLarge)
+	}
+	request := &dto.DeepSeekToolsTTSRequest{}
+	if err := common.Unmarshal(rawBody, request); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(request.Text) == "" {
+		return nil, errors.New("text is required")
+	}
+	billedChars := CountDeepSeekTTSBilledChars(request.Text)
+	if billedChars > DeepSeekTTSMaxBilledChars {
+		return nil, fmt.Errorf("text exceeds %d billed characters limit", DeepSeekTTSMaxBilledChars)
+	}
+	request.Model = constant.DeepSeekTTSModel
+	request.RawBody = rawBody
+	request.BilledChars = billedChars
 	return request, nil
 }
 

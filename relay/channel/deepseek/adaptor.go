@@ -92,6 +92,8 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 			return fmt.Sprintf("%s/v1/tools/fetch", info.ChannelBaseUrl), nil
 		case constant.RelayModeToolsASR:
 			return fmt.Sprintf("%s/v1/tools/asr", info.ChannelBaseUrl), nil
+		case constant.RelayModeToolsTTS:
+			return fmt.Sprintf("%s/v1/tools/tts", info.ChannelBaseUrl), nil
 		default:
 			return fmt.Sprintf("%s/v1/chat/completions", info.ChannelBaseUrl), nil
 		}

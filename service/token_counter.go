@@ -78,6 +78,20 @@ func CountRequestToken(c *gin.Context, meta *types.TokenCountMeta, info *relayco
 		}
 		return common.QuotaRound(math.Ceil(duration)), nil
 	}
+	if info.RelayMode == constant2.RelayModeToolsTTS {
+		ttsReq, ok := info.Request.(*dto.DeepSeekToolsTTSRequest)
+		if !ok || ttsReq == nil {
+			return 0, nil
+		}
+		billedChars := ttsReq.BilledChars
+		if billedChars <= 0 {
+			return 0, nil
+		}
+		if billedChars > 10000 {
+			billedChars = 10000
+		}
+		return billedChars, nil
+	}
 	if info.RelayMode == constant2.RelayModeAudioTranscription || info.RelayMode == constant2.RelayModeAudioTranslation {
 		multiForm, err := common.ParseMultipartFormReusable(c)
 		if err != nil {

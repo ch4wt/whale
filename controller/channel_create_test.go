@@ -288,7 +288,7 @@ func TestSaveAndDeletePlatformKeyUsesDeepSeekChannel(t *testing.T) {
 	require.NotNil(t, created.BaseURL)
 	assert.Equal(t, "https://api.deepseek.com", *created.BaseURL)
 
-	for _, modelName := range []string{"deepseek-flash", constant.DeepSeekSearchModel, constant.DeepSeekFetchModel, constant.DeepSeekASRModel} {
+	for _, modelName := range []string{"deepseek-flash", constant.DeepSeekSearchModel, constant.DeepSeekFetchModel, constant.DeepSeekASRModel, constant.DeepSeekTTSModel} {
 		var abilityCount int64
 		require.NoError(t, model.DB.Model(&model.Ability{}).Where("channel_id = ? AND model = ?", created.Id, modelName).Count(&abilityCount).Error)
 		assert.Equal(t, int64(1), abilityCount, "created channel should have ability for %s", modelName)
@@ -317,7 +317,7 @@ func TestSaveAndDeletePlatformKeyUsesDeepSeekChannel(t *testing.T) {
 	require.NotNil(t, repaired.BaseURL)
 	assert.Equal(t, "https://api.deepseek.com", *repaired.BaseURL)
 
-	for _, modelName := range []string{"deepseek-flash", constant.DeepSeekSearchModel, constant.DeepSeekFetchModel, constant.DeepSeekASRModel} {
+	for _, modelName := range []string{"deepseek-flash", constant.DeepSeekSearchModel, constant.DeepSeekFetchModel, constant.DeepSeekASRModel, constant.DeepSeekTTSModel} {
 		var repairedAbilityCount int64
 		require.NoError(t, model.DB.Model(&model.Ability{}).Where("channel_id = ? AND model = ?", legacy.Id, modelName).Count(&repairedAbilityCount).Error)
 		assert.Equal(t, int64(1), repairedAbilityCount, "repaired channel should have ability for %s", modelName)

@@ -33,7 +33,8 @@ func CaptureChatContent() gin.HandlerFunc {
 		if strings.Contains(contentType, "multipart/form-data") ||
 			path == "/v1/files" ||
 			strings.HasPrefix(path, "/v1/files/") ||
-			strings.HasPrefix(path, "/v1/tools/asr") {
+			strings.HasPrefix(path, "/v1/tools/asr") ||
+			strings.HasPrefix(path, "/v1/tools/tts") {
 			c.Next()
 			return
 		}

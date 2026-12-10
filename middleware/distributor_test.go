@@ -181,6 +181,8 @@ func TestGetModelRequestAssignsDeepSeekToolRoutingNames(t *testing.T) {
 		{"/v1/tools/search", "application/json", `{"query":"deepseek","model":"deepseek-flash"}`, constant.DeepSeekSearchModel},
 		{"/v1/tools/fetch", "application/json", `{"url":"https://example.com/","model":"deepseek-v4-pro"}`, constant.DeepSeekFetchModel},
 		{"/v1/tools/asr", "multipart/form-data; boundary=abc123", "--abc123--\r\n", constant.DeepSeekASRModel},
+		{"/v1/tools/tts", "application/json", `{"text":"你好","voice_id":"stella","format":"pcm"}`, constant.DeepSeekTTSModel},
+		{"/v1/tools/tts", "application/json", `{"text":"hello","model":"deepseek-flash"}`, constant.DeepSeekTTSModel},
 	} {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))

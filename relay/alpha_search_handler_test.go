@@ -389,3 +389,171 @@ func TestDeepSeekToolsASRHelper(t *testing.T) {
 		})
 	})
 }
+
+func TestDeepSeekToolsTTSHelper(t *testing.T) {
+	service.InitHttpClient()
+	gin.SetMode(gin.TestMode)
+	batch, logConsume := common.BatchUpdateEnabled, common.LogConsumeEnabled
+	common.BatchUpdateEnabled, common.LogConsumeEnabled = true, false
+	t.Cleanup(func() { common.BatchUpdateEnabled, common.LogConsumeEnabled = batch, logConsume })
+
+	t.Run("relay and settlement cases", func(t *testing.T) {
+		pcmSample := []byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06}
+		tests := []struct {
+			name        string
+			channelType int
+			body        string
+			wantTokens  int
+			status      int
+			contentType string
+			response    []byte
+			settled     []int
+			refunded    bool
+		}{
+			{
+				name:        "streams pcm audio and settles billed chars (Han=2)",
+				channelType: constant.ChannelTypeDeepSeek,
+				body:        `{"text":"你好hi","voice_id":"stella","format":"pcm","filter_markdown":true}`,
+				wantTokens:  6,
+				status:      http.StatusOK,
+				contentType: "audio/pcm",
+				response:    pcmSample,
+				settled:     []int{135},
+			},
+			{
+				name:        "relay via New API channel",
+				channelType: constant.ChannelTypeNewAPI,
+				body:        `{"text":"hello","voice_id":"tide","format":"pcm"}`,
+				wantTokens:  5,
+				status:      http.StatusOK,
+				contentType: "audio/pcm",
+				response:    pcmSample,
+				settled:     []int{113},
+			},
+			{
+				name:        "empty upstream audio refunds reservation",
+				channelType: constant.ChannelTypeDeepSeek,
+				body:        `{"text":"hello"}`,
+				wantTokens:  5,
+				status:      http.StatusOK,
+				contentType: "audio/pcm",
+				response:    nil,
+				refunded:    true,
+			},
+			{
+				name:        "upstream 400 error preserves status without settlement",
+				channelType: constant.ChannelTypeDeepSeek,
+				body:        "{\"text\":\"```code```\"}",
+				wantTokens:  10,
+				status:      http.StatusBadRequest,
+				contentType: "application/json",
+				response:    []byte(`{"error":{"message":"no readable text","type":"invalid_request_error"}}`),
+			},
+			{
+				name:        "unsupported channel fails retryably without sending",
+				channelType: constant.ChannelTypeOpenAI,
+				body:        `{"text":"hello"}`,
+				wantTokens:  5,
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				var gotPath, gotContentType string
+				var gotBody []byte
+				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					gotPath = r.URL.Path
+					gotContentType = r.Header.Get("Content-Type")
+					gotBody, _ = io.ReadAll(r.Body)
+					if tc.contentType != "" {
+						w.Header().Set("Content-Type", tc.contentType)
+					}
+					w.WriteHeader(tc.status)
+					if len(tc.response) > 0 {
+						_, _ = w.Write(tc.response)
+					}
+				}))
+				t.Cleanup(upstream.Close)
+
+				recorder := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(recorder)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/tools/tts", strings.NewReader(tc.body))
+				c.Request.Header.Set("Content-Type", "application/json")
+				common.SetContextKey(c, constant.ContextKeyOriginalModel, constant.DeepSeekTTSModel)
+				common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+				common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+				common.SetContextKey(c, constant.ContextKeyChannelType, tc.channelType)
+				common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstream.URL)
+				common.SetContextKey(c, constant.ContextKeyChannelKey, "sk-test")
+
+				request, err := helper.GetAndValidateRequest(c, types.RelayFormatDeepSeekTools)
+				require.NoError(t, err)
+				info, err := relaycommon.GenRelayInfo(c, types.RelayFormatDeepSeekTools, request, nil)
+				require.NoError(t, err)
+				tokens, err := service.CountRequestToken(c, request.GetTokenCountMeta(), info)
+				require.NoError(t, err)
+				assert.Equal(t, tc.wantTokens, tokens)
+				_, err = helper.ModelPriceHelper(c, info, tokens, request.GetTokenCountMeta())
+				require.NoError(t, err)
+
+				settlement := &recordedSettlement{}
+				info.Billing = settlement
+
+				apiErr := DeepSeekToolsHelper(c, info)
+				if tc.status == 0 {
+					require.NotNil(t, apiErr)
+					assert.False(t, types.IsSkipRetryError(apiErr))
+					assert.Empty(t, gotPath)
+					return
+				}
+				assert.Equal(t, "/v1/tools/tts", gotPath)
+				assert.Equal(t, "application/json", gotContentType)
+				assert.Equal(t, tc.body, string(gotBody))
+				assert.Equal(t, tc.settled, settlement.settled)
+				assert.Equal(t, tc.refunded, settlement.refunded)
+				if tc.status != http.StatusOK {
+					require.NotNil(t, apiErr)
+					assert.Equal(t, tc.status, apiErr.StatusCode)
+					return
+				}
+				require.Nil(t, apiErr)
+				assert.Equal(t, http.StatusOK, recorder.Code)
+				assert.Equal(t, tc.contentType, recorder.Header().Get("Content-Type"))
+				assert.Equal(t, tc.response, recorder.Body.Bytes())
+			})
+		}
+	})
+
+	t.Run("validation rejects invalid inputs before upstream", func(t *testing.T) {
+		t.Run("empty text returns 400 error", func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/tools/tts", strings.NewReader(`{"text":"   "}`))
+			c.Request.Header.Set("Content-Type", "application/json")
+			_, err := helper.GetAndValidateRequest(c, types.RelayFormatDeepSeekTools)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "text is required")
+			assert.False(t, common.IsRequestBodyTooLargeError(err))
+		})
+
+		t.Run("exceeds 10000 billed chars with Han weighting returns 400 error", func(t *testing.T) {
+			body := `{"text":"` + strings.Repeat("中", 5001) + `"}`
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/tools/tts", strings.NewReader(body))
+			c.Request.Header.Set("Content-Type", "application/json")
+			_, err := helper.GetAndValidateRequest(c, types.RelayFormatDeepSeekTools)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "10000 billed characters")
+			assert.False(t, common.IsRequestBodyTooLargeError(err))
+		})
+
+		t.Run("exceeds 64 KiB body returns RequestBodyTooLarge (413)", func(t *testing.T) {
+			oversized := `{"text":"hi","extra":"` + strings.Repeat("a", helper.DeepSeekTTSMaxBodyBytes) + `"}`
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/tools/tts", strings.NewReader(oversized))
+			c.Request.Header.Set("Content-Type", "application/json")
+			_, err := helper.GetAndValidateRequest(c, types.RelayFormatDeepSeekTools)
+			require.Error(t, err)
+			assert.True(t, common.IsRequestBodyTooLargeError(err))
+		})
+	})
+}

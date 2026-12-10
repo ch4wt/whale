@@ -475,6 +475,7 @@ func SavePlatformKey(c *gin.Context) {
 		constant.DeepSeekSearchModel,
 		constant.DeepSeekFetchModel,
 		constant.DeepSeekASRModel,
+		constant.DeepSeekTTSModel,
 	}
 	channel := model.Channel{
 		Id:          req.Id,

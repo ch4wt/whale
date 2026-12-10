@@ -223,4 +223,18 @@ func TestDeepSeekBuiltinBilling(t *testing.T) {
 		result := quota(asrExpr, &dto.Usage{PromptTokens: tc.seconds, TotalTokens: tc.seconds})
 		assert.Equal(t, tc.quota, result.ActualQuotaAfterGroup, "seconds=%d", tc.seconds)
 	}
+	ttsExpr, ok := billing_setting.GetBillingExpr("deepseek-tts")
+	require.True(t, ok)
+	for _, tc := range []struct {
+		chars int
+		quota int
+	}{
+		{1, 23},
+		{10, 225},
+		{1000, 22500},
+		{10000, 225000},
+	} {
+		result := quota(ttsExpr, &dto.Usage{PromptTokens: tc.chars, TotalTokens: tc.chars})
+		assert.Equal(t, tc.quota, result.ActualQuotaAfterGroup, "chars=%d", tc.chars)
+	}
 }

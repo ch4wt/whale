@@ -128,7 +128,7 @@ func SetRelayRouter(router *gin.Engine) {
 			controller.Relay(c, types.RelayFormatOpenAIAlphaSearch)
 		})
 
-		// DeepSeek Search, Fetch, and ASR API routes
+		// DeepSeek Search, Fetch, ASR, and TTS API routes
 		httpRouter.POST("/tools/search", func(c *gin.Context) {
 			controller.Relay(c, types.RelayFormatDeepSeekTools)
 		})
@@ -136,6 +136,9 @@ func SetRelayRouter(router *gin.Engine) {
 			controller.Relay(c, types.RelayFormatDeepSeekTools)
 		})
 		httpRouter.POST("/tools/asr", func(c *gin.Context) {
+			controller.Relay(c, types.RelayFormatDeepSeekTools)
+		})
+		httpRouter.POST("/tools/tts", func(c *gin.Context) {
 			controller.Relay(c, types.RelayFormatDeepSeekTools)
 		})
 

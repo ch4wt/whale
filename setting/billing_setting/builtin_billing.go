@@ -39,4 +39,7 @@ var builtinBillingExpr = map[string]string{
 	// The Tools ASR routing name: $0.116 per audio hour billed per ceil(second)
 	// ($0.116 / 3600 * 1,000,000 = $32.222222 per 1M billed seconds).
 	constant.DeepSeekASRModel: `tier("base", p * 32.222222)`,
+	// The Tools TTS routing name: $0.45 per 10,000 billed characters
+	// ($0.45 / 10,000 * 1,000,000 = $45 per 1M billed characters).
+	constant.DeepSeekTTSModel: `tier("base", p * 45)`,
 }

@@ -57,3 +57,32 @@ func (r *DeepSeekToolsASRRequest) SetModelName(modelName string) {
 		r.Model = modelName
 	}
 }
+
+// DeepSeekToolsTTSRequest is a DeepSeek Tools TTS API request (/v1/tools/tts).
+// The body names no model; Model holds the routing name. RawBody preserves the
+// original JSON so the body is forwarded with unknown fields intact, and
+// BilledChars records the validated billed character count.
+type DeepSeekToolsTTSRequest struct {
+	Model       string          `json:"model,omitempty"`
+	Text        string          `json:"text"`
+	VoiceID     string          `json:"voice_id,omitempty"`
+	Format      string          `json:"format,omitempty"`
+	RawBody     json.RawMessage `json:"-"`
+	BilledChars int             `json:"-"`
+}
+
+func (r *DeepSeekToolsTTSRequest) GetTokenCountMeta() *types.TokenCountMeta {
+	return &types.TokenCountMeta{
+		TokenType: types.TokenTypeTokenizer,
+	}
+}
+
+func (r *DeepSeekToolsTTSRequest) IsStream(_ *http.Request) bool {
+	return false
+}
+
+func (r *DeepSeekToolsTTSRequest) SetModelName(modelName string) {
+	if modelName != "" {
+		r.Model = modelName
+	}
+}

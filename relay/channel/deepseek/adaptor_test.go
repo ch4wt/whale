@@ -403,6 +403,16 @@ func TestSetupRequestHeaderAnthropicBetaAndClaudeFileBlocks(t *testing.T) {
 		assert.Equal(t, "https://api.deepseek.com/v1/tools/asr", got)
 	})
 
+	t.Run("GetRequestURL routes RelayModeToolsTTS", func(t *testing.T) {
+		info := &relaycommon.RelayInfo{
+			RelayMode:   constant.RelayModeToolsTTS,
+			ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: "https://api.deepseek.com"},
+		}
+		got, err := adaptor.GetRequestURL(info)
+		require.NoError(t, err)
+		assert.Equal(t, "https://api.deepseek.com/v1/tools/tts", got)
+	})
+
 	t.Run("ClaudeRequest preserves file_id source and safety_check", func(t *testing.T) {
 		raw := `{
 			"model":"deepseek-flash",

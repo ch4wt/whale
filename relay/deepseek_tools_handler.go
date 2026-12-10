@@ -21,10 +21,12 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// DeepSeekToolsHelper relays the DeepSeek Search, Fetch, and ASR APIs:
+// DeepSeekToolsHelper relays the DeepSeek Search, Fetch, ASR, and TTS APIs:
 // Search/Fetch forward raw JSON and settle at their per-request price;
 // ASR forwards raw multipart/form-data preserving the boundary and settles
-// by clamped billed seconds (ceil(duration_ms/1000)).
+// by clamped billed seconds (ceil(duration_ms/1000));
+// TTS forwards raw JSON, streams upstream audio bytes, and settles by
+// validated billed characters.
 func DeepSeekToolsHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
 	info.InitChannelMeta(c)
 
@@ -41,8 +43,11 @@ func DeepSeekToolsHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIErr
 		)
 	}
 
-	if info.RelayMode == relayconstant.RelayModeToolsASR {
+	switch info.RelayMode {
+	case relayconstant.RelayModeToolsASR:
 		return deepSeekToolsASRHelper(c, info)
+	case relayconstant.RelayModeToolsTTS:
+		return deepSeekToolsTTSHelper(c, info)
 	}
 
 	request, ok := info.Request.(*dto.DeepSeekToolsRequest)
@@ -223,4 +228,118 @@ func resolveDeepSeekASRBilledSeconds(responseBody []byte, fallbackSec float64) i
 		fallbackSec = helper.DeepSeekASRMaxDurationSeconds
 	}
 	return common.QuotaRound(math.Ceil(fallbackSec))
+}
+
+func deepSeekToolsTTSHelper(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
+	request, ok := info.Request.(*dto.DeepSeekToolsTTSRequest)
+	if !ok {
+		return types.NewErrorWithStatusCode(
+			fmt.Errorf("invalid request type, expected *dto.DeepSeekToolsTTSRequest, got %T", info.Request),
+			types.ErrorCodeInvalidRequest,
+			http.StatusBadRequest,
+			types.ErrOptionWithSkipRetry(),
+		)
+	}
+
+	if err := helper.ModelMappedHelper(c, info, request); err != nil {
+		return types.NewError(err, types.ErrorCodeChannelModelMappedError, types.ErrOptionWithSkipRetry())
+	}
+
+	jsonData, err := buildAlphaSearchRequestBody(request.RawBody, info.OriginModelName, info.UpstreamModelName)
+	if err != nil {
+		return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+	}
+
+	if len(info.ParamOverride) > 0 {
+		jsonData, err = relaycommon.ApplyParamOverrideWithRelayInfo(jsonData, info)
+		if err != nil {
+			return newAPIErrorFromParamOverride(err)
+		}
+	}
+
+	body, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
+	if err != nil {
+		return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+	}
+	defer closer.Close()
+
+	adaptor := GetAdaptor(info.ApiType)
+	if adaptor == nil {
+		return types.NewError(fmt.Errorf("invalid api type: %d", info.ApiType), types.ErrorCodeInvalidApiType, types.ErrOptionWithSkipRetry())
+	}
+	adaptor.Init(info)
+
+	resp, err := adaptor.DoRequest(c, info, body)
+	if err != nil {
+		return types.NewOpenAIError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
+	}
+
+	statusCodeMappingStr := c.GetString("status_code_mapping")
+	httpResp, ok := resp.(*http.Response)
+	if !ok || httpResp == nil {
+		return types.NewOpenAIError(errors.New("invalid http response"), types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
+	}
+	defer httpResp.Body.Close()
+
+	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
+		newAPIError := service.RelayErrorHandler(c.Request.Context(), httpResp, false)
+		service.ResetStatusCode(newAPIError, statusCodeMappingStr)
+		return newAPIError
+	}
+
+	copyHeaders := func() {
+		for k, v := range httpResp.Header {
+			if len(v) == 0 || !service.ShouldCopyUpstreamHeader(c, k, v) {
+				continue
+			}
+			c.Writer.Header().Set(k, v[0])
+		}
+		c.Writer.WriteHeader(httpResp.StatusCode)
+	}
+
+	buf := make([]byte, 32*1024)
+	var wroteHeader bool
+	var writtenBytes int64
+	for {
+		n, readErr := httpResp.Body.Read(buf)
+		if n > 0 {
+			if !wroteHeader {
+				copyHeaders()
+				wroteHeader = true
+			}
+			if _, writeErr := c.Writer.Write(buf[:n]); writeErr != nil {
+				logger.LogError(c, common.LogText("failed to write TTS response: %s", writeErr.Error()))
+				break
+			}
+			c.Writer.Flush()
+			writtenBytes += int64(n)
+		}
+		if readErr != nil {
+			if !errors.Is(readErr, io.EOF) {
+				if !wroteHeader {
+					return types.NewOpenAIError(readErr, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
+				}
+				logger.LogError(c, common.LogText("failed to read TTS response stream: %s", readErr.Error()))
+			}
+			break
+		}
+	}
+
+	if !wroteHeader {
+		copyHeaders()
+		c.Writer.Flush()
+	}
+
+	if writtenBytes == 0 || request.BilledChars <= 0 {
+		if info.Billing != nil {
+			info.Billing.Refund(c)
+		}
+		return nil
+	}
+
+	service.PostTextConsumeQuota(c, info, &dto.Usage{
+		PromptTokens: request.BilledChars,
+		TotalTokens:  request.BilledChars,
+	}, nil)
+	return nil
 }

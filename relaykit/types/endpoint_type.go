@@ -13,6 +13,7 @@ const (
 	EndpointTypeDeepSeekToolsSearch   EndpointType = "deepseek-tools-search"
 	EndpointTypeDeepSeekToolsFetch    EndpointType = "deepseek-tools-fetch"
 	EndpointTypeDeepSeekToolsASR      EndpointType = "deepseek-tools-asr"
+	EndpointTypeDeepSeekToolsTTS      EndpointType = "deepseek-tools-tts"
 	EndpointTypeAnthropic             EndpointType = "anthropic"
 	EndpointTypeGemini                EndpointType = "gemini"
 	EndpointTypeJinaRerank            EndpointType = "jina-rerank"
