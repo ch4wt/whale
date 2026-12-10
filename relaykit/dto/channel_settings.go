@@ -226,6 +226,7 @@ const (
 	advancedCustomEndpointPathOpenAIAlphaSearch      = "/v1/alpha/search"
 	advancedCustomEndpointPathDeepSeekToolsSearch    = "/v1/tools/search"
 	advancedCustomEndpointPathDeepSeekToolsFetch     = "/v1/tools/fetch"
+	advancedCustomEndpointPathDeepSeekToolsASR       = "/v1/tools/asr"
 	advancedCustomEndpointPathClaudeMessages         = "/v1/messages"
 	advancedCustomEndpointPathJinaRerank             = "/v1/rerank"
 	advancedCustomEndpointPathImageGeneration        = "/v1/images/generations"
@@ -355,6 +356,8 @@ func advancedCustomEndpointTypeFromIncomingPath(incomingPath string) (types.Endp
 		return types.EndpointTypeDeepSeekToolsSearch, true
 	case advancedCustomEndpointPathDeepSeekToolsFetch:
 		return types.EndpointTypeDeepSeekToolsFetch, true
+	case advancedCustomEndpointPathDeepSeekToolsASR:
+		return types.EndpointTypeDeepSeekToolsASR, true
 	case advancedCustomEndpointPathClaudeMessages:
 		return types.EndpointTypeAnthropic, true
 	case advancedCustomEndpointPathJinaRerank:

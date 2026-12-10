@@ -1,51 +1,108 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { TranslationMessage } from '../../i18n/index.js'
+import { ApiError } from '../../services/api/client.js'
+import { classifyApiError } from '../../services/api/errors.js'
 import { transcribe } from '../../services/api/speech.js'
-import { startRecording, type Recording } from '../../services/speech/recorder.js'
+import {
+  isRecordingSupported,
+  prepareAudioContext,
+  startRecording,
+  type Recording,
+} from '../../services/speech/recorder.js'
 import { useSettings } from '../../services/settings.js'
 import { showToast } from '../base/toastState.js'
 
-export type VoiceInputStatus = 'idle' | 'recording' | 'transcribing'
+export type VoiceInputStatus = 'idle' | 'starting' | 'recording' | 'transcribing'
+export type VoiceUnavailableReason = 'insecure' | 'unsupported'
 
 /**
- * 录音依赖 getUserMedia，只在安全上下文可用（HTTPS、localhost、file://）。
- * 普通 HTTP 页面上直接禁用入口，避免点击后必然失败。
+ * 区分非安全上下文（非 HTTPS/localhost）与浏览器缺少录音 API，便于给出准确提示。
  */
-const AVAILABLE = typeof window === 'undefined' || window.isSecureContext
+export const getVoiceUnavailableReason = (): VoiceUnavailableReason | null => {
+  if (typeof window !== 'undefined' && !window.isSecureContext) {
+    return 'insecure'
+  }
+  if (!isRecordingSupported()) {
+    return 'unsupported'
+  }
+  return null
+}
 
-const describeRecordingError = (error: unknown): TranslationMessage => {
-  if (error instanceof DOMException) {
-    if (error.name === 'NotAllowedError' || error.name === 'SecurityError') {
-      return { key: 'voiceInputPermissionDenied' }
-    }
-    if (error.name === 'NotFoundError') {
-      return { key: 'voiceInputNoDevice' }
-    }
+const getErrorName = (error: unknown): string | undefined =>
+  typeof error === 'object' && error !== null && 'name' in error && typeof error.name === 'string'
+    ? error.name
+    : undefined
+
+export const describeRecordingError = (error: unknown): TranslationMessage => {
+  const name = getErrorName(error)
+  if (name === 'NotAllowedError' || name === 'SecurityError') {
+    return { key: 'voiceInputPermissionDenied' }
+  }
+  if (name === 'NotFoundError' || name === 'OverconstrainedError') {
+    return { key: 'voiceInputNoDevice' }
+  }
+  if (name === 'NotReadableError' || name === 'AbortError') {
+    return { key: 'voiceInputDeviceBusy' }
+  }
+  if (error instanceof TypeError) {
+    return { key: 'voiceInputUnsupported' }
   }
   return { key: 'voiceInputFailed' }
 }
 
+export const describeTranscribeError = (error: unknown): TranslationMessage => {
+  if (error instanceof ApiError && (error.status === 404 || error.status === 503)) {
+    return { key: 'voiceInputUnavailable' }
+  }
+  switch (classifyApiError(error)) {
+    case 'unauthorized':
+      return { key: 'apiKeyInvalidRetry' }
+    case 'insufficientBalance':
+      return { key: 'insufficientBalance' }
+    case 'tooLarge':
+      return { key: 'voiceInputTooLong' }
+    case 'rateLimited':
+      return { key: 'rateLimited' }
+    case 'network':
+      return { key: 'commonNetworkErrorToast' }
+    default:
+      return { key: 'voiceInputFailed' }
+  }
+}
+
 /**
  * 语音输入（oneshot）：点击开始录音，再次点击结束并转写，结果交给 onText 填入输入框。
- * 转写中再次点击取消。录满 120 秒自动结束。
+ * 授权中或转写中再次点击取消。录满 120 秒自动结束。
  */
 export const useVoiceInput = (onText: (text: string) => void) => {
+  const unavailableReason = getVoiceUnavailableReason()
+  const available = unavailableReason === null
   const [status, setStatus] = useState<VoiceInputStatus>('idle')
-  /** 本次录音已录秒数，只在录音中递增 */
+  /** 本次录音已录秒数，只在录音正式开始后递增 */
   const [seconds, setSeconds] = useState(0)
   const recordingRef = useRef<Recording | null>(null)
+  const pendingContextRef = useRef<AudioContext | null>(null)
   const controllerRef = useRef<AbortController | null>(null)
   const operationRef = useRef(0)
   const onTextRef = useRef(onText)
   onTextRef.current = onText
 
+  const closePendingContext = useCallback(() => {
+    const pending = pendingContextRef.current
+    pendingContextRef.current = null
+    if (pending && pending.state !== 'closed') {
+      void pending.close().catch(() => {})
+    }
+  }, [])
+
   const cancelOperation = useCallback(() => {
     operationRef.current++
+    closePendingContext()
     recordingRef.current?.cancel()
     recordingRef.current = null
     controllerRef.current?.abort()
     controllerRef.current = null
-  }, [])
+  }, [closePendingContext])
 
   const cancel = useCallback(() => {
     cancelOperation()
@@ -69,7 +126,11 @@ export const useVoiceInput = (onText: (text: string) => void) => {
       } finally {
         recording.cancel()
       }
-      if (operationRef.current !== operation || !audio) {
+      if (operationRef.current !== operation) {
+        return
+      }
+      if (!audio) {
+        showToast({ key: 'voiceInputEmpty' })
         return
       }
       controller = new AbortController()
@@ -84,9 +145,10 @@ export const useVoiceInput = (onText: (text: string) => void) => {
       } else {
         showToast({ key: 'voiceInputEmpty' })
       }
-    } catch {
+    } catch (error) {
       if (operationRef.current === operation && !controller?.signal.aborted) {
-        showToast({ key: 'voiceInputFailed' })
+        console.warn('[voice] transcribe failed:', error)
+        showToast(describeTranscribeError(error))
       }
     } finally {
       if (operationRef.current === operation) {
@@ -97,32 +159,59 @@ export const useVoiceInput = (onText: (text: string) => void) => {
   }, [cancel])
 
   const toggle = useCallback(async () => {
-    if (!AVAILABLE) {
+    const reason = getVoiceUnavailableReason()
+    if (reason === 'insecure') {
+      showToast({ key: 'voiceInputRequiresHttps' })
+      return
+    }
+    if (reason === 'unsupported') {
+      showToast({ key: 'voiceInputUnsupported' })
       return
     }
     if (status === 'recording') {
       await finish()
       return
     }
-    if (status === 'transcribing') {
+    if (status === 'starting' || status === 'transcribing') {
       cancel()
       return
     }
     const operation = ++operationRef.current
-    setStatus('recording')
+    const preparedContext = prepareAudioContext()
+    pendingContextRef.current = preparedContext
+    setStatus('starting')
     try {
-      const recording = await startRecording(() => {
-        if (operationRef.current === operation) {
-          showToast({ key: 'voiceInputLimitReached' })
-          void finish()
-        }
+      const recording = await startRecording({
+        context: preparedContext,
+        isCancelled: () => operationRef.current !== operation,
+        onLimit: () => {
+          if (operationRef.current === operation && recordingRef.current) {
+            showToast({ key: 'voiceInputLimitReached' })
+            void finish()
+          }
+        },
+        onInterrupted: () => {
+          if (operationRef.current === operation && recordingRef.current) {
+            void finish()
+          }
+        },
       })
+      if (pendingContextRef.current === preparedContext) {
+        pendingContextRef.current = null
+      }
       if (operationRef.current !== operation) {
         recording.cancel()
         return
       }
       recordingRef.current = recording
+      setStatus('recording')
     } catch (error) {
+      if (pendingContextRef.current === preparedContext) {
+        pendingContextRef.current = null
+      }
+      if (preparedContext && preparedContext.state !== 'closed') {
+        void preparedContext.close().catch(() => {})
+      }
       if (operationRef.current === operation) {
         setStatus('idle')
         showToast(describeRecordingError(error))
@@ -148,5 +237,13 @@ export const useVoiceInput = (onText: (text: string) => void) => {
   /** 当前录音的频谱分析节点，未录音时为 null */
   const getAnalyser = useCallback(() => recordingRef.current?.analyser ?? null, [])
 
-  return { status, seconds, getAnalyser, toggle, cancel, available: AVAILABLE }
+  return {
+    status,
+    seconds,
+    getAnalyser,
+    toggle,
+    cancel,
+    available,
+    unavailableReason,
+  }
 }

@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -465,13 +466,23 @@ func SavePlatformKey(c *gin.Context) {
 		req.Status = 1
 	}
 	baseURL := strings.TrimRight(strings.TrimSpace(req.BaseURL), "/")
+	defaultDeepSeekModels := []string{
+		"deepseek-chat",
+		"deepseek-reasoner",
+		"deepseek-flash",
+		"deepseek-v4-flash",
+		"deepseek-v4-pro",
+		constant.DeepSeekSearchModel,
+		constant.DeepSeekFetchModel,
+		constant.DeepSeekASRModel,
+	}
 	channel := model.Channel{
 		Id:          req.Id,
 		Name:        req.Name,
 		Type:        constant.ChannelTypeDeepSeek,
 		BaseURL:     &baseURL,
 		Status:      req.Status,
-		Models:      "deepseek-chat,deepseek-reasoner,deepseek-flash,deepseek-v4-flash,deepseek-v4-pro",
+		Models:      strings.Join(defaultDeepSeekModels, ","),
 		Group:       "default",
 		CreatedTime: common.GetTimestamp(),
 	}
@@ -496,6 +507,19 @@ func SavePlatformKey(c *gin.Context) {
 		}
 		if req.Key != "" {
 			updates["key"] = req.Key
+		}
+		if existing, err := model.GetChannelById(req.Id, false); err == nil && existing != nil {
+			models := existing.GetModels()
+			changed := false
+			for _, m := range defaultDeepSeekModels {
+				if !slices.Contains(models, m) {
+					models = append(models, m)
+					changed = true
+				}
+			}
+			if changed {
+				updates["models"] = strings.Join(models, ",")
+			}
 		}
 		if err := model.DB.Model(&model.Channel{}).Where("id = ?", req.Id).Updates(updates).Error; err != nil {
 			common.ApiError(c, err)

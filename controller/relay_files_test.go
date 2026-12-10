@@ -1,0 +1,306 @@
+package controller
+
+import (
+	"bytes"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func setupRelayFilesTestDB(t *testing.T) {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	service.InitHttpClient()
+
+	previousDB, previousLogDB := model.DB, model.LOG_DB
+	previousType, previousLogType := common.MainDatabaseType(), common.LogDatabaseType()
+	previousCache, previousRedis, previousSQLite := common.MemoryCacheEnabled, common.RedisEnabled, common.SQLitePath
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB = previousDB, previousLogDB
+		common.SetDatabaseTypes(previousType, previousLogType)
+		common.MemoryCacheEnabled, common.RedisEnabled, common.SQLitePath = previousCache, previousRedis, previousSQLite
+	})
+
+	t.Setenv("SQL_DSN", "")
+	t.Setenv("LOG_SQL_DSN", "")
+	common.MemoryCacheEnabled = false
+	common.RedisEnabled = false
+	common.SQLitePath = filepath.Join(t.TempDir(), "relay-files.db")
+	require.NoError(t, model.InitDB())
+	sqlDB, err := model.DB.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+	model.LOG_DB = model.DB
+	common.SetLogDatabaseType(common.MainDatabaseType())
+	require.NoError(t, model.DB.AutoMigrate(&model.Option{}, &model.User{}, &model.Token{}, &model.Channel{}, &model.Ability{}))
+}
+
+func buildFilesMultipart(t *testing.T, purpose, filename string, data []byte) ([]byte, string) {
+	t.Helper()
+	var buf bytes.Buffer
+	writer := multipart.NewWriter(&buf)
+	if purpose != "" {
+		require.NoError(t, writer.WriteField("purpose", purpose))
+	}
+	part, err := writer.CreateFormFile("file", filename)
+	require.NoError(t, err)
+	_, err = part.Write(data)
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	return buf.Bytes(), writer.FormDataContentType()
+}
+
+func TestRelayFilesEndToEnd(t *testing.T) {
+	setupRelayFilesTestDB(t)
+
+	var lastMethod, lastPath, lastQuery, lastAuth, lastBeta, lastContentType string
+	var lastBody []byte
+	var nextStatus int
+	var nextContentType string
+	var nextRespBody []byte
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lastMethod = r.Method
+		lastPath = r.URL.Path
+		lastQuery = r.URL.RawQuery
+		lastAuth = r.Header.Get("Authorization")
+		lastBeta = r.Header.Get("anthropic-beta")
+		lastContentType = r.Header.Get("Content-Type")
+		lastBody, _ = io.ReadAll(r.Body)
+
+		if nextContentType != "" {
+			w.Header().Set("Content-Type", nextContentType)
+		} else {
+			w.Header().Set("Content-Type", "application/json")
+		}
+		if nextStatus == 0 {
+			w.WriteHeader(http.StatusOK)
+		} else {
+			w.WriteHeader(nextStatus)
+		}
+		_, _ = w.Write(nextRespBody)
+	}))
+	t.Cleanup(upstream.Close)
+
+	baseURL := upstream.URL
+	ch := &model.Channel{
+		Name:    "deepseek-files",
+		Type:    constant.ChannelTypeDeepSeek,
+		Key:     "sk-ds-upstream-key",
+		BaseURL: &baseURL,
+		Status:  common.ChannelStatusEnabled,
+		Models:  "deepseek-flash",
+		Group:   "default",
+	}
+	require.NoError(t, ch.Insert())
+
+	ownerUser := &model.User{Username: "files-owner", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default", Quota: 100000, AffCode: "aff-owner"}
+	require.NoError(t, model.DB.Create(ownerUser).Error)
+	otherUser := &model.User{Username: "files-other", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default", Quota: 100000, AffCode: "aff-other"}
+	require.NoError(t, model.DB.Create(otherUser).Error)
+
+	ownerToken := &model.Token{
+		UserId:         ownerUser.Id,
+		Key:            "ownerfiletokenkey1234567890",
+		Status:         common.TokenStatusEnabled,
+		Name:           "owner-token",
+		UnlimitedQuota: true,
+		ExpiredTime:    -1,
+	}
+	require.NoError(t, model.DB.Create(ownerToken).Error)
+	otherToken := &model.Token{
+		UserId:         otherUser.Id,
+		Key:            "otherfiletokenkey1234567890",
+		Status:         common.TokenStatusEnabled,
+		Name:           "other-token",
+		UnlimitedQuota: true,
+		ExpiredTime:    -1,
+	}
+	require.NoError(t, model.DB.Create(otherToken).Error)
+
+	router := gin.New()
+	router.Use(middleware.BodyStorageCleanup())
+	filesGroup := router.Group("/v1/files")
+	filesGroup.Use(middleware.TokenAuth())
+	{
+		filesGroup.POST("", RelayUploadFile)
+		filesGroup.GET("", RelayListFiles)
+		filesGroup.DELETE("/:id", RelayDeleteFile)
+		filesGroup.GET("/:id/content", RelayGetFileContent)
+	}
+
+	t.Run("POST /v1/files accepts x-api-key, forwards multipart + anthropic-beta, and saves affinity", func(t *testing.T) {
+		payload := bytes.Repeat([]byte("P"), 320*1024) // >256 KiB payload preserved intact
+		bodyBytes, contentType := buildFilesMultipart(t, "rich_layout_recognition", "report.pdf", payload)
+		nextStatus = http.StatusOK
+		nextContentType = "application/json"
+		nextRespBody = []byte(`{"id":"file-api-pdf-1","type":"file","filename":"report.pdf","size_bytes":327680}`)
+
+		req := httptest.NewRequest(http.MethodPost, "/v1/files", bytes.NewReader(bodyBytes))
+		req.Header.Set("x-api-key", "sk-"+ownerToken.Key)
+		req.Header.Set("anthropic-beta", "files-api-2025-04-14")
+		req.Header.Set("Content-Type", contentType)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+
+		require.Equal(t, http.StatusOK, w.Code)
+		assert.Equal(t, http.MethodPost, lastMethod)
+		assert.Equal(t, "/anthropic/v1/files", lastPath)
+		assert.Equal(t, "Bearer sk-ds-upstream-key", lastAuth)
+		assert.Equal(t, "files-api-2025-04-14", lastBeta)
+		assert.Equal(t, contentType, lastContentType)
+		assert.Equal(t, bodyBytes, lastBody)
+		assert.JSONEq(t, string(nextRespBody), w.Body.String())
+
+		binding, found := service.GetFileChannelBinding("file-api-pdf-1")
+		require.True(t, found)
+		assert.Equal(t, ch.Id, binding.ChannelId)
+		assert.Equal(t, ownerUser.Id, binding.UserId)
+		assert.Equal(t, ownerToken.Id, binding.TokenId)
+	})
+
+	t.Run("POST /v1/files preserves upstream 400 error JSON verbatim", func(t *testing.T) {
+		bodyBytes, contentType := buildFilesMultipart(t, "user_data", "bad.txt", []byte("corrupt"))
+		nextStatus = http.StatusBadRequest
+		nextContentType = "application/json"
+		nextRespBody = []byte(`{"type":"error","error":{"type":"invalid_request_error","message":"storageLimit exceeded"}}`)
+
+		req := httptest.NewRequest(http.MethodPost, "/v1/files", bytes.NewReader(bodyBytes))
+		req.Header.Set("x-api-key", "sk-"+ownerToken.Key)
+		req.Header.Set("anthropic-beta", "files-api-2025-04-14")
+		req.Header.Set("Content-Type", contentType)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+
+		require.Equal(t, http.StatusBadRequest, w.Code)
+		assert.Equal(t, string(nextRespBody), w.Body.String())
+	})
+
+	t.Run("GET /v1/files proxies query string and filters strictly to caller-owned files", func(t *testing.T) {
+		nextStatus = http.StatusOK
+		nextContentType = "application/json"
+		nextRespBody = []byte(`{"data":[{"id":"file-api-pdf-1","filename":"report.pdf"},{"id":"file-api-someone-else","filename":"secret.txt"}],"first_id":"file-api-pdf-1","last_id":"file-api-someone-else","has_more":false}`)
+
+		// Owner sees only their own file and first_id/last_id are updated.
+		ownerReq := httptest.NewRequest(http.MethodGet, "/v1/files?limit=10", nil)
+		ownerReq.Header.Set("x-api-key", "sk-"+ownerToken.Key)
+		ownerReq.Header.Set("anthropic-beta", "files-api-2025-04-14")
+		ownerW := httptest.NewRecorder()
+		router.ServeHTTP(ownerW, ownerReq)
+
+		require.Equal(t, http.StatusOK, ownerW.Code)
+		assert.Equal(t, http.MethodGet, lastMethod)
+		assert.Equal(t, "/anthropic/v1/files", lastPath)
+		assert.Equal(t, "limit=10", lastQuery)
+		assert.JSONEq(t, `{"data":[{"id":"file-api-pdf-1","filename":"report.pdf"}],"first_id":"file-api-pdf-1","last_id":"file-api-pdf-1","has_more":false}`, ownerW.Body.String())
+
+		// Other user must NOT see owner's files.
+		otherReq := httptest.NewRequest(http.MethodGet, "/v1/files", nil)
+		otherReq.Header.Set("x-api-key", "sk-"+otherToken.Key)
+		otherReq.Header.Set("anthropic-beta", "files-api-2025-04-14")
+		otherW := httptest.NewRecorder()
+		router.ServeHTTP(otherW, otherReq)
+
+		require.Equal(t, http.StatusOK, otherW.Code)
+		assert.JSONEq(t, `{"data":[],"first_id":null,"last_id":null,"has_more":false}`, otherW.Body.String())
+	})
+
+	t.Run("GET /v1/files/:id/content enforces ownership and streams content", func(t *testing.T) {
+		// Another user must be rejected with 403.
+		forbiddenReq := httptest.NewRequest(http.MethodGet, "/v1/files/file-api-pdf-1/content", nil)
+		forbiddenReq.Header.Set("x-api-key", "sk-"+otherToken.Key)
+		forbiddenW := httptest.NewRecorder()
+		router.ServeHTTP(forbiddenW, forbiddenReq)
+		assert.Equal(t, http.StatusForbidden, forbiddenW.Code)
+
+		// Owner receives streamed upstream content.
+		nextStatus = http.StatusOK
+		nextContentType = "application/pdf"
+		nextRespBody = []byte("%PDF-1.7-stream-bytes")
+		ownerReq := httptest.NewRequest(http.MethodGet, "/v1/files/file-api-pdf-1/content", nil)
+		ownerReq.Header.Set("x-api-key", "sk-"+ownerToken.Key)
+		ownerReq.Header.Set("anthropic-beta", "files-api-2025-04-14")
+		ownerW := httptest.NewRecorder()
+		router.ServeHTTP(ownerW, ownerReq)
+
+		require.Equal(t, http.StatusOK, ownerW.Code)
+		assert.Equal(t, "/anthropic/v1/files/file-api-pdf-1/content", lastPath)
+		assert.Equal(t, "application/pdf", ownerW.Header().Get("Content-Type"))
+		assert.Equal(t, "%PDF-1.7-stream-bytes", ownerW.Body.String())
+	})
+
+	t.Run("DELETE /v1/files/:id enforces ownership, routes to originating channel, and deletes binding", func(t *testing.T) {
+		// Another user must be rejected with 403.
+		forbiddenReq := httptest.NewRequest(http.MethodDelete, "/v1/files/file-api-pdf-1", nil)
+		forbiddenReq.Header.Set("x-api-key", "sk-"+otherToken.Key)
+		forbiddenW := httptest.NewRecorder()
+		router.ServeHTTP(forbiddenW, forbiddenReq)
+		assert.Equal(t, http.StatusForbidden, forbiddenW.Code)
+
+		// Unknown file returns 404.
+		missingReq := httptest.NewRequest(http.MethodDelete, "/v1/files/file-api-does-not-exist", nil)
+		missingReq.Header.Set("x-api-key", "sk-"+ownerToken.Key)
+		missingW := httptest.NewRecorder()
+		router.ServeHTTP(missingW, missingReq)
+		assert.Equal(t, http.StatusNotFound, missingW.Code)
+
+		// Owner delete succeeds and clears binding.
+		nextStatus = http.StatusOK
+		nextContentType = "application/json"
+		nextRespBody = []byte(`{"id":"file-api-pdf-1","type":"file_deleted"}`)
+		ownerReq := httptest.NewRequest(http.MethodDelete, "/v1/files/file-api-pdf-1", nil)
+		ownerReq.Header.Set("x-api-key", "sk-"+ownerToken.Key)
+		ownerReq.Header.Set("anthropic-beta", "files-api-2025-04-14")
+		ownerW := httptest.NewRecorder()
+		router.ServeHTTP(ownerW, ownerReq)
+
+		require.Equal(t, http.StatusOK, ownerW.Code)
+		assert.Equal(t, http.MethodDelete, lastMethod)
+		assert.Equal(t, "/anthropic/v1/files/file-api-pdf-1", lastPath)
+		assert.Equal(t, string(nextRespBody), ownerW.Body.String())
+
+		_, stillFound := service.GetFileChannelBinding("file-api-pdf-1")
+		assert.False(t, stillFound)
+	})
+
+	t.Run("rejects invalid file_id characters and fails closed on zero-owner binding", func(t *testing.T) {
+		for _, badID := range []string{"..", ".", "file?x=1", "file#frag", "file%20name", "file bad"} {
+			assert.False(t, isValidFileID(badID), "expected %q to be rejected", badID)
+		}
+		assert.True(t, isValidFileID("file-api-abc_123.pdf"))
+
+		// HTTP path smuggling attempt with encoded characters must be rejected with 400.
+		badReq := httptest.NewRequest(http.MethodDelete, "/v1/files/file%3Fx=1", nil)
+		badReq.Header.Set("x-api-key", "sk-"+ownerToken.Key)
+		badW := httptest.NewRecorder()
+		router.ServeHTTP(badW, badReq)
+		assert.Equal(t, http.StatusBadRequest, badW.Code)
+
+		// Binding with UserId == 0 must fail closed with 403.
+		const zeroOwnerID = "file-api-zero-owner"
+		service.SaveFileChannelBinding(zeroOwnerID, service.FileChannelBinding{
+			ChannelId: ch.Id,
+			KeyIndex:  0,
+			UserId:    0,
+		})
+		t.Cleanup(func() { service.DeleteFileChannelBinding(zeroOwnerID) })
+
+		zeroReq := httptest.NewRequest(http.MethodDelete, "/v1/files/"+zeroOwnerID, nil)
+		zeroReq.Header.Set("x-api-key", "sk-"+ownerToken.Key)
+		zeroW := httptest.NewRecorder()
+		router.ServeHTTP(zeroW, zeroReq)
+		assert.Equal(t, http.StatusForbidden, zeroW.Code)
+	})
+}

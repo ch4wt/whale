@@ -3,6 +3,7 @@ package middleware
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -173,15 +175,16 @@ func TestTokenModelLimitAllowsLegacyAliasAndModifierVariant(t *testing.T) {
 // would price the call at zero tokens.
 func TestGetModelRequestAssignsDeepSeekToolRoutingNames(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	for _, tc := range []struct{ path, body, want string }{
-		{"/v1/tools/search", `{"query":"deepseek","count":3}`, constant.DeepSeekSearchModel},
-		{"/v1/tools/fetch", `{"url":"https://example.com/"}`, constant.DeepSeekFetchModel},
-		{"/v1/tools/search", `{"query":"deepseek","model":"deepseek-flash"}`, constant.DeepSeekSearchModel},
-		{"/v1/tools/fetch", `{"url":"https://example.com/","model":"deepseek-v4-pro"}`, constant.DeepSeekFetchModel},
+	for _, tc := range []struct{ path, contentType, body, want string }{
+		{"/v1/tools/search", "application/json", `{"query":"deepseek","count":3}`, constant.DeepSeekSearchModel},
+		{"/v1/tools/fetch", "application/json", `{"url":"https://example.com/"}`, constant.DeepSeekFetchModel},
+		{"/v1/tools/search", "application/json", `{"query":"deepseek","model":"deepseek-flash"}`, constant.DeepSeekSearchModel},
+		{"/v1/tools/fetch", "application/json", `{"url":"https://example.com/","model":"deepseek-v4-pro"}`, constant.DeepSeekFetchModel},
+		{"/v1/tools/asr", "multipart/form-data; boundary=abc123", "--abc123--\r\n", constant.DeepSeekASRModel},
 	} {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
-		c.Request.Header.Set("Content-Type", "application/json")
+		c.Request.Header.Set("Content-Type", tc.contentType)
 		modelRequest, shouldSelectChannel, err := getModelRequest(c)
 		require.NoError(t, err, tc.body)
 		assert.True(t, shouldSelectChannel, tc.body)
@@ -399,4 +402,185 @@ func TestSharedEndpointRebindsToBoundNewAPIExtension(t *testing.T) {
 	require.Nil(t, SetupContextForSelectedChannel(c, channel, "task-model"))
 	assert.Equal(t, "alpha", c.GetString("task_plugin_key"), "the first bound candidate executes regardless of the earlier pin")
 	assert.Equal(t, "alpha", c.MustGet(jsplugin.ContextKeyPinnedEndpoint).(jsplugin.PinnedEndpoint).Plugin.Meta.Key)
+}
+
+func TestCaptureChatContentSkipsMultipartAndPreservesLargeBody(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	prev := common.LogChatContentEnabled
+	common.LogChatContentEnabled = true
+	t.Cleanup(func() { common.LogChatContentEnabled = prev })
+
+	largePayload := bytes.Repeat([]byte("A"), 320*1024)
+	tests := []struct {
+		name        string
+		path        string
+		contentType string
+		body        []byte
+		wantLog     bool
+	}{
+		{
+			name:        "skips multipart asr without truncation",
+			path:        "/v1/tools/asr",
+			contentType: "multipart/form-data; boundary=xyz",
+			body:        largePayload,
+		},
+		{
+			name:        "skips files path without truncation",
+			path:        "/v1/files",
+			contentType: "application/octet-stream",
+			body:        largePayload,
+		},
+		{
+			name:        "preserves large json body beyond 256 KiB",
+			path:        "/v1/messages",
+			contentType: "application/json",
+			body:        append(append([]byte(`{"messages":[{"role":"user","content":"`), largePayload...), []byte(`"}]}`)...),
+		},
+		{
+			name:        "captures small chat json and preserves body",
+			path:        "/v1/messages",
+			contentType: "application/json",
+			body:        []byte(`{"messages":[{"role":"user","content":"hello world"}]}`),
+			wantLog:     true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var received []byte
+			var captured string
+			router := gin.New()
+			router.Use(CaptureChatContent())
+			router.POST(tc.path, func(c *gin.Context) {
+				var err error
+				received, err = io.ReadAll(c.Request.Body)
+				require.NoError(t, err)
+				captured = ChatContentFromContext(c)
+				c.Status(http.StatusOK)
+			})
+			req := httptest.NewRequest(http.MethodPost, tc.path, bytes.NewReader(tc.body))
+			req.Header.Set("Content-Type", tc.contentType)
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			require.Equal(t, http.StatusOK, w.Code)
+			assert.Equal(t, tc.body, received)
+			if tc.wantLog {
+				assert.Contains(t, captured, "hello world")
+			} else {
+				assert.Empty(t, captured)
+			}
+		})
+	}
+}
+
+func TestApplyFileChannelAffinityPin(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	prevRedis := common.RedisEnabled
+	common.RedisEnabled = false
+	t.Cleanup(func() { common.RedisEnabled = prevRedis })
+
+	const (
+		ownerFileID    = "file-api-affinity-owner-1"
+		ownerFileIDCh2 = "file-api-affinity-owner-ch2"
+		foreignFileID  = "file-api-affinity-foreign-2"
+	)
+	service.SaveFileChannelBinding(ownerFileID, service.FileChannelBinding{
+		ChannelId: 42,
+		KeyIndex:  2,
+		UserId:    7,
+		TokenId:   11,
+	})
+	service.SaveFileChannelBinding(ownerFileIDCh2, service.FileChannelBinding{
+		ChannelId: 43,
+		KeyIndex:  0,
+		UserId:    7,
+		TokenId:   11,
+	})
+	service.SaveFileChannelBinding(foreignFileID, service.FileChannelBinding{
+		ChannelId: 42,
+		KeyIndex:  2,
+		UserId:    99,
+		TokenId:   22,
+	})
+	t.Cleanup(func() {
+		service.DeleteFileChannelBinding(ownerFileID)
+		service.DeleteFileChannelBinding(ownerFileIDCh2)
+		service.DeleteFileChannelBinding(foreignFileID)
+	})
+
+	singleBody := `{"model":"deepseek-flash","messages":[{"role":"user","content":[{"type":"document","source":{"type":"file","file_id":"` + ownerFileID + `"}},{"type":"text","text":"summarize"}]}]}`
+
+	t.Run("owner request pins to originating channel and key", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(singleBody))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Set("id", 7)
+
+		constraints := service.GetChannelConstraints(c)
+		status, msg := applyFileChannelAffinityPin(c, constraints)
+		require.Equal(t, 0, status)
+		assert.Empty(t, msg)
+
+		pin, found, _ := constraints.ResolvedPin()
+		require.True(t, found)
+		assert.Equal(t, 42, pin.ChannelId)
+		assert.Equal(t, pinSourceFileAffinity, pin.Source)
+		assert.Equal(t, 42, c.GetInt(contextKeyFilePinnedChannelId))
+		assert.Equal(t, 2, c.GetInt(contextKeyFilePinnedKeyIndex))
+
+		restored, err := io.ReadAll(c.Request.Body)
+		require.NoError(t, err)
+		assert.Equal(t, singleBody, string(restored))
+	})
+
+	t.Run("single foreign file_id aborts with 403", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(singleBody))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Set("id", 99)
+
+		constraints := service.GetChannelConstraints(c)
+		status, _ := applyFileChannelAffinityPin(c, constraints)
+		assert.Equal(t, http.StatusForbidden, status)
+		_, found, _ := constraints.ResolvedPin()
+		assert.False(t, found)
+	})
+
+	t.Run("owned file_id followed by foreign file_id aborts with 403", func(t *testing.T) {
+		mixedBody := `{"model":"deepseek-flash","messages":[{"role":"user","content":[{"type":"document","source":{"type":"file","file_id":"` + ownerFileID + `"}},{"type":"document","source":{"type":"file","file_id":"` + foreignFileID + `"}}]}]}`
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(mixedBody))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Set("id", 7)
+
+		constraints := service.GetChannelConstraints(c)
+		status, _ := applyFileChannelAffinityPin(c, constraints)
+		assert.Equal(t, http.StatusForbidden, status)
+		_, found, _ := constraints.ResolvedPin()
+		assert.False(t, found)
+	})
+
+	t.Run("owned file_ids on conflicting channels abort with 400", func(t *testing.T) {
+		conflictBody := `{"model":"deepseek-flash","messages":[{"role":"user","content":[{"type":"document","source":{"type":"file","file_id":"` + ownerFileID + `"}},{"type":"document","source":{"type":"file","file_id":"` + ownerFileIDCh2 + `"}}]}]}`
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(conflictBody))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Set("id", 7)
+
+		constraints := service.GetChannelConstraints(c)
+		status, _ := applyFileChannelAffinityPin(c, constraints)
+		assert.Equal(t, http.StatusBadRequest, status)
+		_, found, _ := constraints.ResolvedPin()
+		assert.False(t, found)
+	})
+
+	t.Run("zero user id fails closed with 403", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(singleBody))
+		c.Request.Header.Set("Content-Type", "application/json")
+
+		constraints := service.GetChannelConstraints(c)
+		status, _ := applyFileChannelAffinityPin(c, constraints)
+		assert.Equal(t, http.StatusForbidden, status)
+	})
 }

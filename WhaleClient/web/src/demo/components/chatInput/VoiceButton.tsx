@@ -2,7 +2,7 @@ import clsx from 'clsx'
 import { useTranslate } from '../../i18n/index.js'
 import { IconMicFill16, IconMicOutline16 } from '../base/icons.js'
 import { Tooltip } from '../base/Tooltip.js'
-import type { VoiceInputStatus } from './useVoiceInput.js'
+import type { VoiceInputStatus, VoiceUnavailableReason } from './useVoiceInput.js'
 import styles from './VoiceButton.module.css'
 
 /**
@@ -14,24 +14,28 @@ import styles from './VoiceButton.module.css'
 export const VoiceButton = ({
   status,
   disabled = false,
+  unavailableReason = null,
   seconds,
   onClick,
 }: {
   status: VoiceInputStatus
-  /** 非安全上下文中按钮置灰，tooltip 提示录音需要 HTTPS */
+  /** 非安全上下文或不支持录音的浏览器中按钮置灰，点击与 tooltip 提示原因 */
   disabled?: boolean
+  /** 不可用原因，用于在 tooltip 与无障碍标签中区分 HTTPS 与浏览器兼容性 */
+  unavailableReason?: VoiceUnavailableReason | null
   /** 本次录音已录秒数，录音中显示在按钮左侧 */
   seconds: number
   onClick: () => void
 }) => {
   const t = useTranslate()
   const recording = status === 'recording'
+  const busy = status === 'starting' || status === 'transcribing'
 
   const label = disabled
-    ? t('voiceInputRequiresHttps')
+    ? t(unavailableReason === 'unsupported' ? 'voiceInputUnsupported' : 'voiceInputRequiresHttps')
     : recording
       ? t('voiceInputStop')
-      : status === 'transcribing'
+      : busy
         ? t('voiceInputCancel')
         : t('voiceInput')
 
@@ -49,11 +53,7 @@ export const VoiceButton = ({
           aria-label={label}
           aria-pressed={recording}
           aria-disabled={disabled}
-          onClick={() => {
-            if (!disabled) {
-              onClick()
-            }
-          }}
+          onClick={onClick}
         >
           {recording ? (
             <span className={styles.active}>
@@ -66,7 +66,7 @@ export const VoiceButton = ({
                 <IconMicFill16 />
               </span>
             </span>
-          ) : status === 'transcribing' ? (
+          ) : busy ? (
             <span className={styles.loading} />
           ) : (
             <IconMicOutline16 />

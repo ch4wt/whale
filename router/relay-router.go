@@ -79,6 +79,17 @@ func SetRelayRouter(router *gin.Engine) {
 	}
 	relayV1Router.Use(middleware.ModelRequestRateLimit())
 	{
+		// Files API routes (multipart upload/list/delete/content).
+		// Registered without CaptureChatContent or model-requiring Distribute.
+		filesRouter := relayV1Router.Group("/files")
+		{
+			filesRouter.POST("", controller.RelayUploadFile)
+			filesRouter.GET("", controller.RelayListFiles)
+			filesRouter.DELETE("/:id", controller.RelayDeleteFile)
+			filesRouter.GET("/:id/content", controller.RelayGetFileContent)
+		}
+	}
+	{
 		// WebSocket 路由（统一到 Relay）
 		wsRouter := relayV1Router.Group("")
 		wsRouter.Use(middleware.Distribute())
@@ -117,11 +128,14 @@ func SetRelayRouter(router *gin.Engine) {
 			controller.Relay(c, types.RelayFormatOpenAIAlphaSearch)
 		})
 
-		// DeepSeek Search and Fetch API routes
+		// DeepSeek Search, Fetch, and ASR API routes
 		httpRouter.POST("/tools/search", func(c *gin.Context) {
 			controller.Relay(c, types.RelayFormatDeepSeekTools)
 		})
 		httpRouter.POST("/tools/fetch", func(c *gin.Context) {
+			controller.Relay(c, types.RelayFormatDeepSeekTools)
+		})
+		httpRouter.POST("/tools/asr", func(c *gin.Context) {
 			controller.Relay(c, types.RelayFormatDeepSeekTools)
 		})
 
@@ -168,10 +182,6 @@ func SetRelayRouter(router *gin.Engine) {
 
 		// not implemented
 		httpRouter.POST("/images/variations", controller.RelayNotImplemented)
-		httpRouter.GET("/files", controller.RelayNotImplemented)
-		httpRouter.POST("/files", controller.RelayNotImplemented)
-		httpRouter.DELETE("/files/:id", controller.RelayNotImplemented)
-		httpRouter.GET("/files/:id/content", controller.RelayNotImplemented)
 		httpRouter.POST("/fine-tunes", controller.RelayNotImplemented)
 		httpRouter.GET("/fine-tunes", controller.RelayNotImplemented)
 		httpRouter.GET("/fine-tunes/:id", controller.RelayNotImplemented)

@@ -90,6 +90,8 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 			return fmt.Sprintf("%s/v1/tools/search", info.ChannelBaseUrl), nil
 		case constant.RelayModeToolsFetch:
 			return fmt.Sprintf("%s/v1/tools/fetch", info.ChannelBaseUrl), nil
+		case constant.RelayModeToolsASR:
+			return fmt.Sprintf("%s/v1/tools/asr", info.ChannelBaseUrl), nil
 		default:
 			return fmt.Sprintf("%s/v1/chat/completions", info.ChannelBaseUrl), nil
 		}
@@ -99,6 +101,12 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 func (a *Adaptor) SetupRequestHeader(c *gin.Context, req *http.Header, info *relaycommon.RelayInfo) error {
 	channel.SetupApiRequestHeader(info, c, req)
 	req.Set("Authorization", "Bearer "+info.ApiKey)
+	if c != nil && c.Request != nil {
+		anthropicBeta := strings.Join(c.Request.Header.Values("anthropic-beta"), ",")
+		if anthropicBeta != "" {
+			req.Set("anthropic-beta", anthropicBeta)
+		}
+	}
 	return nil
 }
 

@@ -1,12 +1,15 @@
 import { create } from 'zustand'
 import { getAbortReason, throwIfAborted } from '../../utils/abort.js'
 import { createId } from '../../utils/id.js'
+import { isUploadImageOversized } from '../../utils/resizeUploadImage.js'
 import { ApiError, streamMessage } from '../api/client.js'
 import type { ChatModel, CreateMessageRequest } from '../api/types.js'
 import { extractFileIds, getFileErrorCode, isRetryableApiError } from '../api/errors.js'
 import {
   cancelUpload,
   describeUploadError,
+  isServerIdResized,
+  markServerIdResized,
   resetUploads,
   uploadAttachment,
   useUploads,
@@ -815,12 +818,30 @@ const saveServerIds = (sessionId: string, serverIds: Map<string, string>) => {
 }
 
 /**
- * 附件的服务端 id：已有直接用；正在上传的等待同一任务；否则读取本地原件补传。
+ * 附件的服务端 id：已有直接用（若为旧版未缩放的超限图片则按本地原件重新缩放补传）；
+ * 正在上传的等待同一任务；否则读取本地原件补传。
  * 本地也没有原件（导入的文档附件只有元数据）时返回 null，该附件只展示、不进入请求。
  */
 const ensureServerId = async (apiKey: string, file: FileAttachment): Promise<string | null> => {
   if (file.serverId) {
-    return file.serverId
+    if (!file.isImage || isServerIdResized(file.serverId)) {
+      return file.serverId
+    }
+    const blob = await db.loadFile(file.id)
+    if (!blob) {
+      return file.serverId
+    }
+    let oversized = false
+    try {
+      oversized = await isUploadImageOversized(blob)
+    } catch {
+      // 无法本地解码时沿用现有 serverId，交由服务端校验
+    }
+    if (!oversized) {
+      markServerIdResized(file.serverId)
+      return file.serverId
+    }
+    return uploadAttachment(apiKey, file.id, blob, file.name, file.isImage)
   }
   const task = useUploads.getState().tasks[file.id]
   if (task?.status === 'done') {
@@ -869,7 +890,7 @@ const prepareFiles = async (sessionId: string, request: Request, signal: AbortSi
   const uploads = Promise.allSettled(
     request.question.files.map(async (file) => {
       const serverId = await ensureServerId(apiKey, file)
-      if (serverId) {
+      if (serverId && serverId !== file.serverId) {
         serverIds.set(file.id, serverId)
       }
     })
@@ -888,7 +909,8 @@ const prepareFiles = async (sessionId: string, request: Request, signal: AbortSi
   const pending = new Map<string, FileAttachment>()
   for (const [user] of [...getContextRounds(request.history)].reverse()) { // 兼容 WebView 109（无 toReversed）
     for (const file of user.files) {
-      if (!file.serverId && !serverIds.has(file.id) && !pending.has(file.id)) {
+      const needsUpload = !file.serverId || (file.isImage && !isServerIdResized(file.serverId))
+      if (needsUpload && !serverIds.has(file.id) && !pending.has(file.id)) {
         pending.set(file.id, file)
       }
     }
@@ -897,7 +919,7 @@ const prepareFiles = async (sessionId: string, request: Request, signal: AbortSi
     throwIfAborted(signal)
     try {
       const serverId = await Promise.race([ensureServerId(apiKey, file), aborted])
-      if (serverId) {
+      if (serverId && serverId !== file.serverId) {
         serverIds.set(file.id, serverId)
         saveServerIds(sessionId, new Map([[file.id, serverId]]))
       }

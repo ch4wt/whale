@@ -32,3 +32,28 @@ func (r *DeepSeekToolsRequest) SetModelName(modelName string) {
 		r.Model = modelName
 	}
 }
+
+// DeepSeekToolsASRRequest is a DeepSeek Tools ASR API request (/v1/tools/asr).
+// The request carries multipart/form-data audio with no model in the body; Model
+// holds the routing name, and FileSize / AudioDurationSec record validated bounds.
+type DeepSeekToolsASRRequest struct {
+	Model            string  `json:"model,omitempty"`
+	FileSize         int64   `json:"-"`
+	AudioDurationSec float64 `json:"-"`
+}
+
+func (r *DeepSeekToolsASRRequest) GetTokenCountMeta() *types.TokenCountMeta {
+	return &types.TokenCountMeta{
+		TokenType: types.TokenTypeTokenizer,
+	}
+}
+
+func (r *DeepSeekToolsASRRequest) IsStream(_ *http.Request) bool {
+	return false
+}
+
+func (r *DeepSeekToolsASRRequest) SetModelName(modelName string) {
+	if modelName != "" {
+		r.Model = modelName
+	}
+}

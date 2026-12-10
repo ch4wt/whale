@@ -1,15 +1,19 @@
 package helper
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -42,7 +46,11 @@ func GetAndValidateRequest(c *gin.Context, format types.RelayFormat) (request dt
 	case types.RelayFormatOpenAIAlphaSearch:
 		request, err = GetAndValidateAlphaSearchRequest(c)
 	case types.RelayFormatDeepSeekTools:
-		request, err = GetAndValidateDeepSeekToolsRequest(c)
+		if relayMode == relayconstant.RelayModeToolsASR {
+			request, err = GetAndValidateDeepSeekToolsASRRequest(c)
+		} else {
+			request, err = GetAndValidateDeepSeekToolsRequest(c)
+		}
 
 	case types.RelayFormatOpenAIImage:
 		request, err = GetAndValidOpenAIImageRequest(c, relayMode)
@@ -170,6 +178,79 @@ func GetAndValidateAlphaSearchRequest(c *gin.Context) (*dto.AlphaSearchRequest, 
 	}
 	request.RawBody = rawBody
 	return request, nil
+}
+
+// DeepSeek Tools ASR limits published by DeepSeek (/v1/tools/asr).
+const (
+	DeepSeekASRMaxFileBytes       int64   = 8 * 1024 * 1024 // 8 MiB
+	DeepSeekASRMaxDurationSeconds float64 = 120
+	DeepSeekASRMaxDurationMs      int64   = 120_000
+)
+
+// GetAndValidateDeepSeekToolsASRRequest validates multipart audio uploads for
+// /v1/tools/asr without consuming or truncating the reusable body storage.
+func GetAndValidateDeepSeekToolsASRRequest(c *gin.Context) (*dto.DeepSeekToolsASRRequest, error) {
+	if !strings.Contains(strings.ToLower(c.Request.Header.Get("Content-Type")), "multipart/form-data") {
+		return nil, errors.New("Content-Type must be multipart/form-data")
+	}
+	form, err := common.ParseMultipartFormReusable(c)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse multipart form: %w", err)
+	}
+	defer func() {
+		_ = form.RemoveAll()
+	}()
+
+	fileHeaders := form.File["file"]
+	if len(fileHeaders) == 0 || fileHeaders[0] == nil {
+		return nil, errors.New("file is required")
+	}
+	fileHeader := fileHeaders[0]
+	if fileHeader.Size <= 0 {
+		return nil, errors.New("audio file is empty")
+	}
+	if fileHeader.Size > DeepSeekASRMaxFileBytes {
+		return nil, fmt.Errorf("%w: audio file size exceeds 8 MiB limit", common.ErrRequestBodyTooLarge)
+	}
+
+	file, err := fileHeader.Open()
+	if err != nil {
+		return nil, fmt.Errorf("failed to open audio file: %w", err)
+	}
+	defer file.Close()
+
+	ext := strings.ToLower(filepath.Ext(fileHeader.Filename))
+	if ext == "" {
+		var magic [4]byte
+		if n, _ := io.ReadFull(file, magic[:]); n == 4 {
+			switch {
+			case bytes.Equal(magic[:], []byte("RIFF")):
+				ext = ".wav"
+			case bytes.Equal(magic[:], []byte("OggS")):
+				ext = ".ogg"
+			}
+		}
+		if _, seekErr := file.Seek(0, io.SeekStart); seekErr != nil {
+			return nil, fmt.Errorf("failed to read audio file: %w", seekErr)
+		}
+	}
+
+	duration, err := common.GetAudioDuration(c.Request.Context(), file, ext)
+	if err != nil {
+		return nil, fmt.Errorf("invalid audio file: %w", err)
+	}
+	if math.IsNaN(duration) || math.IsInf(duration, 0) || duration < 0 {
+		return nil, errors.New("invalid audio duration")
+	}
+	if duration > DeepSeekASRMaxDurationSeconds {
+		return nil, fmt.Errorf("audio duration exceeds %.0f seconds limit", DeepSeekASRMaxDurationSeconds)
+	}
+
+	return &dto.DeepSeekToolsASRRequest{
+		Model:            constant.DeepSeekASRModel,
+		FileSize:         fileHeader.Size,
+		AudioDurationSec: duration,
+	}, nil
 }
 
 // GetAndValidateDeepSeekToolsRequest keeps the raw body for forwarding. The

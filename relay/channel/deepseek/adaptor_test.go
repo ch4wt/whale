@@ -2,6 +2,8 @@ package deepseek
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -366,6 +369,72 @@ func TestResponsesReasoningReplay(t *testing.T) {
 		converted, err := finalize(nil, req)
 		require.NoError(t, err)
 		assert.Equal(t, req.Input, converted.(dto.OpenAIResponsesRequest).Input)
+	})
+}
+
+func TestSetupRequestHeaderAnthropicBetaAndClaudeFileBlocks(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	adaptor := &Adaptor{}
+
+	t.Run("forwards anthropic-beta values on /v1/messages", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Request.Header.Add("anthropic-beta", "files-api-2025-04-14")
+		c.Request.Header.Add("anthropic-beta", "interleaved-thinking-2025-05-14")
+
+		info := &relaycommon.RelayInfo{
+			RelayFormat: types.RelayFormatClaude,
+			ChannelMeta: &relaycommon.ChannelMeta{ApiKey: "sk-ds"},
+		}
+		header := http.Header{}
+		require.NoError(t, adaptor.SetupRequestHeader(c, &header, info))
+		assert.Equal(t, "Bearer sk-ds", header.Get("Authorization"))
+		assert.Equal(t, "files-api-2025-04-14,interleaved-thinking-2025-05-14", header.Get("anthropic-beta"))
+	})
+
+	t.Run("GetRequestURL routes RelayModeToolsASR", func(t *testing.T) {
+		info := &relaycommon.RelayInfo{
+			RelayMode:   constant.RelayModeToolsASR,
+			ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: "https://api.deepseek.com"},
+		}
+		got, err := adaptor.GetRequestURL(info)
+		require.NoError(t, err)
+		assert.Equal(t, "https://api.deepseek.com/v1/tools/asr", got)
+	})
+
+	t.Run("ClaudeRequest preserves file_id source and safety_check", func(t *testing.T) {
+		raw := `{
+			"model":"deepseek-flash",
+			"max_tokens":1024,
+			"safety_check":{"level":"high"},
+			"messages":[{
+				"role":"user",
+				"content":[
+					{"type":"image","source":{"type":"file","file_id":"file-api-img-1"}},
+					{"type":"document","source":{"type":"file","file_id":"file-api-doc-2"}},
+					{"type":"text","text":"describe both"}
+				]
+			}]
+		}`
+		var req dto.ClaudeRequest
+		require.NoError(t, common.UnmarshalJsonStr(raw, &req))
+		assert.JSONEq(t, `{"level":"high"}`, string(req.SafetyCheck))
+
+		blocks, err := req.Messages[0].ParseContent()
+		require.NoError(t, err)
+		require.Len(t, blocks, 3)
+		require.NotNil(t, blocks[0].Source)
+		assert.Equal(t, "file", blocks[0].Source.Type)
+		assert.Equal(t, "file-api-img-1", blocks[0].Source.FileId)
+		require.NotNil(t, blocks[1].Source)
+		assert.Equal(t, "file-api-doc-2", blocks[1].Source.FileId)
+
+		encoded, err := common.Marshal(&req)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"level":"high"}`, ojson.GetBytes(encoded, "safety_check").Raw)
+		assert.Equal(t, "file-api-img-1", ojson.GetBytes(encoded, "messages.0.content.0.source.file_id").String())
+		assert.Equal(t, "file-api-doc-2", ojson.GetBytes(encoded, "messages.0.content.1.source.file_id").String())
 	})
 }
 

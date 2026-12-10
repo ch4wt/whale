@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { LinkedMessage, TranslationMessage } from '../i18n/index.js'
 import { getAbortReason } from '../utils/abort.js'
+import { resizeUploadImage } from '../utils/resizeUploadImage.js'
 import { uploadFile } from './api/client.js'
 import { classifyApiError, getUploadErrorInfo, isRetryableApiError } from './api/errors.js'
 import type { FilePurpose } from './api/types.js'
@@ -8,6 +9,7 @@ import { ACCEPT_FILE_EXTS } from './uploadExts.js'
 
 /** 允许上传的扩展名，按扩展名白名单过滤，清单见 uploadExts.ts */
 export const ACCEPTED_EXTS = ACCEPT_FILE_EXTS
+const ACCEPTED_EXT_SET = new Set(ACCEPTED_EXTS.map((ext) => ext.toLowerCase()))
 /** 选择文件对话框的过滤条件 */
 export const ACCEPT = ACCEPTED_EXTS.map((ext) => `.${ext}`).join(',')
 /** 单文件大小上限与 Files API 一致 */
@@ -17,6 +19,8 @@ export const MAX_USER_DATA_SIZE_MB = 32
 export const MAX_COUNT = 50
 /** 同时上传的文件数 */
 const MAX_CONCURRENT = 3
+const RESIZED_FILE_IDS_KEY = 'chat-demo:resized-file-ids'
+const MAX_TRACKED_RESIZED_IDS = 500
 
 /** 文件扩展名（小写，不含点）；没有扩展名时为空 */
 export const getFileExt = (name: string) => {
@@ -24,7 +28,7 @@ export const getFileExt = (name: string) => {
   return dot > 0 ? name.slice(dot + 1).toLowerCase() : ''
 }
 
-export const isAcceptedExt = (name: string) => ACCEPTED_EXTS.includes(getFileExt(name))
+export const isAcceptedExt = (name: string) => ACCEPTED_EXT_SET.has(getFileExt(name))
 
 /** 需要服务端做版面解析的文档；其余非图片文件（纯文本、代码、表格、电子书）无需解析 */
 const LAYOUT_RECOGNITION_EXTS = new Set(['pdf', 'doc', 'docx', 'ppt', 'pptx'])
@@ -117,27 +121,121 @@ const next = () => {
   }
 }
 
-/** 排队上传，最多同时上传 MAX_CONCURRENT 个；排队期间中止的任务不会发出请求 */
+const readResizedServerIds = (): Set<string> => {
+  try {
+    const raw = localStorage.getItem(RESIZED_FILE_IDS_KEY)
+    if (!raw) {
+      return new Set()
+    }
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) {
+      return new Set()
+    }
+    return new Set(parsed.filter((item): item is string => typeof item === 'string' && item !== ''))
+  } catch {
+    return new Set()
+  }
+}
+
+const persistResizedServerIds = (ids: Set<string>) => {
+  try {
+    if (ids.size === 0) {
+      localStorage.removeItem(RESIZED_FILE_IDS_KEY)
+    } else {
+      localStorage.setItem(RESIZED_FILE_IDS_KEY, JSON.stringify([...ids]))
+    }
+  } catch {
+    // 存储不可用时仅在内存中生效
+  }
+}
+
+let resizedServerIds: Set<string> | null = null
+
+const getResizedServerIds = () => {
+  if (!resizedServerIds) {
+    resizedServerIds = readResizedServerIds()
+  }
+  return resizedServerIds
+}
+
+/** 记录已通过尺寸检查或缩放上传的服务端 file_id，避免跨轮次/刷新后重复重传。 */
+export const markServerIdResized = (serverId: string) => {
+  if (!serverId) {
+    return
+  }
+  const ids = getResizedServerIds()
+  if (ids.has(serverId)) {
+    return
+  }
+  ids.add(serverId)
+  while (ids.size > MAX_TRACKED_RESIZED_IDS) {
+    const oldest = ids.values().next().value
+    if (oldest === undefined) {
+      break
+    }
+    ids.delete(oldest)
+  }
+  persistResizedServerIds(ids)
+}
+
+export const isServerIdResized = (serverId: string): boolean => getResizedServerIds().has(serverId)
+
+/** 排队上传，最多同时上传 MAX_CONCURRENT 个；排队期间中止的任务会立即拒绝且不会发出请求 */
 const enqueueUpload = (
   apiKey: string,
   file: Blob,
   name: string,
-  isImage: boolean,
+  image: boolean,
   signal: AbortSignal
 ) =>
   new Promise<string>((resolve, reject) => {
-    queue.push(async () => {
+    if (signal.aborted) {
+      reject(getAbortReason(signal))
+      return
+    }
+    const job: Job = async () => {
+      signal.removeEventListener('abort', onQueuedAbort)
       if (signal.aborted) {
         reject(getAbortReason(signal))
         return
       }
       try {
-        const body = file instanceof File ? file : new File([file], name, { type: file.type })
-        resolve((await uploadFile(apiKey, body, getUploadPurpose(name, isImage), signal)).id)
+        const mimeType = file.type || (image ? MIME_BY_EXT[getFileExt(name)] || '' : '')
+        let body =
+          file instanceof File && file.type === mimeType
+            ? file
+            : new File([file], name, {
+                type: mimeType,
+                ...(file instanceof File ? { lastModified: file.lastModified } : {}),
+              })
+        if (image) {
+          try {
+            body = await resizeUploadImage(body, signal)
+          } catch (error) {
+            if (signal.aborted) {
+              throw error
+            }
+            // 浏览器无法解码的图片格式（如 TIFF）或无 DOM 环境时，回退上传原件
+          }
+        }
+        const uploaded = await uploadFile(apiKey, body, getUploadPurpose(body.name, image), signal)
+        if (image) {
+          markServerIdResized(uploaded.id)
+        }
+        resolve(uploaded.id)
       } catch (error) {
         reject(error)
       }
-    })
+    }
+    const onQueuedAbort = () => {
+      const index = queue.indexOf(job)
+      if (index >= 0) {
+        queue.splice(index, 1)
+        reject(getAbortReason(signal))
+      }
+    }
+    signal.addEventListener('abort', onQueuedAbort, { once: true })
+    queue.push(job)
     next()
   })
 
@@ -170,7 +268,7 @@ export const uploadAttachment = (
   id: string,
   blob: Blob,
   name: string,
-  isImage: boolean
+  image: boolean
 ): Promise<string> => {
   const current = pending.get(id)
   if (current) {
@@ -178,24 +276,28 @@ export const uploadAttachment = (
   }
   const controller = new AbortController()
   setTask(id, { status: 'uploading' })
-  const promise = enqueueUpload(apiKey, blob, name, isImage, controller.signal)
+  const promise = enqueueUpload(apiKey, blob, name, image, controller.signal)
     .then((serverId) => {
-      setTask(id, { status: 'done', serverId })
+      if (pending.get(id)?.controller === controller) {
+        setTask(id, { status: 'done', serverId })
+      }
       return serverId
     })
     .catch((error: unknown) => {
-      if (controller.signal.aborted) {
-        setTask(id, null)
-      } else {
-        setTask(id, {
-          status: 'error',
-          error: describeUploadError(error),
-          retryable: isRetryableApiError(error),
-        })
-        const notice = describeUploadQuota(error)
-        if (notice) {
-          for (const listener of noticeListeners) {
-            listener(notice)
+      if (pending.get(id)?.controller === controller) {
+        if (controller.signal.aborted) {
+          setTask(id, null)
+        } else {
+          setTask(id, {
+            status: 'error',
+            error: describeUploadError(error),
+            retryable: isRetryableApiError(error),
+          })
+          const notice = describeUploadQuota(error)
+          if (notice) {
+            for (const listener of noticeListeners) {
+              listener(notice)
+            }
           }
         }
       }
@@ -211,31 +313,61 @@ export const uploadAttachment = (
 }
 
 export const cancelUpload = (id: string) => {
-  pending.get(id)?.controller.abort()
+  const current = pending.get(id)
+  pending.delete(id)
+  current?.controller.abort()
   setTask(id, null)
 }
 
-/** 切换账号或退出登录时中止所有进行中的附件上传并清空任务表。 */
+/** 切换账号或退出登录时中止所有进行中与排队中的附件上传并清空任务表。 */
 export const resetUploads = () => {
-  queue.length = 0
-  for (const { controller } of pending.values()) {
+  const controllers = [...pending.values()].map(({ controller }) => controller)
+  pending.clear()
+  for (const controller of controllers) {
     controller.abort()
   }
-  pending.clear()
+  queue.length = 0
+  resizedServerIds = new Set()
+  persistResizedServerIds(resizedServerIds)
   useUploads.setState({ tasks: {} })
 }
 
-/** 各扩展名对应的 MIME：部分系统（如 Windows）给不出 file.type，按扩展名补齐 */
+/** 各扩展名对应的图片 MIME：部分系统（如 Windows）给不出 file.type，按扩展名补齐 */
 const MIME_BY_EXT: Record<string, string> = {
   png: 'image/png',
+  apng: 'image/apng',
   jpg: 'image/jpeg',
   jpeg: 'image/jpeg',
+  jpe: 'image/jpeg',
+  jfif: 'image/jpeg',
+  pjpeg: 'image/jpeg',
+  pjp: 'image/jpeg',
   gif: 'image/gif',
   webp: 'image/webp',
+  bmp: 'image/bmp',
+  dib: 'image/bmp',
+  ico: 'image/x-icon',
+  cur: 'image/x-icon',
+  tif: 'image/tiff',
+  tiff: 'image/tiff',
+  avif: 'image/avif',
+  avifs: 'image/avif',
+  svg: 'image/svg+xml',
+  svgz: 'image/svg+xml',
+  xbm: 'image/x-xbitmap',
+}
+
+/** 允许按具体类型预览的安全 MIME；其余类型一律返回空串，由预览层按下载处理以隔离脚本执行 */
+const VIEW_MIME_BY_EXT: Record<string, string> = {
+  ...MIME_BY_EXT,
+  pdf: 'application/pdf',
 }
 
 /** 取文件的 MIME：优先用浏览器给出的类型，缺失时按扩展名推断 */
 export const resolveMimeType = (file: File) => file.type || MIME_BY_EXT[getFileExt(file.name)] || ''
+
+/** 本地打开或缩略图展示使用的安全 MIME：仅图片与 PDF 返回对应类型，其余返回空串按下载处理 */
+export const getFileViewType = (name: string) => VIEW_MIME_BY_EXT[getFileExt(name)] ?? ''
 
 export const isImage = (mimeType: string) => mimeType.startsWith('image/')
 

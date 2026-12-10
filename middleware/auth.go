@@ -529,8 +529,11 @@ func TokenAuth() func(c *gin.Context) {
 	return func(c *gin.Context) {
 		// 先检测是否为ws
 		applyWebSocketSubprotocolAuthorization(c.Request.Header)
-		// 检查path包含/v1/messages 或 /v1/models
-		if strings.Contains(c.Request.URL.Path, "/v1/messages") || strings.Contains(c.Request.URL.Path, "/v1/models") {
+		// 检查path包含/v1/messages、/v1/models 或 /v1/files
+		if strings.Contains(c.Request.URL.Path, "/v1/messages") ||
+			strings.Contains(c.Request.URL.Path, "/v1/models") ||
+			c.Request.URL.Path == "/v1/files" ||
+			strings.HasPrefix(c.Request.URL.Path, "/v1/files/") {
 			anthropicKey := c.Request.Header.Get("x-api-key")
 			if anthropicKey != "" {
 				c.Request.Header.Set("Authorization", "Bearer "+anthropicKey)

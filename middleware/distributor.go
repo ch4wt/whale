@@ -26,6 +26,13 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+const (
+	pinSourceFileAffinity         taskdto.ChannelPinSource = "file_affinity"
+	pinRankFileAffinity                                    = 5
+	contextKeyFilePinnedChannelId                          = "file_pinned_channel_id"
+	contextKeyFilePinnedKeyIndex                           = "file_pinned_key_index"
+)
+
 type ModelRequest struct {
 	Model string `json:"model"`
 	Group string `json:"group,omitempty"`
@@ -96,6 +103,13 @@ func Distribute() func(c *gin.Context) {
 					}
 				}
 			}
+		}
+		if strings.Contains(c.Request.URL.Path, "/v1/messages") {
+			if status, msg := applyFileChannelAffinityPin(c, constraints); status != 0 {
+				abortWithOpenAiMessage(c, status, msg)
+				return
+			}
+			_, pinned, _ = constraints.ResolvedPin()
 		}
 		if pinned || shouldSelectChannel {
 			usingGroup := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
@@ -472,7 +486,9 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 			modelRequest.Model = modelName
 		}
 		c.Set("relay_mode", relayMode)
-	} else if !strings.HasPrefix(c.Request.URL.Path, "/v1/audio/transcriptions") && !strings.Contains(c.Request.Header.Get("Content-Type"), "multipart/form-data") {
+	} else if !strings.HasPrefix(c.Request.URL.Path, "/v1/audio/transcriptions") &&
+		!strings.HasPrefix(c.Request.URL.Path, "/v1/tools/asr") &&
+		!strings.Contains(c.Request.Header.Get("Content-Type"), "multipart/form-data") {
 		req, err := getModelFromRequest(c)
 		if err != nil {
 			return nil, false, err
@@ -499,6 +515,8 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 		modelRequest.Model = constant.DeepSeekSearchModel
 	} else if strings.HasPrefix(c.Request.URL.Path, "/v1/tools/fetch") {
 		modelRequest.Model = constant.DeepSeekFetchModel
+	} else if strings.HasPrefix(c.Request.URL.Path, "/v1/tools/asr") {
+		modelRequest.Model = constant.DeepSeekASRModel
 	}
 	if strings.HasPrefix(c.Request.URL.Path, "/v1/images/generations") {
 		modelRequest.Model = common.GetStringIfEmpty(modelRequest.Model, "dall-e")
@@ -668,9 +686,27 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 	common.SetContextKey(c, constant.ContextKeyChannelModelMapping, channel.GetModelMapping())
 	common.SetContextKey(c, constant.ContextKeyChannelStatusCodeMapping, channel.GetStatusCodeMapping())
 
-	key, index, newAPIError := channel.GetNextEnabledKey()
-	if newAPIError != nil {
-		return newAPIError
+	var (
+		key         string
+		index       int
+		newAPIError *types.NewAPIError
+	)
+	if channel.ChannelInfo.IsMultiKey && c.GetInt(contextKeyFilePinnedChannelId) == channel.Id {
+		pinnedIdx := c.GetInt(contextKeyFilePinnedKeyIndex)
+		keys := channel.GetKeys()
+		if pinnedIdx >= 0 && pinnedIdx < len(keys) {
+			status, exists := channel.ChannelInfo.MultiKeyStatusList[pinnedIdx]
+			if !exists || status == common.ChannelStatusEnabled {
+				key = keys[pinnedIdx]
+				index = pinnedIdx
+			}
+		}
+	}
+	if key == "" {
+		key, index, newAPIError = channel.GetNextEnabledKey()
+		if newAPIError != nil {
+			return newAPIError
+		}
 	}
 	if channel.ChannelInfo.IsMultiKey {
 		common.SetContextKey(c, constant.ContextKeyChannelIsMultiKey, true)
@@ -733,4 +769,66 @@ func extractModelNameFromGeminiPath(path string) string {
 
 	// 返回模型名部分
 	return path[startIndex : startIndex+colonIndex]
+}
+
+// applyFileChannelAffinityPin validates ownership of every referenced
+// Anthropic file_id and pins POST /v1/messages to the originating channel and
+// key slot. It fails closed with 403 if any referenced file belongs to another
+// user (or lacks valid owner info) and 400 if referenced files conflict across
+// different upstream channels.
+func applyFileChannelAffinityPin(c *gin.Context, constraints *taskdto.ChannelConstraints) (int, string) {
+	if c == nil || c.Request == nil || constraints == nil {
+		return 0, ""
+	}
+	storage, err := common.GetBodyStorage(c)
+	if err != nil {
+		return 0, ""
+	}
+	rawBody, err := storage.Bytes()
+	if err != nil {
+		return 0, ""
+	}
+	if _, seekErr := storage.Seek(0, io.SeekStart); seekErr == nil {
+		c.Request.Body = io.NopCloser(storage)
+	}
+	fileIDs := service.ExtractAnthropicFileIDs(rawBody)
+	if len(fileIDs) == 0 {
+		return 0, ""
+	}
+
+	userID := c.GetInt("id")
+	pinnedChannelID := 0
+	pinnedKeyIndex := -1
+	for _, fileID := range fileIDs {
+		binding, found := service.GetFileChannelBinding(fileID)
+		if !found {
+			continue
+		}
+		if userID <= 0 || binding.UserId <= 0 || binding.UserId != userID {
+			return http.StatusForbidden, "file does not belong to current user"
+		}
+		if pinnedChannelID != 0 && binding.ChannelId != pinnedChannelID {
+			return http.StatusBadRequest, "referenced files belong to different upstream channels"
+		}
+		if pinnedChannelID == 0 {
+			pinnedChannelID = binding.ChannelId
+			pinnedKeyIndex = binding.KeyIndex
+		} else if pinnedKeyIndex >= 0 && binding.KeyIndex >= 0 && binding.KeyIndex != pinnedKeyIndex {
+			return http.StatusBadRequest, "referenced files belong to different upstream keys"
+		}
+	}
+
+	if pinnedChannelID > 0 {
+		constraints.AddPin(taskdto.ChannelPin{
+			ChannelId: pinnedChannelID,
+			Source:    pinSourceFileAffinity,
+			Rank:      pinRankFileAffinity,
+			RetryMode: taskdto.PinRetrySingleAttempt,
+		})
+		if pinnedKeyIndex >= 0 {
+			c.Set(contextKeyFilePinnedChannelId, pinnedChannelID)
+			c.Set(contextKeyFilePinnedKeyIndex, pinnedKeyIndex)
+		}
+	}
+	return 0, ""
 }

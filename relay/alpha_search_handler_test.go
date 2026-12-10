@@ -1,7 +1,10 @@
 package relay
 
 import (
+	"bytes"
+	"encoding/binary"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -184,4 +187,205 @@ func TestDeepSeekToolsHelper(t *testing.T) {
 			assert.Equal(t, tc.response, recorder.Body.String())
 		})
 	}
+}
+
+func buildTestPCMWav(sampleRate uint32, durationSec float64) []byte {
+	numSamples := uint32(float64(sampleRate) * durationSec)
+	dataSize := numSamples * 2 // 16-bit mono
+	buf := bytes.NewBuffer(make([]byte, 0, 44+dataSize))
+	buf.WriteString("RIFF")
+	_ = binary.Write(buf, binary.LittleEndian, uint32(36+dataSize))
+	buf.WriteString("WAVE")
+	buf.WriteString("fmt ")
+	_ = binary.Write(buf, binary.LittleEndian, uint32(16))
+	_ = binary.Write(buf, binary.LittleEndian, uint16(1)) // PCM
+	_ = binary.Write(buf, binary.LittleEndian, uint16(1)) // mono
+	_ = binary.Write(buf, binary.LittleEndian, sampleRate)
+	_ = binary.Write(buf, binary.LittleEndian, sampleRate*2) // byte rate
+	_ = binary.Write(buf, binary.LittleEndian, uint16(2))    // block align
+	_ = binary.Write(buf, binary.LittleEndian, uint16(16))   // bits per sample
+	buf.WriteString("data")
+	_ = binary.Write(buf, binary.LittleEndian, dataSize)
+	buf.Write(make([]byte, dataSize))
+	return buf.Bytes()
+}
+
+func buildASRMultipartBody(t *testing.T, fieldName, filename string, payload []byte) ([]byte, string) {
+	t.Helper()
+	var buf bytes.Buffer
+	writer := multipart.NewWriter(&buf)
+	if fieldName != "" {
+		part, err := writer.CreateFormFile(fieldName, filename)
+		require.NoError(t, err)
+		_, err = part.Write(payload)
+		require.NoError(t, err)
+	}
+	require.NoError(t, writer.Close())
+	return buf.Bytes(), writer.FormDataContentType()
+}
+
+func TestDeepSeekToolsASRHelper(t *testing.T) {
+	service.InitHttpClient()
+	gin.SetMode(gin.TestMode)
+	batch, logConsume := common.BatchUpdateEnabled, common.LogConsumeEnabled
+	common.BatchUpdateEnabled, common.LogConsumeEnabled = true, false
+	t.Cleanup(func() { common.BatchUpdateEnabled, common.LogConsumeEnabled = batch, logConsume })
+
+	wavBytes := buildTestPCMWav(16000, 3.2)
+
+	t.Run("relay and settlement cases", func(t *testing.T) {
+		tests := []struct {
+			name        string
+			channelType int
+			status      int
+			response    string
+			settled     []int
+			refunded    bool
+		}{
+			{
+				name:        "valid wav settles ceil(duration_ms/1000) seconds",
+				channelType: constant.ChannelTypeDeepSeek,
+				status:      http.StatusOK,
+				response:    `{"request_id":"req_1","text":"你好世界","duration_ms":3200}`,
+				settled:     []int{64},
+			},
+			{
+				name:        "relay via New API channel",
+				channelType: constant.ChannelTypeNewAPI,
+				status:      http.StatusOK,
+				response:    `{"request_id":"req_2","text":"hello","duration_ms":1000}`,
+				settled:     []int{16},
+			},
+			{
+				name:        "negative upstream duration_ms clamps to 0 and refunds",
+				channelType: constant.ChannelTypeDeepSeek,
+				status:      http.StatusOK,
+				response:    `{"request_id":"req_3","text":"","duration_ms":-500}`,
+				refunded:    true,
+			},
+			{
+				name:        "absurd upstream duration_ms clamps to 120s max",
+				channelType: constant.ChannelTypeDeepSeek,
+				status:      http.StatusOK,
+				response:    `{"request_id":"req_4","text":"long","duration_ms":999999999}`,
+				settled:     []int{1933},
+			},
+			{
+				name:        "upstream error preserves status without settlement",
+				channelType: constant.ChannelTypeDeepSeek,
+				status:      http.StatusTooManyRequests,
+				response:    `{"error":{"message":"rate limited","type":"rate_limit_error"}}`,
+			},
+			{
+				name:        "unsupported channel fails retryably without sending",
+				channelType: constant.ChannelTypeOpenAI,
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				rawMultipart, contentType := buildASRMultipartBody(t, "file", "recording.wav", wavBytes)
+				var gotPath, gotContentType string
+				var gotBody []byte
+				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					gotPath = r.URL.Path
+					gotContentType = r.Header.Get("Content-Type")
+					gotBody, _ = io.ReadAll(r.Body)
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(tc.status)
+					_, _ = io.WriteString(w, tc.response)
+				}))
+				t.Cleanup(upstream.Close)
+
+				recorder := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(recorder)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/tools/asr", bytes.NewReader(rawMultipart))
+				c.Request.Header.Set("Content-Type", contentType)
+				common.SetContextKey(c, constant.ContextKeyOriginalModel, constant.DeepSeekASRModel)
+				common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+				common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+				common.SetContextKey(c, constant.ContextKeyChannelType, tc.channelType)
+				common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstream.URL)
+				common.SetContextKey(c, constant.ContextKeyChannelKey, "sk-test")
+
+				request, err := helper.GetAndValidateRequest(c, types.RelayFormatDeepSeekTools)
+				require.NoError(t, err)
+				info, err := relaycommon.GenRelayInfo(c, types.RelayFormatDeepSeekTools, request, nil)
+				require.NoError(t, err)
+				tokens, err := service.CountRequestToken(c, request.GetTokenCountMeta(), info)
+				require.NoError(t, err)
+				assert.Equal(t, 4, tokens)
+				_, err = helper.ModelPriceHelper(c, info, tokens, request.GetTokenCountMeta())
+				require.NoError(t, err)
+
+				settlement := &recordedSettlement{}
+				info.Billing = settlement
+
+				apiErr := DeepSeekToolsHelper(c, info)
+				if tc.status == 0 {
+					require.NotNil(t, apiErr)
+					assert.False(t, types.IsSkipRetryError(apiErr))
+					assert.Empty(t, gotPath)
+					return
+				}
+				assert.Equal(t, "/v1/tools/asr", gotPath)
+				assert.Equal(t, contentType, gotContentType)
+				assert.Equal(t, rawMultipart, gotBody)
+				assert.Equal(t, tc.settled, settlement.settled)
+				assert.Equal(t, tc.refunded, settlement.refunded)
+				if tc.status != http.StatusOK {
+					require.NotNil(t, apiErr)
+					assert.Equal(t, tc.status, apiErr.StatusCode)
+					return
+				}
+				require.Nil(t, apiErr)
+				assert.Equal(t, http.StatusOK, recorder.Code)
+				assert.Equal(t, tc.response, recorder.Body.String())
+			})
+		}
+	})
+
+	t.Run("validation rejects invalid inputs before upstream", func(t *testing.T) {
+		t.Run("non-multipart content type", func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/tools/asr", strings.NewReader(`{}`))
+			c.Request.Header.Set("Content-Type", "application/json")
+			_, err := helper.GetAndValidateRequest(c, types.RelayFormatDeepSeekTools)
+			require.Error(t, err)
+			assert.False(t, common.IsRequestBodyTooLargeError(err))
+		})
+
+		t.Run("missing file part", func(t *testing.T) {
+			rawMultipart, contentType := buildASRMultipartBody(t, "other", "recording.wav", wavBytes)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/tools/asr", bytes.NewReader(rawMultipart))
+			c.Request.Header.Set("Content-Type", contentType)
+			_, err := helper.GetAndValidateRequest(c, types.RelayFormatDeepSeekTools)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "file is required")
+		})
+
+		t.Run("exceeds 8 MiB returns RequestBodyTooLarge (413)", func(t *testing.T) {
+			oversized := make([]byte, helper.DeepSeekASRMaxFileBytes+1)
+			rawMultipart, contentType := buildASRMultipartBody(t, "file", "recording.wav", oversized)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/tools/asr", bytes.NewReader(rawMultipart))
+			c.Request.Header.Set("Content-Type", contentType)
+			_, err := helper.GetAndValidateRequest(c, types.RelayFormatDeepSeekTools)
+			require.Error(t, err)
+			assert.True(t, common.IsRequestBodyTooLargeError(err))
+		})
+
+		t.Run("exceeds 120 seconds rejected with 400", func(t *testing.T) {
+			tooLong := buildTestPCMWav(8000, 121)
+			rawMultipart, contentType := buildASRMultipartBody(t, "file", "long.wav", tooLong)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/tools/asr", bytes.NewReader(rawMultipart))
+			c.Request.Header.Set("Content-Type", contentType)
+			_, err := helper.GetAndValidateRequest(c, types.RelayFormatDeepSeekTools)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "120 seconds")
+			assert.False(t, common.IsRequestBodyTooLargeError(err))
+		})
+	})
 }
