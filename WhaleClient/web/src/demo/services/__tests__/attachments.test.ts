@@ -1,0 +1,444 @@
+import assert from 'node:assert/strict'
+import { afterEach, beforeEach, test } from 'node:test'
+
+// rspack 构建期 DefinePlugin 注入的常量，单测环境补空串即可
+;(globalThis as { __API_ORIGIN__?: string }).__API_ORIGIN__ ??= ''
+
+const {
+  ACCEPTED_EXTS,
+  MAX_COUNT,
+  MAX_SIZE_MB,
+  MAX_USER_DATA_SIZE_MB,
+  cancelUpload,
+  describeUploadError,
+  getFileExt,
+  getFileViewType,
+  getUploadPurpose,
+  isAcceptedExt,
+  isImage,
+  isServerIdResized,
+  markServerIdResized,
+  onUploadNotice,
+  resetUploads,
+  resolveMimeType,
+  uploadAttachment,
+  useUploads,
+  validateFiles,
+} = await import('../attachments.js')
+const { ApiError, deleteFile } = await import('../api/client.js')
+const { isUploadImageOversized } = await import('../../utils/resizeUploadImage.js')
+
+class MemoryStorage implements Storage {
+  private readonly data = new Map<string, string>()
+  get length() {
+    return this.data.size
+  }
+  clear() {
+    this.data.clear()
+  }
+  getItem(key: string) {
+    return this.data.get(key) ?? null
+  }
+  key(index: number) {
+    return [...this.data.keys()][index] ?? null
+  }
+  removeItem(key: string) {
+    this.data.delete(key)
+  }
+  setItem(key: string, value: string) {
+    this.data.set(key, String(value))
+  }
+}
+
+const originals = {
+  fetch: globalThis.fetch,
+  localStorage: globalThis.localStorage,
+  Image: globalThis.Image,
+  document: globalThis.document,
+  createObjectURL: URL.createObjectURL,
+  revokeObjectURL: URL.revokeObjectURL,
+}
+
+beforeEach(() => {
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: new MemoryStorage(),
+    configurable: true,
+  })
+  resetUploads()
+})
+
+afterEach(() => {
+  resetUploads()
+  Object.defineProperty(globalThis, 'fetch', { value: originals.fetch, configurable: true })
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: originals.localStorage,
+    configurable: true,
+  })
+  Object.defineProperty(globalThis, 'Image', { value: originals.Image, configurable: true })
+  Object.defineProperty(globalThis, 'document', { value: originals.document, configurable: true })
+  URL.createObjectURL = originals.createObjectURL
+  URL.revokeObjectURL = originals.revokeObjectURL
+})
+
+test('uploadExts has no duplicate E/ML entries and extension matching is case-insensitive', () => {
+  assert.equal(ACCEPTED_EXTS.includes('E'), false)
+  assert.equal(ACCEPTED_EXTS.includes('ML'), false)
+  assert.equal(isAcceptedExt('program.E'), true)
+  assert.equal(isAcceptedExt('module.ML'), true)
+  assert.equal(isAcceptedExt('Dracula.tmTheme'), true)
+  assert.equal(isAcceptedExt('theme.STTHEME'), true)
+  assert.equal(isAcceptedExt('photo.heic'), false)
+  assert.equal(isAcceptedExt('binary.exe'), false)
+  assert.equal(getFileExt('README'), '')
+})
+
+test('resolveMimeType covers all accepted image extensions when browser omits file.type', () => {
+  const cases: Array<[string, string]> = [
+    ['a.png', 'image/png'],
+    ['a.apng', 'image/apng'],
+    ['a.jpg', 'image/jpeg'],
+    ['a.jpeg', 'image/jpeg'],
+    ['a.jfif', 'image/jpeg'],
+    ['a.gif', 'image/gif'],
+    ['a.webp', 'image/webp'],
+    ['a.bmp', 'image/bmp'],
+    ['a.dib', 'image/bmp'],
+    ['a.ico', 'image/x-icon'],
+    ['a.tif', 'image/tiff'],
+    ['a.tiff', 'image/tiff'],
+    ['a.avif', 'image/avif'],
+    ['a.svg', 'image/svg+xml'],
+    ['a.svgz', 'image/svg+xml'],
+    ['a.xbm', 'image/x-xbitmap'],
+  ]
+  for (const [name, expected] of cases) {
+    const file = new File(['x'], name, { type: '' })
+    assert.equal(resolveMimeType(file), expected, `resolveMimeType(${name})`)
+    assert.equal(isImage(resolveMimeType(file)), true, `isImage(${name})`)
+  }
+  const explicit = new File(['x'], 'custom.png', { type: 'image/webp' })
+  assert.equal(resolveMimeType(explicit), 'image/webp')
+})
+
+test('getFileViewType allows images and PDF while forcing download for active web/text files', () => {
+  assert.equal(getFileViewType('report.PDF'), 'application/pdf')
+  assert.equal(getFileViewType('chart.svg'), 'image/svg+xml')
+  assert.equal(getFileViewType('photo.avif'), 'image/avif')
+  assert.equal(getFileViewType('scan.tiff'), 'image/tiff')
+  assert.equal(getFileViewType('page.html'), '')
+  assert.equal(getFileViewType('script.js'), '')
+  assert.equal(getFileViewType('notes.txt'), '')
+  assert.equal(getFileViewType('doc.docx'), '')
+})
+
+test('getUploadPurpose and validateFiles enforce purpose-specific size and count limits', () => {
+  assert.equal(getUploadPurpose('photo.bmp', true), null)
+  assert.equal(getUploadPurpose('slides.pptx', false), 'rich_layout_recognition')
+  assert.equal(getUploadPurpose('paper.pdf', false), 'rich_layout_recognition')
+  assert.equal(getUploadPurpose('notes.md', false), 'user_data')
+  assert.equal(getUploadPurpose('sheet.xlsx', false), 'user_data')
+
+  const makeSizedFile = (name: string, size: number, type = '') => {
+    const file = new File(['x'], name, { type })
+    Object.defineProperty(file, 'size', { value: size })
+    return file
+  }
+
+  assert.deepEqual(validateFiles([makeSizedFile('bad.exe', 10)], 0), {
+    key: 'uploadUnsupportedFormat',
+  })
+  assert.deepEqual(
+    validateFiles([makeSizedFile('big.txt', MAX_USER_DATA_SIZE_MB * 1024 * 1024 + 1)], 0),
+    { key: 'uploadMaxMBSize', params: { size: MAX_USER_DATA_SIZE_MB } }
+  )
+  assert.equal(
+    validateFiles([makeSizedFile('big.pdf', (MAX_USER_DATA_SIZE_MB + 1) * 1024 * 1024)], 0),
+    null
+  )
+  assert.deepEqual(validateFiles([makeSizedFile('huge.pdf', MAX_SIZE_MB * 1024 * 1024 + 1)], 0), {
+    key: 'uploadMaxMBSize',
+    params: { size: MAX_SIZE_MB },
+  })
+  assert.deepEqual(validateFiles([makeSizedFile('a.txt', 10)], MAX_COUNT), {
+    key: 'uploadMaxFiles',
+    params: { count: MAX_COUNT },
+  })
+})
+
+test('uploadAttachment sends purpose before file for docs, omits purpose for images, and sends both auth headers', async () => {
+  const calls: Array<{
+    url: string
+    headers: Record<string, string>
+    entries: Array<[string, FormDataEntryValue]>
+  }> = []
+
+  Object.defineProperty(globalThis, 'fetch', {
+    value: async (input: string | URL, init?: RequestInit) => {
+      const form = init?.body as FormData
+      calls.push({
+        url: String(input),
+        headers: (init?.headers ?? {}) as Record<string, string>,
+        entries: [...form.entries()],
+      })
+      return new Response(
+        JSON.stringify({
+          id: `file-api-${calls.length}`,
+          type: 'file',
+          size_bytes: 4,
+          created_at: '2026-12-10T00:00:00Z',
+          filename: 'f',
+          mime_type: 'text/plain',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    },
+    configurable: true,
+  })
+
+  const pdfId = await uploadAttachment(
+    'sk-test',
+    'local-pdf',
+    new File(['%PDF'], 'doc.pdf', { type: 'application/pdf' }),
+    'doc.pdf',
+    false
+  )
+  const txtId = await uploadAttachment(
+    'sk-test',
+    'local-txt',
+    new File(['hello'], 'notes.txt', { type: 'text/plain' }),
+    'notes.txt',
+    false
+  )
+  const imgId = await uploadAttachment(
+    'sk-test',
+    'local-img',
+    new File(['raw'], 'pic.png', { type: 'image/png' }),
+    'pic.png',
+    true
+  )
+
+  assert.equal(pdfId, 'file-api-1')
+  assert.equal(txtId, 'file-api-2')
+  assert.equal(imgId, 'file-api-3')
+  assert.equal(isServerIdResized('file-api-3'), true)
+
+  assert.equal(calls[0].url, '/v1/files')
+  assert.equal(calls[0].headers['x-api-key'], 'sk-test')
+  assert.equal(calls[0].headers['Authorization'], 'Bearer sk-test')
+  assert.equal(calls[0].headers['anthropic-beta'], 'files-api-2025-04-14')
+  assert.deepEqual(
+    calls[0].entries.map(([k]) => k),
+    ['purpose', 'file']
+  )
+  assert.equal(calls[0].entries[0][1], 'rich_layout_recognition')
+
+  assert.deepEqual(
+    calls[1].entries.map(([k]) => k),
+    ['purpose', 'file']
+  )
+  assert.equal(calls[1].entries[0][1], 'user_data')
+
+  assert.deepEqual(
+    calls[2].entries.map(([k]) => k),
+    ['file']
+  )
+})
+
+test('uploadAttachment downscales oversized (>4096px) images before upload and preserves <=4096px images', async () => {
+  let mockDims = { width: 8000, height: 4000 }
+  let canvasDraws = 0
+  let lastCanvasSize = { width: 0, height: 0 }
+
+  class FakeImage {
+    src = ''
+    naturalWidth = 0
+    naturalHeight = 0
+    async decode() {
+      this.naturalWidth = mockDims.width
+      this.naturalHeight = mockDims.height
+    }
+  }
+
+  Object.defineProperty(globalThis, 'Image', { value: FakeImage, configurable: true })
+  URL.createObjectURL = () => 'blob:fake-image'
+  URL.revokeObjectURL = () => {}
+  Object.defineProperty(globalThis, 'document', {
+    value: {
+      createElement: (tag: string) => {
+        assert.equal(tag, 'canvas')
+        const canvas = {
+          width: 0,
+          height: 0,
+          getContext: () => ({
+            drawImage: (_img: unknown, _x: number, _y: number, w: number, h: number) => {
+              canvasDraws += 1
+              lastCanvasSize = { width: w, height: h }
+            },
+          }),
+          toBlob: (cb: (b: Blob | null) => void, type?: string) => {
+            cb(new Blob(['resized-bytes'], { type: type ?? 'image/png' }))
+          },
+        }
+        return canvas
+      },
+    },
+    configurable: true,
+  })
+
+  const uploadedFiles: File[] = []
+  Object.defineProperty(globalThis, 'fetch', {
+    value: async (_input: string | URL, init?: RequestInit) => {
+      const form = init?.body as FormData
+      uploadedFiles.push(form.get('file') as File)
+      return new Response(JSON.stringify({ id: `file-api-img-${uploadedFiles.length}` }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    },
+    configurable: true,
+  })
+
+  // 1. Oversized 8000x4000 BMP -> resized to 4096x2048 PNG
+  const bigBmp = new File(['original-big'], 'huge.bmp', { type: 'image/bmp' })
+  assert.equal(await isUploadImageOversized(bigBmp), true)
+  const bigId = await uploadAttachment('sk-test', 'big-1', bigBmp, 'huge.bmp', true)
+  assert.equal(bigId, 'file-api-img-1')
+  assert.equal(canvasDraws, 1)
+  assert.deepEqual(lastCanvasSize, { width: 4096, height: 2048 })
+  assert.equal(uploadedFiles[0].name, 'huge.png')
+  assert.equal(uploadedFiles[0].type, 'image/png')
+  assert.equal(await uploadedFiles[0].text(), 'resized-bytes')
+  assert.equal(isServerIdResized(bigId), true)
+
+  // 2. Normal 2000x1000 JPEG -> uploaded untouched
+  mockDims = { width: 2000, height: 1000 }
+  const smallJpg = new File(['original-small'], 'normal.jpg', { type: 'image/jpeg' })
+  assert.equal(await isUploadImageOversized(smallJpg), false)
+  const smallId = await uploadAttachment('sk-test', 'small-1', smallJpg, 'normal.jpg', true)
+  assert.equal(smallId, 'file-api-img-2')
+  assert.equal(canvasDraws, 1)
+  assert.equal(uploadedFiles[1].name, 'normal.jpg')
+  assert.equal(await uploadedFiles[1].text(), 'original-small')
+})
+
+test('uploadAttachment surfaces quota notices, parse failures, and invalid 200 payloads cleanly', async () => {
+  const notices: unknown[] = []
+  const unsub = onUploadNotice((n) => notices.push(n))
+  try {
+    Object.defineProperty(globalThis, 'fetch', {
+      value: async () =>
+        new Response(
+          JSON.stringify({
+            error: { message: 'User file count limit exceeded: limit 100 (request id: req-1)' },
+          }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } }
+        ),
+      configurable: true,
+    })
+
+    await assert.rejects(
+      uploadAttachment('sk-test', 'err-quota', new File(['x'], 'a.txt'), 'a.txt', false),
+      (err: unknown) => err instanceof ApiError && err.status === 400
+    )
+    assert.equal(notices.length, 1)
+    assert.equal(useUploads.getState().tasks['err-quota']?.status, 'error')
+
+    Object.defineProperty(globalThis, 'fetch', {
+      value: async () =>
+        new Response(
+          JSON.stringify({ error: { message: 'Failed to recognize the file' } }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } }
+        ),
+      configurable: true,
+    })
+    await assert.rejects(
+      uploadAttachment('sk-test', 'err-parse', new File(['x'], 'bad.pdf'), 'bad.pdf', false),
+      (err: unknown) => {
+        assert.deepEqual(describeUploadError(err), { key: 'uploadParseFailed' })
+        return true
+      }
+    )
+
+    // Non-JSON / HTML 200 fallback should fail with protocol ApiError rather than undefined id
+    Object.defineProperty(globalThis, 'fetch', {
+      value: async () => new Response('<html>not api</html>', { status: 200 }),
+      configurable: true,
+    })
+    await assert.rejects(
+      uploadAttachment('sk-test', 'err-html', new File(['x'], 'b.txt'), 'b.txt', false),
+      (err: unknown) => err instanceof ApiError && err.kind === 'protocol'
+    )
+  } finally {
+    unsub()
+  }
+})
+
+test('cancelUpload and resetUploads immediately reject queued and active uploads without hanging', async () => {
+  let fetchCount = 0
+  Object.defineProperty(globalThis, 'fetch', {
+    value: (_input: string | URL, init?: RequestInit) => {
+      fetchCount += 1
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener(
+          'abort',
+          () => reject(new DOMException('Aborted', 'AbortError')),
+          { once: true }
+        )
+      })
+    },
+    configurable: true,
+  })
+
+  // Start 5 uploads: first 3 active, 4th and 5th queued
+  const p1 = uploadAttachment('sk-test', 'q1', new File(['1'], '1.txt'), '1.txt', false)
+  const p2 = uploadAttachment('sk-test', 'q2', new File(['2'], '2.txt'), '2.txt', false)
+  const p3 = uploadAttachment('sk-test', 'q3', new File(['3'], '3.txt'), '3.txt', false)
+  const p4 = uploadAttachment('sk-test', 'q4', new File(['4'], '4.txt'), '4.txt', false)
+  const p5 = uploadAttachment('sk-test', 'q5', new File(['5'], '5.txt'), '5.txt', false)
+
+  // Allow microtasks for the 3 active jobs to reach fetch
+  await Promise.resolve()
+  assert.equal(fetchCount, 3)
+
+  // Cancel queued q4 -> rejects immediately without ever hitting fetch
+  cancelUpload('q4')
+  await assert.rejects(p4)
+  assert.equal(fetchCount, 3)
+  assert.equal(useUploads.getState().tasks['q4'], undefined)
+
+  // Mark an ID resized and then resetUploads() -> aborts q1, q2, q3 AND queued q5
+  markServerIdResized('file-api-old')
+  assert.equal(isServerIdResized('file-api-old'), true)
+  resetUploads()
+
+  const settled = await Promise.allSettled([p1, p2, p3, p5])
+  assert.equal(
+    settled.every((item) => item.status === 'rejected'),
+    true
+  )
+  assert.equal(fetchCount, 3)
+  assert.deepEqual(useUploads.getState().tasks, {})
+  assert.equal(isServerIdResized('file-api-old'), false)
+})
+
+test('deleteFile sends x-api-key, Authorization Bearer, and anthropic-beta header', async () => {
+  let capturedUrl = ''
+  let capturedMethod = ''
+  let capturedHeaders: Record<string, string> = {}
+  Object.defineProperty(globalThis, 'fetch', {
+    value: async (input: string | URL, init?: RequestInit) => {
+      capturedUrl = String(input)
+      capturedMethod = init?.method ?? ''
+      capturedHeaders = (init?.headers ?? {}) as Record<string, string>
+      return new Response(JSON.stringify({ id: 'file-api-9', deleted: true }), { status: 200 })
+    },
+    configurable: true,
+  })
+
+  await deleteFile('sk-del', 'file-api-9')
+  assert.equal(capturedUrl, '/v1/files/file-api-9')
+  assert.equal(capturedMethod, 'DELETE')
+  assert.equal(capturedHeaders['x-api-key'], 'sk-del')
+  assert.equal(capturedHeaders['Authorization'], 'Bearer sk-del')
+  assert.equal(capturedHeaders['anthropic-beta'], 'files-api-2025-04-14')
+})

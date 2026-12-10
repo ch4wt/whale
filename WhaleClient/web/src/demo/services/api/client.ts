@@ -48,6 +48,12 @@ const isErrorBody = (value: unknown): value is ApiErrorBody =>
   'error' in value &&
   typeof (value as ApiErrorBody).error?.message === 'string'
 
+const isMessageBody = (value: unknown): value is { message: string } =>
+  typeof value === 'object' &&
+  value !== null &&
+  'message' in value &&
+  typeof (value as { message: unknown }).message === 'string'
+
 const readErrorResponse = async (
   response: Response,
   kind: 'http' | 'protocol' = 'http',
@@ -59,6 +65,8 @@ const readErrorResponse = async (
     const body: unknown = JSON.parse(text)
     if (isErrorBody(body)) {
       message = body.error.message
+    } else if (isMessageBody(body) && body.message) {
+      message = body.message
     }
   } catch {
     // 非 JSON 响应体直接展示原文
@@ -115,18 +123,40 @@ export const uploadFile = async (
   form.append('file', file)
   const response = await request(`${ANTHROPIC_BASE_URL}/files`, {
     method: 'POST',
-    headers: anthropicHeaders(apiKey, true),
+    headers: {
+      ...anthropicHeaders(apiKey, true),
+      Authorization: `Bearer ${apiKey}`,
+    },
     body: form,
     signal,
   })
-  return (await response.json()) as FileObject
+  const raw = await response.text()
+  let body: unknown
+  try {
+    body = JSON.parse(raw)
+  } catch {
+    throw new ApiError('protocol', raw, response.status)
+  }
+  if (
+    typeof body !== 'object' ||
+    body === null ||
+    !('id' in body) ||
+    typeof body.id !== 'string' ||
+    !body.id
+  ) {
+    throw new ApiError('protocol', raw, response.status)
+  }
+  return body as FileObject
 }
 
 /** DELETE /anthropic/v1/files/{file_id} */
 export const deleteFile = async (apiKey: string, fileId: string): Promise<void> => {
   await request(`${ANTHROPIC_BASE_URL}/files/${encodeURIComponent(fileId)}`, {
     method: 'DELETE',
-    headers: anthropicHeaders(apiKey, true),
+    headers: {
+      ...anthropicHeaders(apiKey, true),
+      Authorization: `Bearer ${apiKey}`,
+    },
   })
 }
 
