@@ -183,6 +183,7 @@ export const useVoiceInput = (onText: (text: string) => void) => {
     try {
       const recording = await startRecording({
         context: preparedContext,
+        isCancelled: () => operationRef.current !== operation,
         onLimit: () => {
           if (operationRef.current === operation && recordingRef.current) {
             showToast({ key: 'voiceInputLimitReached' })
@@ -195,7 +196,9 @@ export const useVoiceInput = (onText: (text: string) => void) => {
           }
         },
       })
-      pendingContextRef.current = null
+      if (pendingContextRef.current === preparedContext) {
+        pendingContextRef.current = null
+      }
       if (operationRef.current !== operation) {
         recording.cancel()
         return
@@ -203,13 +206,18 @@ export const useVoiceInput = (onText: (text: string) => void) => {
       recordingRef.current = recording
       setStatus('recording')
     } catch (error) {
-      closePendingContext()
+      if (pendingContextRef.current === preparedContext) {
+        pendingContextRef.current = null
+      }
+      if (preparedContext && preparedContext.state !== 'closed') {
+        void preparedContext.close().catch(() => {})
+      }
       if (operationRef.current === operation) {
         setStatus('idle')
         showToast(describeRecordingError(error))
       }
     }
-  }, [status, finish, cancel, closePendingContext])
+  }, [status, finish, cancel])
 
   useEffect(() => {
     if (status !== 'recording') {

@@ -104,13 +104,15 @@ export type StartRecordingOptions = {
   onInterrupted?: () => void
   /** 在点击手势内预先创建的 AudioContext */
   context?: AudioContext | null
+  /** 若调用方在等待授权或恢复期间已取消，立即停止音轨并中止初始化，避免手势外重建/卡住 AudioContext */
+  isCancelled?: () => boolean
 }
 
 /** 开始录音；到达时长上限时调用 onLimit，麦克风轨道意外中断时调用 onInterrupted */
 export const startRecording = async (
   options: StartRecordingOptions | (() => void)
 ): Promise<Recording> => {
-  const { onLimit, onInterrupted, context: preparedContext } =
+  const { onLimit, onInterrupted, context: preparedContext, isCancelled } =
     typeof options === 'function' ? { onLimit: options } : options
 
   let context: AudioContext | undefined = preparedContext ?? undefined
@@ -152,8 +154,16 @@ export const startRecording = async (
     void context?.close().catch(() => {})
   }
 
+  const abortIfCancelled = () => {
+    if (isCancelled?.()) {
+      throw new DOMException('Recording cancelled', 'AbortError')
+    }
+  }
+
   try {
+    abortIfCancelled()
     stream = await acquireMicrophoneStream()
+    abortIfCancelled()
     if (!context || context.state === 'closed') {
       context = createAudioContext(true)
     }
@@ -201,10 +211,12 @@ export const startRecording = async (
     // ScriptProcessorNode 只有连到输出才会持续回调；输出缓冲保持静音
     processor.connect(context.destination)
 
+    abortIfCancelled()
     // 在 await getUserMedia 之后可能处于 suspended，显式 await resume 确保音频链路进入 running
     if (context.state === 'suspended') {
       await context.resume()
     }
+    abortIfCancelled()
 
     const audioTracks = stream.getAudioTracks ? stream.getAudioTracks() : stream.getTracks()
     for (const track of audioTracks) {
@@ -257,7 +269,7 @@ export const resampleLinear = (
     return new Float32Array(0)
   }
   if (safeInputRate === targetSampleRate) {
-    return actualLength > maxOutputSamples ? merged.subarray(0, maxOutputSamples) : merged
+    return merged.subarray(0, Math.min(actualLength, maxOutputSamples))
   }
 
   const ratio = safeInputRate / targetSampleRate

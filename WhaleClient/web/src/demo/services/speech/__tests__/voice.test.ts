@@ -236,6 +236,67 @@ test('resampleLinear and encodeWav downsample 48kHz PCM cleanly to 16kHz mono WA
   const capped = encodeWav([oversized], oversized.length, SAMPLE_RATE)
   assert.equal(capped.size, 44 + MAX_SECONDS * SAMPLE_RATE * 2)
   assert.ok(capped.size <= MAX_BYTES)
+
+  // Same-rate input where actual chunk samples < declared totalLength must not pad trailing zeros
+  const shortChunk = new Float32Array([0.1, 0.2, 0.3])
+  const trimmed = resampleLinear([shortChunk], 10, SAMPLE_RATE, SAMPLE_RATE)
+  assert.equal(trimmed.length, 3)
+})
+
+test('startRecording cancelled during getUserMedia stops stream tracks without recreating or resuming AudioContext', async () => {
+  const track = new FakeTrack()
+  const stream = new FakeStream(track)
+  let resolveStream!: (value: MediaStream) => void
+  const streamPromise = new Promise<MediaStream>((resolve) => {
+    resolveStream = resolve
+  })
+
+  setGlobal('navigator', {
+    mediaDevices: {
+      getUserMedia: () => streamPromise,
+    },
+  })
+
+  const createdContexts: FakeAudioContext[] = []
+  setGlobal(
+    'AudioContext',
+    class {
+      constructor() {
+        const ctx = new FakeAudioContext(SAMPLE_RATE, 'suspended', false)
+        createdContexts.push(ctx)
+        return ctx
+      }
+    }
+  )
+
+  const prepared = prepareAudioContext()
+  assert.ok(prepared !== null)
+  assert.equal(createdContexts.length, 1)
+  assert.equal(createdContexts[0].resumeCalls, 1)
+
+  let cancelled = false
+  const recordingPromise = startRecording({
+    context: prepared,
+    isCancelled: () => cancelled,
+    onLimit: () => {},
+  })
+
+  // Simulate user cancelling while permission dialog / getUserMedia is pending
+  cancelled = true
+  await prepared.close()
+  assert.equal(createdContexts[0].state, 'closed')
+
+  // Late getUserMedia resolution must stop tracks immediately without creating/resuming a new AudioContext
+  resolveStream(stream as unknown as MediaStream)
+  await assert.rejects(recordingPromise, (error: unknown) => {
+    assert.ok(error instanceof DOMException)
+    assert.equal(error.name, 'AbortError')
+    return true
+  })
+
+  assert.equal(track.stopped, true)
+  assert.equal(createdContexts.length, 1)
+  assert.equal(createdContexts[0].resumeCalls, 1)
 })
 
 test('startRecording retries OverconstrainedError, falls back on NotSupportedError, resumes AudioContext, and handles track.onended', async () => {
