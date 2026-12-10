@@ -5,7 +5,6 @@ import (
 	"errors"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 var (
@@ -54,8 +53,7 @@ func ListConversations(userID int, limit int) ([]Conversation, error) {
 	}
 	var items []Conversation
 	err := DB.Where("user_id = ? AND is_deleted = ?", userID, false).
-		Order(clause.Expr{SQL: "CASE WHEN is_pinned = ? THEN 0 ELSE 1 END ASC", Vars: []any{true}}).
-		Order("updated_at DESC, id DESC").
+		Order("CASE WHEN is_pinned THEN 0 ELSE 1 END ASC, updated_at DESC, id DESC").
 		Limit(limit).
 		Find(&items).Error
 	return items, err
