@@ -13,6 +13,7 @@ export const en = {
   sessionSaveFailed: 'Unable to sync chats. Please try again.',
   sessionCreateFailed: 'Unable to create chat. Please try again.',
   sessionRenameFailed: 'Unable to rename this chat. Please try again.',
+  sessionPinFailed: 'Unable to update pin status. Please try again.',
   sessionDeleteFailed: 'Unable to delete this chat. Please try again.',
   settings: 'Settings',
   accountLoginTitle: 'Sign in',

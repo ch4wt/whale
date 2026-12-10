@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 var (
@@ -19,6 +20,7 @@ type Conversation struct {
 	Title        string `json:"title" gorm:"column:title;type:varchar(255);not null;default:''"`
 	Model        string `json:"model" gorm:"column:model;type:varchar(128);not null;default:''"`
 	SystemPrompt string `json:"system_prompt" gorm:"column:system_prompt;type:text"`
+	IsPinned     bool   `json:"is_pinned" gorm:"column:is_pinned"`
 	IsDeleted    bool   `json:"is_deleted" gorm:"column:is_deleted;not null;index:idx_conversations_user_del_upd,priority:2"`
 	CreatedAt    int64  `json:"created_at" gorm:"column:created_at;type:bigint;not null;autoCreateTime:false"`
 	UpdatedAt    int64  `json:"updated_at" gorm:"column:updated_at;type:bigint;not null;autoUpdateTime:false;index:idx_conversations_user_del_upd,priority:3"`
@@ -52,6 +54,7 @@ func ListConversations(userID int, limit int) ([]Conversation, error) {
 	}
 	var items []Conversation
 	err := DB.Where("user_id = ? AND is_deleted = ?", userID, false).
+		Order(clause.Expr{SQL: "CASE WHEN is_pinned = ? THEN 0 ELSE 1 END ASC", Vars: []any{true}}).
 		Order("updated_at DESC, id DESC").
 		Limit(limit).
 		Find(&items).Error

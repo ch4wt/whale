@@ -21,6 +21,7 @@ const {
   hydrateSessionFromCloud,
   importCloudSessions,
   initChat,
+  pinSessions,
   removeSession,
   renameSession,
   resetChatStore,
@@ -883,4 +884,71 @@ test('removeSession clears pinned ID only after deletion succeeds and clearHisto
 
   await clearHistory()
   assert.equal(readPinned().size, 0)
+})
+
+test('initChat hydrates is_pinned from cloud and pinSessions syncs via PATCH with per-item rollback', async () => {
+  saveAuth(AUTH_A)
+  const patches: { id: string; is_pinned?: boolean }[] = []
+  let failId: string | null = 'c2'
+
+  Object.defineProperty(globalThis, 'fetch', {
+    value: async (input: string | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      if (method === 'GET' && url.endsWith('/api/conversations')) {
+        return jsonResponse({
+          items: [
+            { id: 'c1', title: '已置顶', model: 'deepseek-flash', system_prompt: '', is_pinned: true, created_at: 1, updated_at: 10 },
+            { id: 'c2', title: '普通二', model: 'deepseek-flash', system_prompt: '', is_pinned: false, created_at: 2, updated_at: 20 },
+            { id: 'c3', title: '普通三', model: 'deepseek-flash', system_prompt: '', is_pinned: false, created_at: 3, updated_at: 30 },
+          ],
+        })
+      }
+      if (method === 'PATCH' && url.includes('/api/conversations/')) {
+        const id = url.split('/').pop() ?? ''
+        const body = JSON.parse(String(init?.body ?? '{}')) as { is_pinned?: boolean }
+        patches.push({ id, is_pinned: body.is_pinned })
+        if (id === failId) {
+          return jsonResponse({}, 500)
+        }
+        return jsonResponse({
+          id,
+          title: id,
+          model: 'deepseek-flash',
+          system_prompt: '',
+          is_pinned: Boolean(body.is_pinned),
+          created_at: 1,
+          updated_at: 20,
+        })
+      }
+      throw new Error(`Unexpected request: ${method} ${url}`)
+    },
+    configurable: true,
+  })
+
+  await initChat()
+  const initial = new Map(useChatStore.getState().sessions.map((s) => [s.id, Boolean(s.pinned)]))
+  assert.equal(initial.get('c1'), true)
+  assert.equal(initial.get('c2'), false)
+  assert.equal(initial.get('c3'), false)
+
+  // Batch pin c2 and c3; c2 fails PATCH and rolls back while c3 stays pinned.
+  const partialOk = await pinSessions(['c2', 'c3'], true)
+  assert.equal(partialOk, false)
+  const afterPartial = new Map(useChatStore.getState().sessions.map((s) => [s.id, Boolean(s.pinned)]))
+  assert.equal(afterPartial.get('c2'), false)
+  assert.equal(afterPartial.get('c3'), true)
+  assert.deepEqual(patches, [
+    { id: 'c2', is_pinned: true },
+    { id: 'c3', is_pinned: true },
+  ])
+  assert.deepEqual(useToast.getState().message, { key: 'sessionPinFailed', type: 'error' })
+
+  // Unpin c1 and c3 succeeds cleanly.
+  failId = null
+  const unpinOk = await pinSessions(['c1', 'c3'], false)
+  assert.equal(unpinOk, true)
+  const afterUnpin = new Map(useChatStore.getState().sessions.map((s) => [s.id, Boolean(s.pinned)]))
+  assert.equal(afterUnpin.get('c1'), false)
+  assert.equal(afterUnpin.get('c3'), false)
 })

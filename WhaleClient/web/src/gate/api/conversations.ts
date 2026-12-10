@@ -8,6 +8,7 @@ export type ConversationDTO = {
   title: string
   model: string
   system_prompt: string
+  is_pinned?: boolean
   created_at: number
   updated_at: number
 }
@@ -36,12 +37,14 @@ export type CreateConversationInput = {
   title?: string
   model?: string
   system_prompt?: string
+  is_pinned?: boolean
 }
 
 export type UpdateConversationInput = {
   title?: string
   model?: string
   system_prompt?: string
+  is_pinned?: boolean
 }
 
 export type DeleteConversationResponse = {
@@ -63,6 +66,7 @@ export type ImportConversationPayload = {
   title: string
   model: string
   system_prompt: string
+  is_pinned?: boolean
   created_at: number
   updated_at: number
   messages: ImportMessagePayload[]
@@ -132,6 +136,7 @@ export const createConversation = async (
       title: input.title ?? '',
       model: input.model ?? '',
       system_prompt: input.system_prompt ?? '',
+      is_pinned: Boolean(input.is_pinned),
       created_at: now,
       updated_at: now,
     }
@@ -155,6 +160,7 @@ export const updateConversation = async (
       title: input.title ?? '',
       model: input.model ?? '',
       system_prompt: input.system_prompt ?? '',
+      ...(input.is_pinned !== undefined ? { is_pinned: input.is_pinned } : {}),
       created_at: now,
       updated_at: now,
     }
@@ -193,6 +199,7 @@ export const importConversationsBatch = async (
       title: item.title,
       model: item.model,
       system_prompt: item.system_prompt,
+      is_pinned: Boolean(item.is_pinned),
       created_at: item.created_at,
       updated_at: item.updated_at,
     }))

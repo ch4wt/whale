@@ -17,10 +17,15 @@ import {
 import { setSiderCollapsed } from '../../services/settings.js'
 import { brand } from '../../app/brand.js'
 import { readSession, signOut } from '../../../gate/session.js'
-import { PINS_CHANGE_EVENT, readPinned, setPinned } from '../../../gate/pins.js'
 import { getReplyText } from '../../services/chat/reply.js'
 import { groupSessions } from '../../services/chat/sessionGroups.js'
-import { newChat, removeSession, selectSession, useChatStore } from '../../services/chat/store.js'
+import {
+  newChat,
+  pinSessions,
+  removeSession,
+  selectSession,
+  useChatStore,
+} from '../../services/chat/store.js'
 import type { Message, SessionSummary } from '../../services/chat/types.js'
 import { Button } from '../base/Button.js'
 import { IconButton } from '../base/IconButton.js'
@@ -107,18 +112,12 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
   const [appOpen, setAppOpen] = useState(false)
   const [selectMode, setSelectMode] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
-  const [pinVersion, setPinVersion] = useState(0)
   const [hoverDownload, setHoverDownload] = useState(false)
   const [anchor, setAnchor] = useState<DOMRect | null>(null)
   const [accountOpen, setAccountOpen] = useState(false)
   const [avatar, setAvatar] = useState<string | null>(() => readAvatar())
   const [userName, setUserName] = useState(() => readSession()?.username ?? '')
 
-  useEffect(() => {
-    const refresh = () => setPinVersion((value) => value + 1)
-    window.addEventListener(PINS_CHANGE_EVENT, refresh)
-    return () => window.removeEventListener(PINS_CHANGE_EVENT, refresh)
-  }, [])
   const [query] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
   const [deleting, setDeleting] = useState<SessionSummary | null>(null)
@@ -150,7 +149,10 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
       return detail.messages.some((message) => getMessageText(message).toLowerCase().includes(value))
     })
   }, [sessions, query])
-  const pinned = useMemo(() => readPinned(), [pinVersion])
+  const pinned = useMemo(
+    () => new Set(sessions.filter((item) => item.pinned).map((item) => item.id)),
+    [sessions]
+  )
   const groups = useMemo(() => groupSessions(filtered, now, t, pinned), [filtered, now, t, pinned])
   const selectedIds = useMemo(
     () => sessions.filter((item) => selected.has(item.id)).map((item) => item.id),
@@ -340,7 +342,7 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
             className={styles.selectFooterBtn}
             disabled={selectedIds.length === 0}
             onClick={() => {
-              setPinned(selectedIds, !allSelectedPinned)
+              void pinSessions(selectedIds, !allSelectedPinned)
               exitSelectMode()
             }}
           >

@@ -11,6 +11,7 @@ export const zh = {
   sessionSaveFailed: '对话同步失败，请重试',
   sessionCreateFailed: '创建对话失败，请重试',
   sessionRenameFailed: '重命名对话失败，请重试',
+  sessionPinFailed: '置顶状态同步失败，请重试',
   sessionDeleteFailed: '删除对话失败，请重试',
   settings: '设置',
   accountLoginTitle: '登录',

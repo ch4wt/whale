@@ -766,3 +766,67 @@ func TestConversationAccessTokenRouteRules(t *testing.T) {
 		assert.Equal(t, wantScope, rule.Scope(), routeKey)
 	}
 }
+
+func TestConversationPinAndOrdering(t *testing.T) {
+	db := setupConversationTestDB(t)
+	router := newConversationTestRouter(101)
+
+	// Older conversation and newer conversation (plus a legacy NULL is_pinned row).
+	require.NoError(t, db.Create(&model.Conversation{
+		ID:        "conv-old",
+		UserID:    101,
+		Title:     "Old",
+		CreatedAt: 1000,
+		UpdatedAt: 1000,
+	}).Error)
+	require.NoError(t, db.Create(&model.Conversation{
+		ID:        "conv-new",
+		UserID:    101,
+		Title:     "New",
+		CreatedAt: 2000,
+		UpdatedAt: 2000,
+	}).Error)
+	require.NoError(t, db.Exec("UPDATE conversations SET is_pinned = NULL WHERE id = ?", "conv-new").Error)
+
+	// Pinning conv-old updates is_pinned without changing updated_at.
+	rec := performJSONRequest(t, router, http.MethodPatch, "/api/conversations/conv-old", map[string]any{
+		"is_pinned": true,
+	})
+	require.Equal(t, http.StatusOK, rec.Code)
+	var patchResp struct {
+		Success bool            `json:"success"`
+		Data    conversationDTO `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &patchResp))
+	assert.True(t, patchResp.Data.IsPinned)
+	assert.Equal(t, int64(1000), patchResp.Data.UpdatedAt)
+
+	// List returns pinned conv-old before newer unpinned conv-new.
+	listRec := performJSONRequest(t, router, http.MethodGet, "/api/conversations", nil)
+	require.Equal(t, http.StatusOK, listRec.Code)
+	var listResp struct {
+		Data struct {
+			Items []conversationDTO `json:"items"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(listRec.Body.Bytes(), &listResp))
+	require.Len(t, listResp.Data.Items, 2)
+	assert.Equal(t, "conv-old", listResp.Data.Items[0].ID)
+	assert.True(t, listResp.Data.Items[0].IsPinned)
+	assert.Equal(t, "conv-new", listResp.Data.Items[1].ID)
+	assert.False(t, listResp.Data.Items[1].IsPinned)
+
+	// Unpinning restores updated_at DESC ordering.
+	rec = performJSONRequest(t, router, http.MethodPatch, "/api/conversations/conv-old", map[string]any{
+		"is_pinned": false,
+	})
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	listRec = performJSONRequest(t, router, http.MethodGet, "/api/conversations", nil)
+	require.Equal(t, http.StatusOK, listRec.Code)
+	require.NoError(t, common.Unmarshal(listRec.Body.Bytes(), &listResp))
+	require.Len(t, listResp.Data.Items, 2)
+	assert.Equal(t, "conv-new", listResp.Data.Items[0].ID)
+	assert.Equal(t, "conv-old", listResp.Data.Items[1].ID)
+	assert.False(t, listResp.Data.Items[1].IsPinned)
+}

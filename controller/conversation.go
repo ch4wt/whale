@@ -23,6 +23,7 @@ type conversationDTO struct {
 	Title        string `json:"title"`
 	Model        string `json:"model"`
 	SystemPrompt string `json:"system_prompt"`
+	IsPinned     bool   `json:"is_pinned"`
 	CreatedAt    int64  `json:"created_at"`
 	UpdatedAt    int64  `json:"updated_at"`
 }
@@ -42,12 +43,14 @@ type createConversationRequest struct {
 	Title        string `json:"title"`
 	Model        string `json:"model"`
 	SystemPrompt string `json:"system_prompt"`
+	IsPinned     bool   `json:"is_pinned"`
 }
 
 type updateConversationRequest struct {
 	Title        *string `json:"title"`
 	Model        *string `json:"model"`
 	SystemPrompt *string `json:"system_prompt"`
+	IsPinned     *bool   `json:"is_pinned"`
 }
 
 func toConversationDTO(conv *model.Conversation) conversationDTO {
@@ -56,6 +59,7 @@ func toConversationDTO(conv *model.Conversation) conversationDTO {
 		Title:        conv.Title,
 		Model:        conv.Model,
 		SystemPrompt: conv.SystemPrompt,
+		IsPinned:     conv.IsPinned,
 		CreatedAt:    conv.CreatedAt,
 		UpdatedAt:    conv.UpdatedAt,
 	}
@@ -192,6 +196,7 @@ func CreateConversation(c *gin.Context) {
 		Title:        truncateConversationRunes(req.Title, 255),
 		Model:        truncateConversationRunes(req.Model, 128),
 		SystemPrompt: req.SystemPrompt,
+		IsPinned:     req.IsPinned,
 		IsDeleted:    false,
 		CreatedAt:    nowMs,
 		UpdatedAt:    nowMs,
@@ -227,7 +232,7 @@ func UpdateConversation(c *gin.Context) {
 		return
 	}
 
-	updates := make(map[string]any, 3)
+	updates := make(map[string]any, 4)
 	if req.Title != nil {
 		updates["title"] = truncateConversationRunes(*req.Title, 255)
 	}
@@ -236,6 +241,9 @@ func UpdateConversation(c *gin.Context) {
 	}
 	if req.SystemPrompt != nil {
 		updates["system_prompt"] = *req.SystemPrompt
+	}
+	if req.IsPinned != nil {
+		updates["is_pinned"] = *req.IsPinned
 	}
 
 	conv, err := model.UpdateConversation(id, userID, updates)
@@ -293,6 +301,7 @@ type importConversationRequest struct {
 	Title        string                 `json:"title"`
 	Model        string                 `json:"model"`
 	SystemPrompt string                 `json:"system_prompt"`
+	IsPinned     bool                   `json:"is_pinned"`
 	CreatedAt    int64                  `json:"created_at"`
 	UpdatedAt    int64                  `json:"updated_at"`
 	Messages     []importMessageRequest `json:"messages"`
@@ -361,6 +370,7 @@ func ImportConversations(c *gin.Context) {
 			Title:        truncateConversationRunes(item.Title, 255),
 			Model:        truncateConversationRunes(item.Model, 128),
 			SystemPrompt: item.SystemPrompt,
+			IsPinned:     item.IsPinned,
 			IsDeleted:    false,
 			CreatedAt:    createdAt,
 			UpdatedAt:    updatedAt,

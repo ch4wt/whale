@@ -7,10 +7,9 @@ import {
   IconPinOutline16,
   IconTrashOutline16,
 } from '../base/icons.js'
-import { togglePin } from '../../../gate/pins.js'
 import { showToast } from '../base/toastState.js'
 import { getReplyText } from '../../services/chat/reply.js'
-import { renameSession, selectSession, useChatStore } from '../../services/chat/store.js'
+import { pinSessions, renameSession, selectSession, useChatStore } from '../../services/chat/store.js'
 import type { SessionSummary } from '../../services/chat/types.js'
 import { IconButton } from '../base/IconButton.js'
 import { Menu } from '../base/Menu.js'
@@ -149,7 +148,7 @@ export const SessionItem = memo(function SessionItem({
               label: pinned ? t('sessionItemMenuUnpinOption') : t('sessionItemMenuPinOption'),
               icon: <IconPinOutline16 />,
               onSelect: () => {
-                togglePin(session.id)
+                void pinSessions([session.id], !pinned)
               },
             },
             {

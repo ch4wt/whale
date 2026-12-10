@@ -143,6 +143,7 @@ const toSummaryFromDTO = (dto: ConversationDTO): SessionSummary => ({
   title: dto.title ?? '',
   createdAt: dto.created_at,
   updatedAt: dto.updated_at,
+  ...(dto.is_pinned ? { pinned: true } : {}),
 })
 
 /** 将后端返回的 ConversationDTO 与 MessageDTO[] 还原为前端 Session（含分支关系、思考/搜索块、附件元数据）。 */
@@ -334,6 +335,7 @@ const serverTools = (search: boolean): CreateMessageRequest['tools'] => {
 const titleRequests = new Set<AbortController>()
 const manuallyRenamed = new Set<string>()
 const renameSeq = new Map<string, number>()
+const pinSeq = new Map<string, number>()
 
 type ChatState = {
   ready: boolean
@@ -379,7 +381,10 @@ const getStreamController = (id: string) => {
 }
 
 const sameSummary = (a: SessionSummary, b: SessionSummary) =>
-  a.title === b.title && a.createdAt === b.createdAt && a.updatedAt === b.updatedAt
+  a.title === b.title &&
+  a.createdAt === b.createdAt &&
+  a.updatedAt === b.updatedAt &&
+  Boolean(a.pinned) === Boolean(b.pinned)
 
 const sessionAccess = new Map<string, number>()
 const deletingSessions = new Set<string>()
@@ -463,6 +468,32 @@ const applySessionTitle = (id: string, title: string) =>
     return { sessionCache: nextCache, sessions: nextSessions }
   })
 
+const applySessionsPinned = (entries: { id: string; pinned: boolean }[]) => {
+  if (entries.length === 0) return
+  const pinnedMap = new Map(entries.map((entry) => [entry.id, entry.pinned]))
+  set((state) => {
+    let cacheChanged = false
+    const nextCache = { ...state.sessionCache }
+    for (const [id, pinned] of pinnedMap) {
+      const cached = Object.hasOwn(nextCache, id) ? nextCache[id] : undefined
+      if (cached && Boolean(cached.pinned) !== pinned) {
+        nextCache[id] = { ...cached, pinned }
+        cacheChanged = true
+      }
+    }
+    const nextSessions = state.sessions.map((summary) => {
+      const pinned = pinnedMap.get(summary.id)
+      return pinned === undefined || Boolean(summary.pinned) === pinned
+        ? summary
+        : { ...summary, pinned }
+    })
+    return {
+      sessionCache: cacheChanged ? nextCache : state.sessionCache,
+      sessions: nextSessions,
+    }
+  })
+}
+
 /** 离开前先合并尚未绘制的流式增量；隐藏期间浏览器可能暂停动画帧。 */
 export const bindChatPersistence = () => {
   const flushAll = () => {
@@ -534,6 +565,7 @@ export const resetChatStore = (): void => {
   titleRequests.clear()
   manuallyRenamed.clear()
   renameSeq.clear()
+  pinSeq.clear()
   sessionLoads.clear()
   sessionAccess.clear()
   deletingSessions.clear()
@@ -607,6 +639,7 @@ export const ensureSessionLoaded = (id: string): Promise<void> => {
     return pending.promise
   }
   const epoch = historyEpoch
+  const startPinSeq = pinSeq.get(id) ?? 0
   set((state) => ({ sessionLoadErrors: { ...state.sessionLoadErrors, [id]: false } }))
   const load = { promise: Promise.resolve() }
   sessionLoads.set(id, load)
@@ -620,10 +653,12 @@ export const ensureSessionLoaded = (id: string): Promise<void> => {
       if (!summary) {
         return
       }
-      // 读取期间若用户刚手动重命名过，保留最新本地标题；否则以云端元数据为准。
-      const session: Session = manuallyRenamed.has(id)
-        ? { ...hydrated, title: summary.title }
-        : hydrated
+      // 读取期间若用户刚手动重命名或切换置顶，保留最新本地状态；否则以云端元数据为准。
+      const session: Session = {
+        ...hydrated,
+        ...(manuallyRenamed.has(id) ? { title: summary.title } : {}),
+        ...((pinSeq.get(id) ?? 0) !== startPinSeq ? { pinned: Boolean(summary.pinned) } : {}),
+      }
       touchSession(id)
       set((state) => ({
         sessionCache: { ...state.sessionCache, [id]: session },
@@ -687,6 +722,7 @@ export const clearAllSessions = async (): Promise<void> => {
         sessionAccess.clear()
         manuallyRenamed.clear()
         renameSeq.clear()
+        pinSeq.clear()
         clearAllDrafts()
         db.clearMemoryFiles()
         clearPinned()
@@ -762,6 +798,7 @@ export const clearAllSessions = async (): Promise<void> => {
     sessionAccess.clear()
     manuallyRenamed.clear()
     renameSeq.clear()
+    pinSeq.clear()
     clearAllDrafts()
     db.clearMemoryFiles()
     clearPinned()
@@ -874,6 +911,7 @@ const remapSessionForImport = (
       title: session.title,
       model: sessionModel || MODEL,
       system_prompt: '',
+      ...(session.pinned ? { is_pinned: true } : {}),
       created_at: session.createdAt,
       updated_at: session.updatedAt,
       messages: payloadMessages,
@@ -916,6 +954,7 @@ export const importCloudSessions = async (
       sessionAccess.clear()
       manuallyRenamed.clear()
       renameSeq.clear()
+      pinSeq.clear()
       clearAllDrafts()
       db.clearMemoryFiles()
       clearPinned()
@@ -1008,6 +1047,7 @@ export const importCloudSessions = async (
     sessionAccess.clear()
     manuallyRenamed.clear()
     renameSeq.clear()
+    pinSeq.clear()
     clearAllDrafts()
     db.clearMemoryFiles()
     clearPinned()
@@ -1091,6 +1131,66 @@ export const renameSession = async (id: string, title: string): Promise<boolean>
     }
     return false
   }
+}
+
+/** 乐观置顶/取消置顶：立即更新列表与缓存并 PATCH 云端；失败按会话逐个回滚并提示。 */
+export const pinSessions = async (ids: Iterable<string>, pinned: boolean): Promise<boolean> => {
+  if (get().importingHistory) {
+    return false
+  }
+  const byId = new Map(get().sessions.map((session) => [session.id, session]))
+  const targetIds: string[] = []
+  const seen = new Set<string>()
+  for (const id of ids) {
+    if (seen.has(id) || deletingSessions.has(id) || !byId.has(id)) {
+      continue
+    }
+    seen.add(id)
+    targetIds.push(id)
+  }
+  if (targetIds.length === 0) {
+    return true
+  }
+
+  const epoch = historyEpoch
+  const prevById = new Map<string, boolean>()
+  const seqById = new Map<string, number>()
+  for (const id of targetIds) {
+    prevById.set(id, Boolean(byId.get(id)?.pinned))
+    const seq = (pinSeq.get(id) ?? 0) + 1
+    pinSeq.set(id, seq)
+    seqById.set(id, seq)
+  }
+
+  applySessionsPinned(targetIds.map((id) => ({ id, pinned })))
+
+  if (!canSyncConversations()) {
+    setPinned(targetIds, pinned)
+    return true
+  }
+
+  const results = await Promise.allSettled(
+    targetIds.map((id) => updateConversation(id, { is_pinned: pinned }))
+  )
+
+  const rollbacks: { id: string; pinned: boolean }[] = []
+  for (let i = 0; i < targetIds.length; i += 1) {
+    const result = results[i]
+    if (result.status === 'fulfilled') {
+      continue
+    }
+    const id = targetIds[i]
+    db.reportStorageError('pin session')(result.reason)
+    if (epoch === historyEpoch && pinSeq.get(id) === seqById.get(id) && !deletingSessions.has(id)) {
+      rollbacks.push({ id, pinned: prevById.get(id) ?? false })
+    }
+  }
+
+  if (rollbacks.length > 0) {
+    applySessionsPinned(rollbacks)
+    showToast({ key: 'sessionPinFailed', type: 'error' })
+  }
+  return results.every((result) => result.status === 'fulfilled')
 }
 
 const cleanupSessionMemoryFiles = (removed: Session | undefined) => {
@@ -1185,6 +1285,7 @@ const removeSessionData = async (id: string): Promise<boolean> => {
       setPinned([id], false)
       manuallyRenamed.delete(id)
       renameSeq.delete(id)
+      pinSeq.delete(id)
       cleanupSessionMemoryFiles(prevCachedSession)
     }
     return true
@@ -1265,6 +1366,7 @@ const rollbackNewSession = (sessionId: string, rollback: NewSessionRollback) => 
   sessionAccess.delete(sessionId)
   manuallyRenamed.delete(sessionId)
   renameSeq.delete(sessionId)
+  pinSeq.delete(sessionId)
   if (rollback.savedFileIds.length > 0) {
     db.deleteMemoryFiles(rollback.savedFileIds)
   }
