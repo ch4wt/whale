@@ -1,0 +1,253 @@
+package model
+
+import (
+	"context"
+	"errors"
+
+	"gorm.io/gorm"
+)
+
+var (
+	ErrConversationNotFound = errors.New("conversation not found")
+	ErrConversationConflict = errors.New("conversation already exists")
+)
+
+// Conversation represents a user's cloud-synced chat session.
+type Conversation struct {
+	ID           string `json:"id" gorm:"column:id;type:varchar(64);primaryKey"`
+	UserID       int    `json:"user_id" gorm:"column:user_id;not null;index:idx_conversations_user_del_upd,priority:1"`
+	Title        string `json:"title" gorm:"column:title;type:varchar(255);not null;default:''"`
+	Model        string `json:"model" gorm:"column:model;type:varchar(128);not null;default:''"`
+	SystemPrompt string `json:"system_prompt" gorm:"column:system_prompt;type:text"`
+	IsDeleted    bool   `json:"is_deleted" gorm:"column:is_deleted;not null;index:idx_conversations_user_del_upd,priority:2"`
+	CreatedAt    int64  `json:"created_at" gorm:"column:created_at;type:bigint;not null;autoCreateTime:false"`
+	UpdatedAt    int64  `json:"updated_at" gorm:"column:updated_at;type:bigint;not null;autoUpdateTime:false;index:idx_conversations_user_del_upd,priority:3"`
+}
+
+func (Conversation) TableName() string {
+	return "conversations"
+}
+
+// ConversationMessage represents a single persisted turn message inside a conversation.
+// Content and Metadata use LongText so MySQL allocates LONGTEXT (>64 KiB) while
+// PostgreSQL and SQLite use TEXT, keeping AutoMigrate idempotent across all dialects.
+type ConversationMessage struct {
+	ID             string   `json:"id" gorm:"column:id;type:varchar(64);primaryKey"`
+	ConversationID string   `json:"conversation_id" gorm:"column:conversation_id;type:varchar(64);not null;index:idx_messages_conv_created,priority:1;index:idx_messages_user_conv,priority:2"`
+	UserID         int      `json:"user_id" gorm:"column:user_id;not null;index:idx_messages_user_conv,priority:1"`
+	Role           string   `json:"role" gorm:"column:role;type:varchar(16);not null"`
+	Content        LongText `json:"content" gorm:"column:content"`
+	Attachments    string   `json:"attachments" gorm:"column:attachments;type:text"`
+	Metadata       LongText `json:"metadata" gorm:"column:metadata"`
+	CreatedAt      int64    `json:"created_at" gorm:"column:created_at;type:bigint;not null;autoCreateTime:false;index:idx_messages_conv_created,priority:2"`
+}
+
+func (ConversationMessage) TableName() string {
+	return "messages"
+}
+
+func ListConversations(userID int, limit int) ([]Conversation, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 100
+	}
+	var items []Conversation
+	err := DB.Where("user_id = ? AND is_deleted = ?", userID, false).
+		Order("updated_at DESC, id DESC").
+		Limit(limit).
+		Find(&items).Error
+	return items, err
+}
+
+func GetConversationByID(id string, userID int) (*Conversation, error) {
+	return GetConversationByIDContext(context.Background(), id, userID)
+}
+
+func GetConversationByIDContext(ctx context.Context, id string, userID int) (*Conversation, error) {
+	var conv Conversation
+	err := DB.WithContext(ctx).
+		Where("id = ? AND user_id = ? AND is_deleted = ?", id, userID, false).
+		First(&conv).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrConversationNotFound
+		}
+		return nil, err
+	}
+	return &conv, nil
+}
+
+// CreateOrGetConversation inserts a new conversation or idempotently returns the
+// existing active conversation if the same user already created that ID. If the ID
+// belongs to another user or is soft-deleted, ErrConversationConflict is returned.
+func CreateOrGetConversation(conv *Conversation) (*Conversation, error) {
+	var existing Conversation
+	err := DB.Where("id = ?", conv.ID).First(&existing).Error
+	if err == nil {
+		if existing.UserID != conv.UserID || existing.IsDeleted {
+			return nil, ErrConversationConflict
+		}
+		return &existing, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+
+	conv.IsDeleted = false
+	if err := DB.Create(conv).Error; err != nil {
+		var raced Conversation
+		if findErr := DB.Where("id = ?", conv.ID).First(&raced).Error; findErr == nil {
+			if raced.UserID != conv.UserID || raced.IsDeleted {
+				return nil, ErrConversationConflict
+			}
+			return &raced, nil
+		}
+		return nil, err
+	}
+	return conv, nil
+}
+
+func UpdateConversation(id string, userID int, updates map[string]any) (*Conversation, error) {
+	conv, err := GetConversationByID(id, userID)
+	if err != nil {
+		return nil, err
+	}
+	if len(updates) == 0 {
+		return conv, nil
+	}
+	if err := DB.Model(&Conversation{}).
+		Where("id = ? AND user_id = ? AND is_deleted = ?", id, userID, false).
+		UpdateColumns(updates).Error; err != nil {
+		return nil, err
+	}
+	return GetConversationByID(id, userID)
+}
+
+func SoftDeleteConversation(id string, userID int, nowMs int64) error {
+	res := DB.Model(&Conversation{}).
+		Where("id = ? AND user_id = ? AND is_deleted = ?", id, userID, false).
+		UpdateColumns(map[string]any{
+			"is_deleted": true,
+			"updated_at": nowMs,
+		})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrConversationNotFound
+	}
+	return nil
+}
+
+func ListConversationMessages(conversationID string, userID int) ([]ConversationMessage, error) {
+	var items []ConversationMessage
+	err := DB.Where("conversation_id = ? AND user_id = ?", conversationID, userID).
+		Order("created_at ASC, id ASC").
+		Find(&items).Error
+	return items, err
+}
+
+// InsertConversationMessageIfAbsent inserts msg if its ID does not exist yet.
+// If a message with the same ID already exists for this (conversation_id, user_id, role),
+// it returns nil without modifying the row. If the ID belongs to another user,
+// conversation, or role, ErrConversationConflict is returned so unrelated data is never touched.
+func InsertConversationMessageIfAbsent(ctx context.Context, msg *ConversationMessage) error {
+	var existing ConversationMessage
+	err := DB.WithContext(ctx).Where("id = ?", msg.ID).First(&existing).Error
+	if err == nil {
+		if existing.UserID == msg.UserID && existing.ConversationID == msg.ConversationID && existing.Role == msg.Role {
+			return nil
+		}
+		return ErrConversationConflict
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	if err := DB.WithContext(ctx).Create(msg).Error; err != nil {
+		var raced ConversationMessage
+		if findErr := DB.WithContext(ctx).Where("id = ?", msg.ID).First(&raced).Error; findErr == nil {
+			if raced.UserID == msg.UserID && raced.ConversationID == msg.ConversationID && raced.Role == msg.Role {
+				return nil
+			}
+			return ErrConversationConflict
+		}
+		return err
+	}
+	return nil
+}
+
+// UpsertConversationMessage creates a new message or updates an existing message
+// owned by the same (conversation_id, user_id, role). If the ID belongs to another
+// user, conversation, or role, ErrConversationConflict is returned.
+func UpsertConversationMessage(ctx context.Context, msg *ConversationMessage, merge func(existing *ConversationMessage) (LongText, LongText)) error {
+	var existing ConversationMessage
+	err := DB.WithContext(ctx).Where("id = ?", msg.ID).First(&existing).Error
+	if err == nil {
+		if existing.UserID != msg.UserID || existing.ConversationID != msg.ConversationID || existing.Role != msg.Role {
+			return ErrConversationConflict
+		}
+		content := msg.Content
+		metadata := msg.Metadata
+		if merge != nil {
+			content, metadata = merge(&existing)
+		}
+		return DB.WithContext(ctx).
+			Model(&ConversationMessage{}).
+			Where("id = ? AND conversation_id = ? AND user_id = ? AND role = ?", msg.ID, msg.ConversationID, msg.UserID, msg.Role).
+			UpdateColumns(map[string]any{
+				"content":  content,
+				"metadata": metadata,
+			}).Error
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	if err := DB.WithContext(ctx).Create(msg).Error; err != nil {
+		var raced ConversationMessage
+		if findErr := DB.WithContext(ctx).Where("id = ?", msg.ID).First(&raced).Error; findErr == nil {
+			if raced.UserID != msg.UserID || raced.ConversationID != msg.ConversationID || raced.Role != msg.Role {
+				return ErrConversationConflict
+			}
+			content := msg.Content
+			metadata := msg.Metadata
+			if merge != nil {
+				content, metadata = merge(&raced)
+			}
+			return DB.WithContext(ctx).
+				Model(&ConversationMessage{}).
+				Where("id = ? AND conversation_id = ? AND user_id = ? AND role = ?", msg.ID, msg.ConversationID, msg.UserID, msg.Role).
+				UpdateColumns(map[string]any{
+					"content":  content,
+					"metadata": metadata,
+				}).Error
+		}
+		return err
+	}
+	return nil
+}
+
+// TouchConversationAfterMessage updates updated_at and conditionally fills model
+// (when currently empty) and title (strictly when title = '' so manual renames are
+// never overwritten). Uses UpdateColumn to avoid GORM auto-timestamp side effects.
+func TouchConversationAfterMessage(ctx context.Context, conversationID string, userID int, nowMs int64, modelName string, autoTitle string) error {
+	db := DB.WithContext(ctx)
+	if err := db.Model(&Conversation{}).
+		Where("id = ? AND user_id = ? AND is_deleted = ?", conversationID, userID, false).
+		UpdateColumn("updated_at", nowMs).Error; err != nil {
+		return err
+	}
+	if modelName != "" {
+		if err := db.Model(&Conversation{}).
+			Where("id = ? AND user_id = ? AND is_deleted = ? AND model = ''", conversationID, userID, false).
+			UpdateColumn("model", modelName).Error; err != nil {
+			return err
+		}
+	}
+	if autoTitle != "" {
+		if err := db.Model(&Conversation{}).
+			Where("id = ? AND user_id = ? AND is_deleted = ? AND title = ''", conversationID, userID, false).
+			UpdateColumn("title", autoTitle).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}

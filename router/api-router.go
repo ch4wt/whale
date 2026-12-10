@@ -194,6 +194,17 @@ func SetApiRouter(router *gin.Engine) {
 			}
 		}
 
+		// Conversations (cloud-synced chat history)
+		conversationRoute := apiRouter.Group("/conversations")
+		conversationRoute.Use(middleware.DisableCache(), middleware.UserAuth())
+		{
+			conversationRoute.GET("", controller.ListConversations)
+			conversationRoute.POST("", controller.CreateConversation)
+			conversationRoute.GET("/:id/messages", controller.GetConversationMessages)
+			conversationRoute.PATCH("/:id", controller.UpdateConversation)
+			conversationRoute.DELETE("/:id", controller.DeleteConversation)
+		}
+
 		// Subscription billing (plans, purchase, admin management)
 		subscriptionRoute := apiRouter.Group("/subscription")
 		subscriptionRoute.Use(middleware.UserAuth())

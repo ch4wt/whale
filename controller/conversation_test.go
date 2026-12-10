@@ -1,0 +1,664 @@
+package controller
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+)
+
+func setupConversationTestDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	previousDB := model.DB
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.Conversation{}, &model.ConversationMessage{}))
+	// Verify repeated AutoMigrate is idempotent.
+	require.NoError(t, db.AutoMigrate(&model.Conversation{}, &model.ConversationMessage{}))
+	model.DB = db
+	t.Cleanup(func() {
+		model.DB = previousDB
+	})
+	return db
+}
+
+func newConversationTestRouter(userID int) *gin.Engine {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	group := r.Group("/api/conversations")
+	group.Use(func(c *gin.Context) {
+		if userID > 0 {
+			c.Set("id", userID)
+		}
+		c.Next()
+	})
+	group.GET("", ListConversations)
+	group.POST("", CreateConversation)
+	group.GET("/:id/messages", GetConversationMessages)
+	group.PATCH("/:id", UpdateConversation)
+	group.DELETE("/:id", DeleteConversation)
+	return r
+}
+
+func performJSONRequest(t *testing.T, router *gin.Engine, method, path string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	var buf bytes.Buffer
+	if body != nil {
+		raw, err := common.Marshal(body)
+		require.NoError(t, err)
+		buf.Write(raw)
+	}
+	req := httptest.NewRequest(method, path, &buf)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestConversationCRUDAndEmptyShapes(t *testing.T) {
+	setupConversationTestDB(t)
+	router := newConversationTestRouter(101)
+
+	// Empty list returns items: [] (never null).
+	rec := performJSONRequest(t, router, http.MethodGet, "/api/conversations", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), `"items":[]`)
+
+	// Invalid ID rejected with 400.
+	rec = performJSONRequest(t, router, http.MethodPost, "/api/conversations", map[string]any{
+		"id": "invalid id/with spaces",
+	})
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+
+	// Create conversation with explicit ID.
+	convID := "11111111-1111-4111-8111-111111111111"
+	rec = performJSONRequest(t, router, http.MethodPost, "/api/conversations", map[string]any{
+		"id":            convID,
+		"title":         "  Initial Title  ",
+		"model":         "deepseek-v4-pro",
+		"system_prompt": "Be concise.",
+	})
+	require.Equal(t, http.StatusOK, rec.Code)
+	var createResp struct {
+		Success bool            `json:"success"`
+		Data    conversationDTO `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &createResp))
+	require.True(t, createResp.Success)
+	assert.Equal(t, convID, createResp.Data.ID)
+	assert.Equal(t, "Initial Title", createResp.Data.Title)
+	assert.Equal(t, "deepseek-v4-pro", createResp.Data.Model)
+	assert.Equal(t, "Be concise.", createResp.Data.SystemPrompt)
+	assert.GreaterOrEqual(t, createResp.Data.CreatedAt, int64(1_000_000_000_000), "created_at must be Unix ms")
+	assert.Equal(t, createResp.Data.CreatedAt, createResp.Data.UpdatedAt)
+
+	// Idempotent POST for same user returns 200 with existing conversation.
+	rec = performJSONRequest(t, router, http.MethodPost, "/api/conversations", map[string]any{
+		"id":    convID,
+		"title": "Different Title Ignored",
+	})
+	require.Equal(t, http.StatusOK, rec.Code)
+	var idempResp struct {
+		Success bool            `json:"success"`
+		Data    conversationDTO `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &idempResp))
+	assert.Equal(t, "Initial Title", idempResp.Data.Title)
+
+	// Empty messages list returns items: [].
+	rec = performJSONRequest(t, router, http.MethodGet, "/api/conversations/"+convID+"/messages", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), `"items":[]`)
+
+	// PATCH rename updates title without bumping updated_at.
+	originalUpdatedAt := createResp.Data.UpdatedAt
+	rec = performJSONRequest(t, router, http.MethodPatch, "/api/conversations/"+convID, map[string]any{
+		"title": "Renamed Title",
+	})
+	require.Equal(t, http.StatusOK, rec.Code)
+	var patchResp struct {
+		Success bool            `json:"success"`
+		Data    conversationDTO `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &patchResp))
+	assert.Equal(t, "Renamed Title", patchResp.Data.Title)
+	assert.Equal(t, originalUpdatedAt, patchResp.Data.UpdatedAt)
+	assert.GreaterOrEqual(t, patchResp.Data.UpdatedAt, int64(1_000_000_000_000), "updated_at must remain Unix ms after rename")
+
+	// DELETE soft-deletes and hides conversation.
+	rec = performJSONRequest(t, router, http.MethodDelete, "/api/conversations/"+convID, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var delResp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			ID      string `json:"id"`
+			Deleted bool   `json:"deleted"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &delResp))
+	assert.True(t, delResp.Success)
+	assert.Equal(t, convID, delResp.Data.ID)
+	assert.True(t, delResp.Data.Deleted)
+
+	// Deleted conversation is hidden from list, messages, patch, delete, and cannot be recreated with same ID.
+	rec = performJSONRequest(t, router, http.MethodGet, "/api/conversations", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), `"items":[]`)
+
+	rec = performJSONRequest(t, router, http.MethodGet, "/api/conversations/"+convID+"/messages", nil)
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+
+	rec = performJSONRequest(t, router, http.MethodPatch, "/api/conversations/"+convID, map[string]any{"title": "Nope"})
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+
+	rec = performJSONRequest(t, router, http.MethodDelete, "/api/conversations/"+convID, nil)
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+
+	rec = performJSONRequest(t, router, http.MethodPost, "/api/conversations", map[string]any{"id": convID})
+	assert.Equal(t, http.StatusConflict, rec.Code)
+}
+
+func TestConversationCrossUserIDORIsolation(t *testing.T) {
+	setupConversationTestDB(t)
+	routerA := newConversationTestRouter(1)
+	routerB := newConversationTestRouter(2)
+
+	convID := "22222222-2222-4222-8222-222222222222"
+	rec := performJSONRequest(t, routerA, http.MethodPost, "/api/conversations", map[string]any{
+		"id":    convID,
+		"title": "Secret A",
+	})
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	// User B cannot list, read, rename, delete, or collide with User A's conversation.
+	rec = performJSONRequest(t, routerB, http.MethodGet, "/api/conversations", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.NotContains(t, rec.Body.String(), convID)
+
+	rec = performJSONRequest(t, routerB, http.MethodGet, "/api/conversations/"+convID+"/messages", nil)
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+
+	rec = performJSONRequest(t, routerB, http.MethodPatch, "/api/conversations/"+convID, map[string]any{"title": "Hijacked"})
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+
+	rec = performJSONRequest(t, routerB, http.MethodDelete, "/api/conversations/"+convID, nil)
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+
+	rec = performJSONRequest(t, routerB, http.MethodPost, "/api/conversations", map[string]any{"id": convID})
+	assert.Equal(t, http.StatusConflict, rec.Code)
+
+	// User B cannot inject SSE messages into User A's conversation via X-Conversation-Id.
+	gin.SetMode(gin.TestMode)
+	relayRouter := gin.New()
+	relayCalled := false
+	relayRouter.POST("/v1/messages", func(c *gin.Context) {
+		c.Set("id", 2)
+		c.Next()
+	}, middleware.ConversationSync(), func(c *gin.Context) {
+		relayCalled = true
+		c.Status(http.StatusOK)
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"deepseek-v4-pro","messages":[{"role":"user","content":"hijack"}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Conversation-Id", convID)
+	rec = httptest.NewRecorder()
+	relayRouter.ServeHTTP(rec, req)
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+	assert.False(t, relayCalled, "relay handler must not execute when conversation ownership check fails")
+
+	// User A's conversation remains untouched.
+	conv, err := model.GetConversationByID(convID, 1)
+	require.NoError(t, err)
+	assert.Equal(t, "Secret A", conv.Title)
+}
+
+func TestConversationSyncAnthropicSSEAutoTitleAndContinue(t *testing.T) {
+	setupConversationTestDB(t)
+	apiRouter := newConversationTestRouter(10)
+	convID := "33333333-3333-4333-8333-333333333333"
+	rec := performJSONRequest(t, apiRouter, http.MethodPost, "/api/conversations", map[string]any{
+		"id":    convID,
+		"model": "deepseek-v4-pro",
+	})
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	gin.SetMode(gin.TestMode)
+	relayRouter := gin.New()
+	streamTurn := 0
+	relayRouter.POST("/v1/messages", func(c *gin.Context) {
+		c.Set("id", 10)
+		c.Next()
+	}, middleware.ConversationSync(), func(c *gin.Context) {
+		streamTurn++
+		c.Header("Content-Type", "text/event-stream")
+		c.Status(http.StatusOK)
+		if streamTurn == 1 {
+			sse := strings.Join([]string{
+				`event: message_start`,
+				`data: {"type":"message_start","message":{"id":"m1","model":"deepseek-v4-pro","usage":{"input_tokens":12,"output_tokens":0}}}`,
+				``,
+				`event: content_block_start`,
+				`data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
+				``,
+				`event: content_block_delta`,
+				`data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Step 1"}}`,
+				``,
+				`event: content_block_delta`,
+				`data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-1"}}`,
+				``,
+				`event: content_block_stop`,
+				`data: {"type":"content_block_stop","index":0}`,
+				``,
+				`event: content_block_start`,
+				`data: {"type":"content_block_start","index":1,"content_block":{"type":"server_tool_use","id":"srvtoolu_1","name":"deepseek_web_search","input":{"action":"search","queries":["whale"]},"caller":{"type":"direct"},"kind":"search"}}`,
+				``,
+				`event: content_block_start`,
+				`data: {"type":"content_block_start","index":2,"content_block":{"type":"text","text":""}}`,
+				``,
+				`event: content_block_delta`,
+				`data: {"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"Hello "}}`,
+				``,
+				`event: content_block_delta`,
+				`data: {"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"world"}}`,
+				``,
+				`event: content_block_delta`,
+				`data: {"type":"content_block_delta","index":2,"delta":{"type":"citations_delta","citation":{"type":"web_search_result_location","url":"https://example.com","title":"Example","cited_text":"Hello world","encrypted_index":""}}}`,
+				``,
+				`event: content_block_stop`,
+				`data: {"type":"content_block_stop","index":2}`,
+				``,
+				`event: message_delta`,
+				`data: {"type":"message_delta","delta":{"stop_reason":"max_tokens","stop_sequence":null},"usage":{"input_tokens":12,"output_tokens":20}}`,
+				``,
+				`event: message_stop`,
+				`data: {"type":"message_stop"}`,
+				``,
+				// Simulates AutoTitle appending delta.title after message_stop without stop_reason.
+				`event: message_delta`,
+				`data: {"type":"message_delta","delta":{"title":"量子计算入门"}}`,
+				``,
+				``,
+			}, "\n")
+			_, _ = c.Writer.WriteString(sse)
+			return
+		}
+		// Second call simulates continueReply appending more text to same assistant message.
+		sse := strings.Join([]string{
+			`event: content_block_start`,
+			`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+			``,
+			`event: content_block_delta`,
+			`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" continued!"}}`,
+			``,
+			`event: message_delta`,
+			`data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":12,"output_tokens":35}}`,
+			``,
+			`event: message_stop`,
+			`data: {"type":"message_stop"}`,
+			``,
+			`event: message_delta`,
+			`data: {"type":"message_delta","delta":{"title":"Should Not Overwrite"}}`,
+			``,
+			``,
+		}, "\n")
+		_, _ = c.Writer.WriteString(sse)
+	})
+
+	attachmentsJSON := `[{"id":"f1","serverId":"file_1","name":"需求文档.pdf","size":1024,"isImage":false,"mimeType":"application/pdf"}]`
+	metaJSON := `{"model":"deepseek-v4-pro","thinking":true,"search":true,"latestReminder":"2026-12-10"}`
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"deepseek-v4-pro","messages":[{"role":"user","content":[{"type":"text","text":"Explain quantum computing"}]}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Conversation-Id", convID)
+	req.Header.Set("X-User-Message-Id", "user-msg-1")
+	req.Header.Set("X-Assistant-Message-Id", "asst-msg-1")
+	req.Header.Set("X-Parent-Message-Id", "root-parent-0")
+	req.Header.Set("X-Message-Attachments", base64.StdEncoding.EncodeToString([]byte(attachmentsJSON)))
+	req.Header.Set("X-Message-Meta", base64.StdEncoding.EncodeToString([]byte(metaJSON)))
+	rec = httptest.NewRecorder()
+	relayRouter.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	// Verify messages and AutoTitle via REST API.
+	rec = performJSONRequest(t, apiRouter, http.MethodGet, "/api/conversations/"+convID+"/messages", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var msgResp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Conversation conversationDTO          `json:"conversation"`
+			Items        []conversationMessageDTO `json:"items"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &msgResp))
+	assert.Equal(t, "量子计算入门", msgResp.Data.Conversation.Title)
+	require.Len(t, msgResp.Data.Items, 2)
+
+	// User message checks.
+	userItem := msgResp.Data.Items[0]
+	assert.Equal(t, "user-msg-1", userItem.ID)
+	assert.Equal(t, "user", userItem.Role)
+	assert.Equal(t, "Explain quantum computing", userItem.Content)
+	assert.Contains(t, string(userItem.Attachments), "需求文档.pdf")
+	assert.Contains(t, string(userItem.Metadata), `"parentId":"root-parent-0"`)
+
+	// Assistant message checks.
+	asstItem := msgResp.Data.Items[1]
+	assert.Equal(t, "asst-msg-1", asstItem.ID)
+	assert.Equal(t, "assistant", asstItem.Role)
+	assert.Equal(t, "Hello world", asstItem.Content)
+	var asstMeta struct {
+		Status         string            `json:"status"`
+		Prefix         bool              `json:"prefix"`
+		ParentID       string            `json:"parentId"`
+		Model          string            `json:"model"`
+		Thinking       *bool             `json:"thinking"`
+		Search         *bool             `json:"search"`
+		LatestReminder string            `json:"latestReminder"`
+		StopReason     string            `json:"stopReason"`
+		Blocks         []json.RawMessage `json:"blocks"`
+	}
+	require.NoError(t, common.Unmarshal(asstItem.Metadata, &asstMeta))
+	assert.Equal(t, "done", asstMeta.Status)
+	assert.True(t, asstMeta.Prefix)
+	assert.Equal(t, "user-msg-1", asstMeta.ParentID)
+	assert.Equal(t, "deepseek-v4-pro", asstMeta.Model)
+	require.NotNil(t, asstMeta.Thinking)
+	assert.True(t, *asstMeta.Thinking)
+	require.NotNil(t, asstMeta.Search)
+	assert.True(t, *asstMeta.Search)
+	assert.Equal(t, "2026-12-10", asstMeta.LatestReminder)
+	assert.Equal(t, "max_tokens", asstMeta.StopReason)
+	require.Len(t, asstMeta.Blocks, 3)
+
+	// Manual rename must NOT be overwritten by a subsequent turn's delta.title.
+	rec = performJSONRequest(t, apiRouter, http.MethodPatch, "/api/conversations/"+convID, map[string]any{
+		"title": "手动标题",
+	})
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	// Continue reply with same X-User-Message-Id and X-Assistant-Message-Id.
+	req2 := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"deepseek-v4-pro","messages":[{"role":"user","content":"Explain quantum computing"},{"role":"assistant","content":[{"type":"text","text":"Hello world"}]}]}`))
+	req2.Header.Set("Content-Type", "application/json")
+	req2.Header.Set("X-Conversation-Id", convID)
+	req2.Header.Set("X-User-Message-Id", "user-msg-1")
+	req2.Header.Set("X-Assistant-Message-Id", "asst-msg-1")
+	rec = httptest.NewRecorder()
+	relayRouter.ServeHTTP(rec, req2)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	rec = performJSONRequest(t, apiRouter, http.MethodGet, "/api/conversations/"+convID+"/messages", nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &msgResp))
+	assert.Equal(t, "手动标题", msgResp.Data.Conversation.Title)
+	require.Len(t, msgResp.Data.Items, 2, "user message must not be duplicated on continueReply")
+	assert.Equal(t, "Hello world continued!", msgResp.Data.Items[1].Content)
+	require.NoError(t, common.Unmarshal(msgResp.Data.Items[1].Metadata, &asstMeta))
+	assert.Equal(t, "end_turn", asstMeta.StopReason)
+	assert.Len(t, asstMeta.Blocks, 4)
+}
+
+func TestConversationSyncOpenAIAndAbortAndUpstreamError(t *testing.T) {
+	setupConversationTestDB(t)
+	apiRouter := newConversationTestRouter(20)
+
+	// 1. OpenAI SSE + fallback auto-title (trimmed user message, max 24 runes).
+	convOpenAI := "44444444-4444-4444-8444-444444444444"
+	rec := performJSONRequest(t, apiRouter, http.MethodPost, "/api/conversations", map[string]any{"id": convOpenAI})
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	gin.SetMode(gin.TestMode)
+	relayRouter := gin.New()
+	relayRouter.POST("/v1/chat/completions", func(c *gin.Context) {
+		c.Set("id", 20)
+		c.Next()
+	}, middleware.ConversationSync(), func(c *gin.Context) {
+		mode := c.GetHeader("X-Test-Mode")
+		switch mode {
+		case "openai-sse":
+			c.Header("Content-Type", "text/event-stream")
+			c.Status(http.StatusOK)
+			_, _ = c.Writer.WriteString(
+				"data: {\"model\":\"gpt-4o\",\"choices\":[{\"delta\":{\"reasoning_content\":\"think...\"}}]}\n\n" +
+					"data: {\"model\":\"gpt-4o\",\"choices\":[{\"delta\":{\"content\":\"Answer text\"},\"finish_reason\":\"stop\"}]}\n\n" +
+					"data: [DONE]\n\n",
+			)
+		case "interrupted":
+			c.Header("Content-Type", "text/event-stream")
+			c.Status(http.StatusOK)
+			_, _ = c.Writer.WriteString(
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n" +
+					"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Truncated\"}}\n\n",
+			)
+		case "sse-error":
+			c.Header("Content-Type", "text/event-stream")
+			c.Status(http.StatusOK)
+			_, _ = c.Writer.WriteString(
+				"event: error\ndata: {\"type\":\"error\",\"error\":{\"message\":\"rate_limit_error\"}}\n\n",
+			)
+		case "upstream-500":
+			c.JSON(http.StatusInternalServerError, gin.H{"error": gin.H{"message": "boom"}})
+		case "writeheader-200-then-500":
+			// Simulate Gin buffering WriteHeader(200) before committing an error response.
+			c.Status(http.StatusOK)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": gin.H{"message": "late upstream failure"}})
+		default:
+			c.JSON(http.StatusOK, gin.H{
+				"model": "gpt-4o-mini",
+				"choices": []gin.H{
+					{"message": gin.H{"role": "assistant", "content": "Non-stream reply"}, "finish_reason": "stop"},
+				},
+			})
+		}
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"gpt-4o","messages":[{"role":"user","content":"   This is a very long user prompt that exceeds twenty four runes easily   "}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Conversation-Id", convOpenAI)
+	req.Header.Set("X-Test-Mode", "openai-sse")
+	rec = httptest.NewRecorder()
+	relayRouter.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	conv, err := model.GetConversationByID(convOpenAI, 20)
+	require.NoError(t, err)
+	assert.Equal(t, "gpt-4o", conv.Model)
+	assert.Equal(t, "This is a very long user", conv.Title)
+	assert.GreaterOrEqual(t, conv.UpdatedAt, int64(1_000_000_000_000), "TouchConversationAfterMessage must preserve Unix ms in updated_at")
+
+	msgs, err := model.ListConversationMessages(convOpenAI, 20)
+	require.NoError(t, err)
+	require.Len(t, msgs, 2)
+	assert.Equal(t, "Answer text", string(msgs[1].Content))
+	assert.Contains(t, string(msgs[1].Metadata), `"status":"done"`)
+	assert.Contains(t, string(msgs[1].Metadata), `"thinking":"think..."`)
+
+	// 2. Client cancel mid-stream still persists partial reply via detached context with status "stopped".
+	convAbort := "55555555-5555-4555-8555-555555555555"
+	rec = performJSONRequest(t, apiRouter, http.MethodPost, "/api/conversations", map[string]any{"id": convAbort})
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	reqAbort := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"deepseek-v4-pro","messages":[{"role":"user","content":"Stop me"}]}`)).WithContext(cancelCtx)
+	reqAbort.Header.Set("Content-Type", "application/json")
+	reqAbort.Header.Set("X-Conversation-Id", convAbort)
+	reqAbort.Header.Set("X-Test-Mode", "abort")
+	// Wrap handler so context cancels mid-stream after partial chunk is written.
+	abortRouter := gin.New()
+	abortRouter.POST("/v1/chat/completions", func(c *gin.Context) {
+		c.Set("id", 20)
+		c.Next()
+	}, middleware.ConversationSync(), func(c *gin.Context) {
+		c.Header("Content-Type", "text/event-stream")
+		c.Status(http.StatusOK)
+		_, _ = c.Writer.WriteString(
+			"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n" +
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Partial reply\"}}\n\n",
+		)
+		cancel()
+	})
+	rec = httptest.NewRecorder()
+	abortRouter.ServeHTTP(rec, reqAbort)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	msgs, err = model.ListConversationMessages(convAbort, 20)
+	require.NoError(t, err)
+	require.Len(t, msgs, 2)
+	assert.Equal(t, "Partial reply", string(msgs[1].Content))
+	assert.Contains(t, string(msgs[1].Metadata), `"status":"stopped"`)
+
+	// 3. EOF without message_stop (not canceled) persists status "interrupted"; stream error persists status "error".
+	convInterrupted := "55555555-5555-4555-8555-555555555556"
+	rec = performJSONRequest(t, apiRouter, http.MethodPost, "/api/conversations", map[string]any{"id": convInterrupted})
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	reqInterrupted := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"deepseek-v4-pro","messages":[{"role":"user","content":"EOF early"}]}`))
+	reqInterrupted.Header.Set("Content-Type", "application/json")
+	reqInterrupted.Header.Set("X-Conversation-Id", convInterrupted)
+	reqInterrupted.Header.Set("X-Test-Mode", "interrupted")
+	rec = httptest.NewRecorder()
+	relayRouter.ServeHTTP(rec, reqInterrupted)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	msgs, err = model.ListConversationMessages(convInterrupted, 20)
+	require.NoError(t, err)
+	require.Len(t, msgs, 2)
+	assert.Equal(t, "Truncated", string(msgs[1].Content))
+	assert.Contains(t, string(msgs[1].Metadata), `"status":"interrupted"`)
+
+	convSSEErr := "55555555-5555-4555-8555-555555555557"
+	rec = performJSONRequest(t, apiRouter, http.MethodPost, "/api/conversations", map[string]any{"id": convSSEErr})
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	reqSSEErr := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"deepseek-v4-pro","messages":[{"role":"user","content":"Trigger stream error"}]}`))
+	reqSSEErr.Header.Set("Content-Type", "application/json")
+	reqSSEErr.Header.Set("X-Conversation-Id", convSSEErr)
+	reqSSEErr.Header.Set("X-Test-Mode", "sse-error")
+	rec = httptest.NewRecorder()
+	relayRouter.ServeHTTP(rec, reqSSEErr)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	msgs, err = model.ListConversationMessages(convSSEErr, 20)
+	require.NoError(t, err)
+	require.Len(t, msgs, 2)
+	assert.Contains(t, string(msgs[1].Metadata), `"status":"error"`)
+	assert.Contains(t, string(msgs[1].Metadata), `"rate_limit_error"`)
+
+	// 4. Upstream 500 error does NOT persist any messages.
+	convErr := "66666666-6666-4666-8666-666666666666"
+	rec = performJSONRequest(t, apiRouter, http.MethodPost, "/api/conversations", map[string]any{"id": convErr})
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	reqErr := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"gpt-4o","messages":[{"role":"user","content":"Will fail"}]}`))
+	reqErr.Header.Set("Content-Type", "application/json")
+	reqErr.Header.Set("X-Conversation-Id", convErr)
+	reqErr.Header.Set("X-Test-Mode", "upstream-500")
+	rec = httptest.NewRecorder()
+	relayRouter.ServeHTTP(rec, reqErr)
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+
+	msgs, err = model.ListConversationMessages(convErr, 20)
+	require.NoError(t, err)
+	assert.Empty(t, msgs)
+
+	// 4b. Buffered WriteHeader(200) followed by c.JSON(500, ...) must NOT persist any messages.
+	reqLateErr := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"gpt-4o","messages":[{"role":"user","content":"Will fail late"}]}`))
+	reqLateErr.Header.Set("Content-Type", "application/json")
+	reqLateErr.Header.Set("X-Conversation-Id", convErr)
+	reqLateErr.Header.Set("X-Test-Mode", "writeheader-200-then-500")
+	rec = httptest.NewRecorder()
+	relayRouter.ServeHTTP(rec, reqLateErr)
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+
+	msgs, err = model.ListConversationMessages(convErr, 20)
+	require.NoError(t, err)
+	assert.Empty(t, msgs)
+
+	// 4c. Same-conversation cross-role message ID collision must NOT overwrite user message.
+	existingUserID := "user-msg-cross-role-1"
+	reqCrossRoleSeed := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Original user prompt"}]}`))
+	reqCrossRoleSeed.Header.Set("Content-Type", "application/json")
+	reqCrossRoleSeed.Header.Set("X-Conversation-Id", convErr)
+	reqCrossRoleSeed.Header.Set("X-User-Message-Id", existingUserID)
+	reqCrossRoleSeed.Header.Set("X-Assistant-Message-Id", "asst-msg-cross-role-1")
+	rec = httptest.NewRecorder()
+	relayRouter.ServeHTTP(rec, reqCrossRoleSeed)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	reqCrossRoleCollide := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Second prompt"}]}`))
+	reqCrossRoleCollide.Header.Set("Content-Type", "application/json")
+	reqCrossRoleCollide.Header.Set("X-Conversation-Id", convErr)
+	reqCrossRoleCollide.Header.Set("X-User-Message-Id", "user-msg-cross-role-2")
+	reqCrossRoleCollide.Header.Set("X-Assistant-Message-Id", existingUserID)
+	rec = httptest.NewRecorder()
+	relayRouter.ServeHTTP(rec, reqCrossRoleCollide)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	msgs, err = model.ListConversationMessages(convErr, 20)
+	require.NoError(t, err)
+	var preservedUser *model.ConversationMessage
+	for i := range msgs {
+		if msgs[i].ID == existingUserID {
+			preservedUser = &msgs[i]
+			break
+		}
+	}
+	require.NotNil(t, preservedUser)
+	assert.Equal(t, "user", preservedUser.Role)
+	assert.Equal(t, "Original user prompt", string(preservedUser.Content))
+
+	// 5. Non-streaming 200 JSON fallback persists cleanly.
+	convNonStream := "66666666-6666-4666-8666-666666666667"
+	rec = performJSONRequest(t, apiRouter, http.MethodPost, "/api/conversations", map[string]any{"id": convNonStream})
+	require.Equal(t, http.StatusOK, rec.Code)
+	reqNonStream := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Hello JSON"}]}`))
+	reqNonStream.Header.Set("Content-Type", "application/json")
+	reqNonStream.Header.Set("X-Conversation-Id", convNonStream)
+	rec = httptest.NewRecorder()
+	relayRouter.ServeHTTP(rec, reqNonStream)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	msgs, err = model.ListConversationMessages(convNonStream, 20)
+	require.NoError(t, err)
+	require.Len(t, msgs, 2)
+	assert.Equal(t, "Non-stream reply", string(msgs[1].Content))
+	assert.Contains(t, string(msgs[1].Metadata), `"status":"done"`)
+
+	// 6. Request without X-Conversation-Id passes straight through untouched.
+	reqPlain := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"gpt-4o-mini","messages":[{"role":"user","content":"No sync"}]}`))
+	reqPlain.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	relayRouter.ServeHTTP(rec, reqPlain)
+	assert.Equal(t, http.StatusOK, rec.Code)
+}
+
+func TestConversationAccessTokenRouteRules(t *testing.T) {
+	expected := map[string]string{
+		"GET /api/conversations":              "profile:read",
+		"GET /api/conversations/:id/messages": "profile:read",
+		"POST /api/conversations":             "profile:write",
+		"PATCH /api/conversations/:id":        "profile:write",
+		"DELETE /api/conversations/:id":       "profile:write",
+	}
+	for routeKey, wantScope := range expected {
+		rule, ok := middleware.AccessTokenRouteRule(routeKey)
+		require.True(t, ok, "missing PAT route rule for %s", routeKey)
+		assert.Equal(t, "scope", rule.Kind(), routeKey)
+		assert.Equal(t, wantScope, rule.Scope(), routeKey)
+	}
+}

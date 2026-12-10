@@ -306,6 +306,13 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/deployments/:id/extend":                  accessTokenScopeRule("deployment:write"),
 	"DELETE /api/deployments/:id":                       accessTokenScopeRule("deployment:write"),
 
+	// router/api-router.go: /api/conversations
+	"GET /api/conversations":              accessTokenScopeRule("profile:read"),
+	"GET /api/conversations/:id/messages": accessTokenScopeRule("profile:read"),
+	"POST /api/conversations":             accessTokenScopeRule("profile:write"),
+	"PATCH /api/conversations/:id":        accessTokenScopeRule("profile:write"),
+	"DELETE /api/conversations/:id":       accessTokenScopeRule("profile:write"),
+
 	// router/relay-router.go
 	"POST /pg/chat/completions": accessTokenSessionRule,
 }
