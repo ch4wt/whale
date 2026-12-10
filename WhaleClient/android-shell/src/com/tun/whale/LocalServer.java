@@ -270,7 +270,7 @@ final class LocalServer {
     private void proxy(String method, String target, Map<String, String> headers,
                        InputStream in, OutputStream out) throws IOException {
         byte[] body = readBody(headers, in);
-        String path = target.substring(4); // 去掉 "/api"
+        String path = target.startsWith("/api/") ? target.substring(4) : target;
         if (path.isEmpty()) {
             path = "/";
         }

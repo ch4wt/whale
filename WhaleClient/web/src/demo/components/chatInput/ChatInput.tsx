@@ -231,12 +231,20 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
           <VoiceButton
             status={voice.status}
             disabled={!voice.available}
+            unavailableReason={voice.unavailableReason}
             seconds={voice.seconds}
             onClick={() => {
+              if (!voice.available) {
+                void voice.toggle()
+                return
+              }
               if (
                 voice.status !== 'idle' ||
                 (!useChatStore.getState().importingHistory && ensureApiKey())
               ) {
+                if (voice.status === 'idle') {
+                  stopReadAloud()
+                }
                 void voice.toggle()
               }
             }}
