@@ -58,6 +58,24 @@ export const synthesize = async (
     body: JSON.stringify({ text, voice_id: voice, format: 'pcm', filter_markdown: true }),
     signal,
   })
+  const contentType = (response.headers.get('Content-Type') ?? '').toLowerCase()
+  if (contentType.includes('application/json') || contentType.includes('text/html')) {
+    const raw = await response.text().catch(() => '')
+    let message = raw
+    try {
+      const parsed: unknown = JSON.parse(raw)
+      if (typeof parsed === 'object' && parsed !== null) {
+        if ('error' in parsed && typeof (parsed as { error?: { message?: unknown } }).error?.message === 'string') {
+          message = (parsed as { error: { message: string } }).error.message
+        } else if ('message' in parsed && typeof (parsed as { message?: unknown }).message === 'string') {
+          message = (parsed as { message: string }).message
+        }
+      }
+    } catch {
+      // 非 JSON 错误体保留原文
+    }
+    throw new ApiError('protocol', message || response.statusText, response.status)
+  }
   if (!response.body) {
     throw new ApiError('protocol', await response.text())
   }

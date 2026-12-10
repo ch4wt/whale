@@ -23,13 +23,40 @@ export const useReadAloud = create<ReadAloudState>(() => ({ messageId: null, sta
 /** 首帧前多缓冲一点，减少网络抖动造成的断续 */
 const START_DELAY = 0.1
 
+type AudioContextCtor = new (options?: AudioContextOptions) => AudioContext
+
+const getAudioContextCtor = (): AudioContextCtor | null => {
+  const scope = globalThis as typeof globalThis & {
+    AudioContext?: AudioContextCtor
+    webkitAudioContext?: AudioContextCtor
+  }
+  return scope.AudioContext ?? scope.webkitAudioContext ?? null
+}
+
+const createPlaybackContext = (): AudioContext => {
+  const Ctor = getAudioContextCtor()
+  if (!Ctor) {
+    throw new TypeError('AudioContext is not supported')
+  }
+  let context: AudioContext
+  try {
+    context = new Ctor({ sampleRate: TTS_SAMPLE_RATE })
+  } catch {
+    context = new Ctor()
+  }
+  if (context.state === 'suspended') {
+    void context.resume().catch(() => {})
+  }
+  return context
+}
+
 let current: { controller: AbortController; context: AudioContext } | null = null
 
 const finish = (controller: AbortController) => {
   if (current?.controller !== controller) {
     return
   }
-  void current.context.close()
+  void current.context.close().catch(() => {})
   current = null
   useReadAloud.setState({ messageId: null, status: 'idle' })
 }
@@ -57,8 +84,8 @@ export const describeReadAloudError = (error: unknown): TranslationMessage | str
   if (error instanceof ApiError && error.kind === 'protocol') {
     return error.message
   }
-  // 400 表示这段正文服务端无法合成，与其余失败区分开
-  if (error instanceof ApiError && error.status === 400) {
+  // 400 / 422 表示这段正文服务端无法合成，与其余失败区分开
+  if (error instanceof ApiError && (error.status === 400 || error.status === 422)) {
     return { key: 'ttsUnavailable' }
   }
   switch (classifyApiError(error)) {
@@ -68,6 +95,8 @@ export const describeReadAloudError = (error: unknown): TranslationMessage | str
       return { key: 'insufficientBalance' }
     case 'rateLimited':
       return { key: 'rateLimited' }
+    case 'network':
+      return { key: 'commonNetworkErrorToast' }
     default:
       return { key: 'ttsFailed' }
   }
@@ -87,8 +116,14 @@ export const toggleReadAloud = (
   if (reading === messageId) {
     return
   }
+  let context: AudioContext
+  try {
+    context = createPlaybackContext()
+  } catch (error) {
+    onError(error)
+    return
+  }
   const controller = new AbortController()
-  const context = new AudioContext({ sampleRate: TTS_SAMPLE_RATE })
   current = { controller, context }
   useReadAloud.setState({ messageId, status: 'loading' })
   // 音色在开始朗读时读取，设置中切换后下一次朗读生效
@@ -97,6 +132,8 @@ export const toggleReadAloud = (
   void (async () => {
     let nextTime = 0
     let lastSource: AudioBufferSourceNode | null = null
+    let endedSource: AudioBufferSourceNode | null = null
+    let streamDone = false
     let rest = new Uint8Array(0)
     try {
       const stream = await synthesize(apiKey ?? '', text, ttsVoice, controller.signal)
@@ -120,6 +157,12 @@ export const toggleReadAloud = (
         const source = context.createBufferSource()
         source.buffer = buffer
         source.connect(context.destination)
+        source.onended = () => {
+          endedSource = source
+          if (streamDone && lastSource === source) {
+            finish(controller)
+          }
+        }
         // 网络慢于播放时从当前时间续上，不补播过去的时间
         nextTime = Math.max(nextTime, context.currentTime + (lastSource ? 0 : START_DELAY))
         source.start(nextTime)
@@ -129,9 +172,8 @@ export const toggleReadAloud = (
           useReadAloud.setState({ status: 'playing' })
         }
       }
-      if (lastSource) {
-        lastSource.onended = () => finish(controller)
-      } else {
+      streamDone = true
+      if (!lastSource || endedSource === lastSource) {
         finish(controller)
       }
     } catch (error) {

@@ -17,6 +17,13 @@ import { zh } from '../../../i18n/zh.js'
 ;(globalThis as { __API_ORIGIN__?: string }).__API_ORIGIN__ ??= ''
 
 const { ApiError } = await import('../../api/client.js')
+const { synthesize } = await import('../../api/speech.js')
+const {
+  describeReadAloudError,
+  stopReadAloud,
+  toggleReadAloud,
+  useReadAloud,
+} = await import('../readAloud.js')
 const {
   describeRecordingError,
   describeTranscribeError,
@@ -26,6 +33,7 @@ const {
 const originalGlobals = {
   window: globalThis.window,
   navigator: globalThis.navigator,
+  fetch: globalThis.fetch,
   AudioContext: globalThis.AudioContext,
   webkitAudioContext: (globalThis as { webkitAudioContext?: unknown }).webkitAudioContext,
 }
@@ -38,6 +46,11 @@ const restoreGlobals = () => {
   })
   Object.defineProperty(globalThis, 'navigator', {
     value: originalGlobals.navigator,
+    configurable: true,
+    writable: true,
+  })
+  Object.defineProperty(globalThis, 'fetch', {
+    value: originalGlobals.fetch,
     configurable: true,
     writable: true,
   })
@@ -504,4 +517,136 @@ test('describeRecordingError and describeTranscribeError map all failure classes
     assert.ok(zh[key].length > 0, `zh.${key} should be non-empty`)
     assert.ok(en[key].length > 0, `en.${key} should be non-empty`)
   }
+})
+
+test('describeReadAloudError maps HTTP, protocol, and network errors accurately', () => {
+  assert.deepEqual(describeReadAloudError(new ApiError('protocol', 'bad payload', 200)), 'bad payload')
+  assert.deepEqual(describeReadAloudError(new ApiError('http', 'unreadable', 400)), {
+    key: 'ttsUnavailable',
+  })
+  assert.deepEqual(describeReadAloudError(new ApiError('http', 'too long', 422)), {
+    key: 'ttsUnavailable',
+  })
+  assert.deepEqual(describeReadAloudError(new ApiError('http', 'unauthorized', 401)), {
+    key: 'apiKeyInvalidRetry',
+  })
+  assert.deepEqual(describeReadAloudError(new ApiError('http', 'balance', 402)), {
+    key: 'insufficientBalance',
+  })
+  assert.deepEqual(describeReadAloudError(new ApiError('http', 'rate limit', 429)), {
+    key: 'rateLimited',
+  })
+  assert.deepEqual(describeReadAloudError(new ApiError('network', 'offline')), {
+    key: 'commonNetworkErrorToast',
+  })
+  assert.deepEqual(describeReadAloudError(new ApiError('http', 'not found', 404)), {
+    key: 'ttsFailed',
+  })
+})
+
+test('synthesize rejects non-audio JSON/HTML 200 responses and toggleReadAloud handles AudioContext fallback and early source end', async () => {
+  setGlobal('fetch', async () =>
+    new Response(JSON.stringify({ error: { message: 'unexpected json' } }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  )
+  await assert.rejects(
+    synthesize('sk-test', 'hello', 'stella', new AbortController().signal),
+    (error: unknown) => {
+      assert.ok(error instanceof ApiError)
+      assert.equal(error.kind, 'protocol')
+      assert.equal(error.message, 'unexpected json')
+      return true
+    }
+  )
+
+  // PCM stream where the scheduled AudioBufferSourceNode finishes before reader.read() yields done=true
+  let closeStream!: () => void
+  const pcmStream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new Uint8Array([0x00, 0x10, 0x00, 0x20]))
+      closeStream = () => controller.close()
+    },
+  })
+  setGlobal('fetch', async () => new Response(pcmStream, { status: 200, headers: { 'Content-Type': 'audio/pcm' } }))
+
+  const createdContexts: Array<{
+    sampleRate: number
+    resumed: boolean
+    closed: boolean
+    lastSource?: { onended: (() => void) | null }
+  }> = []
+  setGlobal('AudioContext', undefined)
+  setGlobal(
+    'webkitAudioContext',
+    class {
+      state: AudioContextState = 'suspended'
+      currentTime = 0
+      sampleRate: number
+      destination = {}
+      resumed = false
+      closed = false
+      lastSource?: { onended: (() => void) | null }
+
+      constructor(options?: AudioContextOptions) {
+        if (options?.sampleRate === 24000) {
+          throw new DOMException('unsupported rate', 'NotSupportedError')
+        }
+        this.sampleRate = 48000
+        createdContexts.push(this)
+      }
+
+      async resume() {
+        this.resumed = true
+        this.state = 'running'
+      }
+
+      async close() {
+        this.closed = true
+        this.state = 'closed'
+      }
+
+      createBuffer(channels: number, length: number, sampleRate: number) {
+        assert.equal(channels, 1)
+        assert.equal(sampleRate, 24000)
+        return {
+          duration: length / sampleRate,
+          copyToChannel: () => {},
+        }
+      }
+
+      createBufferSource() {
+        const source = {
+          buffer: null,
+          onended: null as (() => void) | null,
+          connect: () => {},
+          start: () => {
+            // Simulate source finishing before EOF arrives
+            queueMicrotask(() => source.onended?.())
+          },
+        }
+        this.lastSource = source
+        return source
+      }
+    }
+  )
+
+  const errors: unknown[] = []
+  toggleReadAloud('msg-1', '测试你好', (err) => errors.push(err))
+  assert.equal(createdContexts.length, 1)
+  assert.equal(createdContexts[0].resumed, true)
+
+  // Allow fetch + first chunk + onended microtask to settle while stream is still open
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(useReadAloud.getState().status, 'playing')
+
+  // Now close the stream; finish() must run immediately because source already ended
+  closeStream()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.deepEqual(errors, [])
+  assert.equal(useReadAloud.getState().status, 'idle')
+  assert.equal(useReadAloud.getState().messageId, null)
+  assert.equal(createdContexts[0].closed, true)
+  stopReadAloud()
 })
