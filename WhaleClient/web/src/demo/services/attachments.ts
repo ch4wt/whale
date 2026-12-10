@@ -200,11 +200,13 @@ const enqueueUpload = (
         return
       }
       try {
+        const mimeType = file.type || (image ? MIME_BY_EXT[getFileExt(name)] || '' : '')
         let body =
-          file instanceof File
+          file instanceof File && file.type === mimeType
             ? file
             : new File([file], name, {
-                type: file.type || (image ? MIME_BY_EXT[getFileExt(name)] || '' : ''),
+                type: mimeType,
+                ...(file instanceof File ? { lastModified: file.lastModified } : {}),
               })
         if (image) {
           try {
@@ -311,7 +313,9 @@ export const uploadAttachment = (
 }
 
 export const cancelUpload = (id: string) => {
-  pending.get(id)?.controller.abort()
+  const current = pending.get(id)
+  pending.delete(id)
+  current?.controller.abort()
   setTask(id, null)
 }
 

@@ -841,7 +841,6 @@ const ensureServerId = async (apiKey: string, file: FileAttachment): Promise<str
       markServerIdResized(file.serverId)
       return file.serverId
     }
-    cancelUpload(file.id)
     return uploadAttachment(apiKey, file.id, blob, file.name, file.isImage)
   }
   const task = useUploads.getState().tasks[file.id]

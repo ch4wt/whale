@@ -319,6 +319,53 @@ test('uploadAttachment downscales oversized (>4096px) images before upload and p
   assert.equal(canvasDraws, 1)
   assert.equal(uploadedFiles[1].name, 'normal.jpg')
   assert.equal(await uploadedFiles[1].text(), 'original-small')
+
+  // 3. Oversized 6000x3000 JPEG with empty file.type (e.g. Windows) -> MIME backfilled as image/jpeg so resize keeps JPEG
+  mockDims = { width: 6000, height: 3000 }
+  const untypedJpg = new File(['original-untyped'], 'camera.jpg', { type: '' })
+  const untypedId = await uploadAttachment('sk-test', 'untyped-1', untypedJpg, 'camera.jpg', true)
+  assert.equal(untypedId, 'file-api-img-3')
+  assert.equal(canvasDraws, 2)
+  assert.deepEqual(lastCanvasSize, { width: 4096, height: 2048 })
+  assert.equal(uploadedFiles[2].name, 'camera.jpg')
+  assert.equal(uploadedFiles[2].type, 'image/jpeg')
+})
+
+test('cancelUpload followed synchronously by uploadAttachment starts a fresh upload without AbortError', async () => {
+  let attempt = 0
+  Object.defineProperty(globalThis, 'fetch', {
+    value: (_input: string | URL, init?: RequestInit) => {
+      attempt += 1
+      if (attempt === 1) {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('Aborted', 'AbortError')),
+            { once: true }
+          )
+        })
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ id: 'file-api-restarted' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
+    },
+    configurable: true,
+  })
+
+  const first = uploadAttachment('sk-test', 'same-id', new File(['1'], 'a.txt'), 'a.txt', false)
+  cancelUpload('same-id')
+  const second = uploadAttachment('sk-test', 'same-id', new File(['2'], 'a.txt'), 'a.txt', false)
+
+  await assert.rejects(first)
+  const serverId = await second
+  assert.equal(serverId, 'file-api-restarted')
+  assert.deepEqual(useUploads.getState().tasks['same-id'], {
+    status: 'done',
+    serverId: 'file-api-restarted',
+  })
 })
 
 test('uploadAttachment surfaces quota notices, parse failures, and invalid 200 payloads cleanly', async () => {
