@@ -1,14 +1,24 @@
 declare const styles: {
   readonly "sider": string;
   readonly "top": string;
+  readonly "brand": string;
+  readonly "brandAvatar": string;
   readonly "appName": string;
   readonly "newChat": string;
   readonly "newChatIcon": string;
   readonly "listWrap": string;
   readonly "list": string;
   readonly "section": string;
+  readonly "pinnedSection": string;
   readonly "sectionHeader": string;
   readonly "bottom": string;
+  readonly "account": string;
+  readonly "accountAvatarWrap": string;
+  readonly "accountAvatar": string;
+  readonly "accountAvatarFallback": string;
+  readonly "accountInfo": string;
+  readonly "accountName": string;
+  readonly "accountSub": string;
   readonly "settings": string;
   readonly "settingsIcon": string;
   readonly "settingsLabel": string;
@@ -17,6 +27,8 @@ declare const styles: {
   readonly "drawer": string;
   readonly "drawerMask": string;
   readonly "mobile": string;
+  readonly "accountDialog": string;
+  readonly "accountDialogRow": string;
   readonly "importButton": string;
   readonly "importIcon": string;
   readonly "topActions": string;
@@ -26,6 +38,20 @@ declare const styles: {
   readonly "menu": string;
   readonly "menuItem": string;
   readonly "menuArrow": string;
+  readonly "listHeader": string;
+  readonly "selectToggle": string;
+  readonly "selectHeader": string;
+  readonly "selectCount": string;
+  readonly "selectClose": string;
+  readonly "selectFooter": string;
+  readonly "selectFooterBtn": string;
+  readonly "selectFooterDanger": string;
+  readonly "selectFooterDivider": string;
+  readonly "resultItem": string;
+  readonly "resultTitle": string;
+  readonly "resultSnippet": string;
+  readonly "emptyResult": string;
+  readonly "downloadWrap": string;
 };
 export = styles;
 

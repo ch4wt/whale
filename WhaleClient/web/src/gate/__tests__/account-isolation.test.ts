@@ -9,7 +9,7 @@ import {
   type StoredAuth,
 } from '../api/auth.js'
 import { ensureApiKey } from '../api/chat.js'
-import { isPinned, readPinned, togglePin } from '../pins.js'
+import { PINS_CHANGE_EVENT, clearPinned, isPinned, readPinned, setPinned, togglePin } from '../pins.js'
 import {
   SIGN_OUT_EVENT,
   accountStorageScope,
@@ -184,6 +184,42 @@ test('pinned sessions are isolated per account', () => {
   saveAuth(userA)
   assert.deepEqual([...readPinned()], ['session-a-1'])
   assert.equal(isPinned('session-b-1'), false)
+})
+
+test('setPinned and clearPinned support batch pin/unpin and emit change events only on change', () => {
+  saveAuth({
+    server: 'https://api.example.com',
+    token: 'pat-a',
+    expiresAt: 9999999999,
+    user: { id: 10, username: 'alice' },
+  })
+  let eventsCount = 0
+  const listener = () => {
+    eventsCount += 1
+  }
+  window.addEventListener(PINS_CHANGE_EVENT, listener)
+  try {
+    setPinned(['s1', 's2'], true)
+    assert.deepEqual([...readPinned()], ['s1', 's2'])
+    assert.equal(eventsCount, 1)
+
+    // Re-pinning already pinned IDs is a no-op and emits no extra event
+    setPinned(['s1', 's2'], true)
+    assert.equal(eventsCount, 1)
+
+    setPinned(['s1'], false)
+    assert.deepEqual([...readPinned()], ['s2'])
+    assert.equal(eventsCount, 2)
+
+    clearPinned()
+    assert.equal(readPinned().size, 0)
+    assert.equal(eventsCount, 3)
+
+    clearPinned()
+    assert.equal(eventsCount, 3)
+  } finally {
+    window.removeEventListener(PINS_CHANGE_EVENT, listener)
+  }
 })
 
 test('updateAuthUser preserves user.id and keeps accountStorageScope unchanged after username change', () => {

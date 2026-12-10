@@ -2,19 +2,22 @@ import clsx from 'clsx'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import {
+  IconCloseOutline16,
   IconDataOutline16,
   IconDownloadOutline16,
   IconEllipsisOutline16,
   IconPanelLeftOutline16,
+  IconPinOutline16,
   IconSearchOutline16,
   IconSettingsOutline16,
+  IconTrashOutline16,
   IconUploadOutline14,
   NewChatIcon,
 } from '../base/icons.js'
 import { setSiderCollapsed } from '../../services/settings.js'
 import { brand } from '../../app/brand.js'
 import { readSession, signOut } from '../../../gate/session.js'
-import { readPinned } from '../../../gate/pins.js'
+import { PINS_CHANGE_EVENT, readPinned, setPinned } from '../../../gate/pins.js'
 import { getReplyText } from '../../services/chat/reply.js'
 import { groupSessions } from '../../services/chat/sessionGroups.js'
 import { newChat, removeSession, selectSession, useChatStore } from '../../services/chat/store.js'
@@ -113,12 +116,28 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
 
   useEffect(() => {
     const refresh = () => setPinVersion((value) => value + 1)
-    window.addEventListener('whaleclient:pins', refresh)
-    return () => window.removeEventListener('whaleclient:pins', refresh)
+    window.addEventListener(PINS_CHANGE_EVENT, refresh)
+    return () => window.removeEventListener(PINS_CHANGE_EVENT, refresh)
   }, [])
   const [query] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
   const [deleting, setDeleting] = useState<SessionSummary | null>(null)
+  const exitSelectMode = () => {
+    setSelectMode(false)
+    setSelected(new Set())
+  }
+
+  useEffect(() => {
+    if (!selectMode || deleting || searchOpen || appOpen || accountOpen) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        exitSelectMode()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [selectMode, deleting, searchOpen, appOpen, accountOpen])
+
   const session = readSession()
   const filtered = useMemo(() => {
     const value = query.trim().toLowerCase()
@@ -132,14 +151,13 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
     })
   }, [sessions, query])
   const pinned = useMemo(() => readPinned(), [pinVersion])
-  const groups = useMemo(() => {
-    const pinnedList = filtered.filter((item) => pinned.has(item.id))
-    const rest = filtered.filter((item) => !pinned.has(item.id))
-    const base = groupSessions(rest, now, t)
-    return pinnedList.length > 0
-      ? [{ key: 'pinned', label: '置顶', sessions: pinnedList }, ...base]
-      : base
-  }, [filtered, now, t, pinned])
+  const groups = useMemo(() => groupSessions(filtered, now, t, pinned), [filtered, now, t, pinned])
+  const selectedIds = useMemo(
+    () => sessions.filter((item) => selected.has(item.id)).map((item) => item.id),
+    [sessions, selected]
+  )
+  const allSelectedPinned =
+    selectedIds.length > 0 && selectedIds.every((id) => pinned.has(id))
   const importRef = useRef<HTMLInputElement>(null)
   const accountRef = useRef<HTMLDivElement>(null)
   const [importing, setImporting] = useState(false)
@@ -192,13 +210,15 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
           <div className={styles.appName}>{brand.name}</div>
         </div>
         <div className={styles.topActions}>
-          <IconButton
-            size="m"
-            icon={<IconSearchOutline16 />}
-            tooltip="搜索对话"
-            tooltipPlacement="bottom"
-            onClick={() => setSearchOpen(true)}
-          />
+          {selectMode ? null : (
+            <IconButton
+              size="m"
+              icon={<IconSearchOutline16 />}
+              tooltip="搜索对话"
+              tooltipPlacement="bottom"
+              onClick={() => setSearchOpen(true)}
+            />
+          )}
           <IconButton
             size="m"
             icon={<IconPanelLeftOutline16 />}
@@ -208,19 +228,36 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
           />
         </div>
       </div>
-      <button
-        type="button"
-        className={styles.newChat}
-        onClick={() => {
-          newChat()
-          closeMobileSider()
-        }}
-      >
-        <span className={styles.newChatIcon}>
-          <NewChatIcon />
-        </span>
-        {t('newChat')}
-      </button>
+      {selectMode ? (
+        <div className={styles.selectHeader}>
+          <span className={styles.selectCount}>
+            {t('multiSelectCount', { count: selectedIds.length })}
+          </span>
+          <IconButton
+            size="xs"
+            tone="primary"
+            className={styles.selectClose}
+            icon={<IconCloseOutline16 />}
+            tooltip={t('multiSelectExit')}
+            tooltipPlacement="bottom"
+            onClick={exitSelectMode}
+          />
+        </div>
+      ) : (
+        <button
+          type="button"
+          className={styles.newChat}
+          onClick={() => {
+            newChat()
+            closeMobileSider()
+          }}
+        >
+          <span className={styles.newChatIcon}>
+            <NewChatIcon />
+          </span>
+          {t('newChat')}
+        </button>
+      )}
       <div className={styles.listWrap}>
         {query.trim() ? (
           <div className={styles.list}>
@@ -245,23 +282,27 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
         ) : (
         <div className={styles.list}>
           {groups.map((group, groupIndex) => (
-            <div key={group.key} className={styles.section}>
+            <div
+              key={group.key}
+              className={clsx(
+                styles.section,
+                group.key === 'pinned' && groupIndex < groups.length - 1 && styles.pinnedSection
+              )}
+            >
               <div className={styles.sectionHeader}>
                 <span>{group.label}</span>
-                {groupIndex === 0 ? (
-                  <button
-                    type="button"
+                {groupIndex === 0 && !selectMode ? (
+                  <IconButton
+                    size="xs"
                     className={styles.selectToggle}
-                    data-tip={selectMode ? '取消多选' : '多选'}
-                    title={selectMode ? '取消多选' : '多选'}
-                    aria-label={selectMode ? '取消多选' : '多选'}
+                    icon={<SelectIcon />}
+                    tooltip={t('sessionItemMenuMultiSelectOption')}
+                    tooltipPlacement="bottom"
                     onClick={() => {
-                      setSelectMode((value) => !value)
+                      setSelectMode(true)
                       setSelected(new Set())
                     }}
-                  >
-                    {selectMode ? <span className={styles.cancelText}>取消</span> : <SelectIcon />}
-                  </button>
+                  />
                 ) : null}
               </div>
               {group.sessions.map((session) => (
@@ -269,6 +310,7 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
                   key={session.id}
                   session={session}
                   active={session.id === activeId}
+                  pinned={pinned.has(session.id)}
                   onDelete={() => setDeleting(session)}
                   selectable={selectMode}
                   selected={selected.has(session.id)}
@@ -292,38 +334,35 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
         )}
       </div>
       {selectMode ? (
-        <div className={styles.selectBar}>
-          <span>已选 {selected.size} 项</span>
-          <div className={styles.selectActions}>
-            <button
-              type="button"
-              className={styles.selectAll}
-              onClick={() =>
-                setSelected(
-                  selected.size === filtered.length
-                    ? new Set()
-                    : new Set(filtered.map((item) => item.id))
-                )
-              }
-            >
-              {selected.size === filtered.length && filtered.length > 0 ? '取消全选' : '全选'}
-            </button>
-            <button
-              type="button"
-              className={styles.selectDelete}
-              disabled={selected.size === 0}
-              onClick={() => {
-                selected.forEach((id) => void removeSession(id))
-                setSelected(new Set())
-                setSelectMode(false)
-              }}
-            >
-              删除
-            </button>
-          </div>
+        <div className={styles.selectFooter}>
+          <button
+            type="button"
+            className={styles.selectFooterBtn}
+            disabled={selectedIds.length === 0}
+            onClick={() => {
+              setPinned(selectedIds, !allSelectedPinned)
+              exitSelectMode()
+            }}
+          >
+            <IconPinOutline16 />
+            <span>{allSelectedPinned ? t('multiSelectUnpin') : t('multiSelectPin')}</span>
+          </button>
+          <span className={styles.selectFooterDivider} aria-hidden />
+          <button
+            type="button"
+            className={clsx(styles.selectFooterBtn, styles.selectFooterDanger)}
+            disabled={selectedIds.length === 0}
+            onClick={() => {
+              selectedIds.forEach((id) => void removeSession(id))
+              exitSelectMode()
+            }}
+          >
+            <IconTrashOutline16 />
+            <span>{t('multiSelectDelete')}</span>
+          </button>
         </div>
-      ) : null}
-      <div className={styles.bottom}>
+      ) : (
+        <div className={styles.bottom}>
         <button
           type="button"
           className={styles.importButton}
@@ -433,7 +472,8 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
             </div>
           ) : null}
         </div>
-      </div>
+        </div>
+      )}
       {searchOpen ? <SearchDialog onClose={() => setSearchOpen(false)} /> : null}
       {appOpen ? <AppDialog onClose={() => setAppOpen(false)} /> : null}
       {accountOpen ? <AccountDialog onClose={() => setAccountOpen(false)} /> : null}

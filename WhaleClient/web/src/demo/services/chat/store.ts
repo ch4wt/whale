@@ -13,6 +13,7 @@ import {
   type ImportMessagePayload,
   type MessageDTO,
 } from '../../../gate/api/conversations.js'
+import { clearPinned, setPinned } from '../../../gate/pins.js'
 import { showToast } from '../../components/base/toastState.js'
 import { getAbortReason, throwIfAborted } from '../../utils/abort.js'
 import { createId } from '../../utils/id.js'
@@ -688,6 +689,7 @@ export const clearAllSessions = async (): Promise<void> => {
         renameSeq.clear()
         clearAllDrafts()
         db.clearMemoryFiles()
+        clearPinned()
         set({
           ready: true,
           initError: false,
@@ -762,6 +764,7 @@ export const clearAllSessions = async (): Promise<void> => {
     renameSeq.clear()
     clearAllDrafts()
     db.clearMemoryFiles()
+    clearPinned()
     set({
       ready: true,
       initError: false,
@@ -915,6 +918,7 @@ export const importCloudSessions = async (
       renameSeq.clear()
       clearAllDrafts()
       db.clearMemoryFiles()
+      clearPinned()
       await db.saveFiles(files)
       const nextSessions = sortSessions(remapped.map((item) => toSessionSummary(item.session)))
       const nextCache: Record<string, Session> = {}
@@ -1006,6 +1010,7 @@ export const importCloudSessions = async (
     renameSeq.clear()
     clearAllDrafts()
     db.clearMemoryFiles()
+    clearPinned()
     await db.saveFiles(files)
 
     // 以服务端拉取结果刷新（兼顾 LIMIT 100 与服务端排序）
@@ -1177,6 +1182,7 @@ const removeSessionData = async (id: string): Promise<boolean> => {
     }
     if (epoch === historyEpoch) {
       clearDraft(id)
+      setPinned([id], false)
       manuallyRenamed.delete(id)
       renameSeq.delete(id)
       cleanupSessionMemoryFiles(prevCachedSession)

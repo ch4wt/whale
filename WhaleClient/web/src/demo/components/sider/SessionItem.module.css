@@ -28,6 +28,10 @@
       }
     }
   }
+
+  &:has([aria-expanded='true']) .action {
+    display: flex;
+  }
 }
 
 .title {
@@ -93,49 +97,20 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 16px;
-  height: 16px;
-  margin-right: 8px;
+  width: 18px;
+  height: 18px;
+  margin-right: 10px;
   flex-shrink: 0;
-  border: 1px solid var(--dsw-alias-border-secondary);
-  border-radius: 5px;
-  font-size: 11px;
-  line-height: 1;
+  box-sizing: border-box;
+  border: 1.5px solid var(--dsw-alias-border-l3);
+  border-radius: 50%;
   color: #ffffff;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease;
 }
 
 .checkboxOn {
-  border-color: transparent;
-  background: #4176e6;
-}
-
-
-/* 悬停行时出现的「多选」药丸 */
-.multiPill {
-  position: absolute;
-  right: 6px;
-  top: 50%;
-  transform: translateY(-50%);
-  height: 22px;
-  padding: 0 9px;
-  border: 0;
-  border-radius: 6px;
-  background: #e9eaec;
-  color: #1b1c1e;
-  font-size: 12px;
-  line-height: 22px;
-  cursor: pointer;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.12s ease;
-}
-
-.item:hover .multiPill {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.item:hover .action {
-  opacity: 0;
-  pointer-events: none;
+  border-color: var(--dsw-alias-brand-primary);
+  background: var(--dsw-alias-brand-primary);
 }

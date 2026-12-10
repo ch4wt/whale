@@ -2,8 +2,15 @@
 import { accountStorageScope } from './session.js'
 
 const KEY_PREFIX = 'whaleclient:pinned'
+export const PINS_CHANGE_EVENT = 'whaleclient:pins'
 
 const storageKey = (): string => `${KEY_PREFIX}:${accountStorageScope()}`
+
+const emitPinsChange = (): void => {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(PINS_CHANGE_EVENT))
+  }
+}
 
 export const readPinned = (): Set<string> => {
   try {
@@ -26,5 +33,29 @@ export const togglePin = (id: string): boolean => {
   if (next) pinned.add(id)
   else pinned.delete(id)
   writePinned(pinned)
+  emitPinsChange()
   return next
+}
+
+export const setPinned = (ids: Iterable<string>, pinnedState: boolean): void => {
+  const pinned = readPinned()
+  let changed = false
+  for (const id of ids) {
+    if (pinnedState && !pinned.has(id)) {
+      pinned.add(id)
+      changed = true
+    } else if (!pinnedState && pinned.has(id)) {
+      pinned.delete(id)
+      changed = true
+    }
+  }
+  if (!changed) return
+  writePinned(pinned)
+  emitPinsChange()
+}
+
+export const clearPinned = (): void => {
+  if (readPinned().size === 0) return
+  localStorage.removeItem(storageKey())
+  emitPinsChange()
 }

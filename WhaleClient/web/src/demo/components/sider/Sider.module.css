@@ -120,6 +120,15 @@
   }
 }
 
+.pinnedSection {
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--dsw-alias-border-l2);
+}
+
+.pinnedSection + .section {
+  margin-top: 12px;
+}
+
 .sectionHeader {
   position: sticky;
   top: 0;
@@ -502,99 +511,92 @@
 }
 
 .selectToggle {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   width: 24px;
   height: 24px;
-  padding: 0;
-  border: none;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-secondary);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.selectToggle:hover {
-  background: rgba(255, 255, 255, 0.14);
-  color: var(--dsw-alias-label-primary);
-}
-
-.selectToggle::after {
-  content: attr(data-tip);
-  position: absolute;
-  right: 0;
-  top: 28px;
-  padding: 2px 8px;
-  border-radius: 6px;
-  background: #2b2f36;
-  color: var(--dsw-alias-label-primary, #fff);
-  font-size: 12px;
-  line-height: 18px;
-  white-space: nowrap;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.12s ease;
-}
-
-.selectToggle:hover::after {
-  opacity: 1;
-}
-
-.selectToggle {
-  position: relative;
-}
-
-.selectToggle[data-tip='取消多选']::after {
-  content: '取消多选';
 }
 
 .selectToggle:hover {
   color: var(--dsw-alias-label-primary);
 }
 
-.selectBar {
+.selectHeader {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  margin: 8px 12px 6px;
-  padding: 8px 12px;
-  border-radius: 10px;
-  background: var(--dsw-alias-bg-secondary);
-  font-size: 13px;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  height: 40px;
+  padding: 0 2px 0 8px;
+}
+
+.selectCount {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 22px;
   color: var(--dsw-alias-label-primary);
+  user-select: none;
 }
 
-.selectActions {
+.selectClose {
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-button-elevated-fill);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+.selectFooter {
   display: flex;
-  gap: 8px;
+  align-items: center;
+  flex-shrink: 0;
+  height: 48px;
+  margin: 0 -12px;
+  border-top: 1px solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-base);
 }
 
-.selectDelete {
+.selectFooterBtn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: 1;
+  height: 100%;
+  padding: 0 8px;
   border: none;
   background: none;
-  color: #f2555a;
-  font-size: 13px;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
   cursor: pointer;
+  user-select: none;
+
+  &:hover:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+
+  &:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
 }
 
-.selectDelete:disabled {
-  opacity: 0.4;
-  cursor: default;
+.selectFooterDanger {
+  color: var(--dsw-alias-state-error-primary);
+
+  &:hover:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-hover-danger);
+  }
 }
 
-.cancelText {
-  font-size: 12px;
-}
-
-.selectAll {
-  border: none;
-  background: none;
-  color: var(--dsw-alias-label-secondary);
-  font-size: 13px;
-  cursor: pointer;
+.selectFooterDivider {
+  width: 1px;
+  height: 18px;
+  flex-shrink: 0;
+  background: var(--dsw-alias-border-l2);
 }
 
 .resultItem {

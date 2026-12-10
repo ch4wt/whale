@@ -543,3 +543,14 @@ export const IconToastError16 = () => (
     />
   </svg>
 )
+
+export const IconPinOutline16 = () => (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <path
+      d="M9.6 2.2l4.2 4.2-1.6 1.6-.5-.2-2.2 2.2.3 2.4-1 1-2.6-2.6-2.4 2.4-.8-.8 2.4-2.4L3.4 7.4l1-1 2.4.3 2.2-2.2-.2-.5z"
+      stroke="currentColor"
+      strokeWidth="1.2"
+      strokeLinejoin="round"
+    />
+  </svg>
+)

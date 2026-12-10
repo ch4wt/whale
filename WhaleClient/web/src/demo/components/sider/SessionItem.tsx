@@ -4,9 +4,10 @@ import { useTranslate } from '../../i18n/index.js'
 import {
   IconEditOutline16,
   IconEllipsisOutline16,
+  IconPinOutline16,
   IconTrashOutline16,
 } from '../base/icons.js'
-import { isPinned, togglePin } from '../../../gate/pins.js'
+import { togglePin } from '../../../gate/pins.js'
 import { showToast } from '../base/toastState.js'
 import { getReplyText } from '../../services/chat/reply.js'
 import { renameSession, selectSession, useChatStore } from '../../services/chat/store.js'
@@ -16,9 +17,15 @@ import { Menu } from '../base/Menu.js'
 import { closeMobileSider } from './mobileSiderState.js'
 import styles from './SessionItem.module.css'
 
-const PinIcon = () => (
-  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden>
-    <path d="M9.6 2.2l4.2 4.2-1.6 1.6-.5-.2-2.2 2.2.3 2.4-1 1-2.6-2.6-2.4 2.4-.8-.8 2.4-2.4L3.4 7.4l1-1 2.4.3 2.2-2.2-.2-.5z" stroke="currentColor" strokeWidth="1.1" strokeLinejoin="round" />
+const CheckMarkIcon = () => (
+  <svg width="10" height="10" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+    <path
+      d="M2.5 6.2 4.9 8.6 9.6 3.5"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
   </svg>
 )
 
@@ -41,6 +48,7 @@ const MultiIcon = () => (
 export const SessionItem = memo(function SessionItem({
   session,
   active,
+  pinned = false,
   onDelete,
   selectable = false,
   selected = false,
@@ -49,6 +57,7 @@ export const SessionItem = memo(function SessionItem({
 }: {
   session: SessionSummary
   active: boolean
+  pinned?: boolean
   onDelete: () => void
   selectable?: boolean
   selected?: boolean
@@ -57,7 +66,6 @@ export const SessionItem = memo(function SessionItem({
 }) {
   const t = useTranslate()
   const [editing, setEditing] = useState(false)
-  const [pinned, setPinned] = useState(() => isPinned(session.id))
 
   const share = async () => {
     const detail = useChatStore.getState().sessionCache[session.id]
@@ -105,7 +113,11 @@ export const SessionItem = memo(function SessionItem({
 
   return (
     <div
-      className={clsx(styles.item, active && styles.active, selectable && styles.selectable)}
+      className={clsx(
+        styles.item,
+        active && !selectable && styles.active,
+        selectable && styles.selectable
+      )}
       onClick={() => {
         if (selectable) {
           onToggleSelect?.()
@@ -117,7 +129,7 @@ export const SessionItem = memo(function SessionItem({
     >
       {selectable ? (
         <span className={clsx(styles.checkbox, selected && styles.checkboxOn)} aria-hidden>
-          {selected ? '✓' : ''}
+          {selected ? <CheckMarkIcon /> : null}
         </span>
       ) : null}
       <div className={styles.title}>{displayTitle}</div>
@@ -135,10 +147,9 @@ export const SessionItem = memo(function SessionItem({
             {
               key: 'pin',
               label: pinned ? t('sessionItemMenuUnpinOption') : t('sessionItemMenuPinOption'),
-              icon: <PinIcon />,
+              icon: <IconPinOutline16 />,
               onSelect: () => {
-                setPinned(togglePin(session.id))
-                window.dispatchEvent(new Event('whaleclient:pins'))
+                togglePin(session.id)
               },
             },
             {
@@ -162,8 +173,13 @@ export const SessionItem = memo(function SessionItem({
             },
           ]}
         >
-          {({ toggle }) => (
-            <IconButton icon={<IconEllipsisOutline16 />} aria-label={t('more')} onClick={toggle} />
+          {({ open, toggle }) => (
+            <IconButton
+              icon={<IconEllipsisOutline16 />}
+              aria-label={t('more')}
+              aria-expanded={open}
+              onClick={toggle}
+            />
           )}
         </Menu>
       </div>

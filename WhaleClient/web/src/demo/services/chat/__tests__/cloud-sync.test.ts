@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, test } from 'node:test'
+import { isPinned, readPinned, setPinned } from '../../../../gate/pins.js'
 import { saveAuth, type StoredAuth } from '../../../../gate/api/auth.js'
 import type { ConversationDTO, MessageDTO } from '../../../../gate/api/conversations.js'
 
@@ -13,6 +14,8 @@ const { getMemoryFileCount, loadFile, saveFiles } = await import('../db.js')
 const { clearHistory } = await import('../backup.js')
 const { getVisibleMessages } = await import('../branches.js')
 const { getDraft, setDraftText, useDrafts } = await import('../drafts.js')
+const { groupSessions } = await import('../sessionGroups.js')
+const { translate } = await import('../../../i18n/index.js')
 const {
   ensureSessionLoaded,
   hydrateSessionFromCloud,
@@ -809,4 +812,75 @@ test('importCloudSessions remaps archive IDs to fresh UUIDs, replaces old cloud 
     [0, 1],
     [1, 1],
   ])
+})
+
+test('groupSessions places pinned sessions first and separates them from time groups', () => {
+  const now = new Date('2026-12-10T15:00:00Z').getTime()
+  const day = 86_400_000
+  const sessions = [
+    { id: 's-today', title: 'Today Chat', createdAt: now - 1000, updatedAt: now - 1000 },
+    { id: 's-pinned-old', title: 'Pinned Old', createdAt: now - 10 * day, updatedAt: now - 10 * day },
+    { id: 's-week', title: 'Week Chat', createdAt: now - 3 * day, updatedAt: now - 3 * day },
+  ]
+  const groups = groupSessions(sessions, now, translate, new Set(['s-pinned-old']))
+
+  assert.equal(groups.length, 3)
+  assert.equal(groups[0].key, 'pinned')
+  assert.deepEqual(
+    groups[0].sessions.map((item) => item.id),
+    ['s-pinned-old']
+  )
+  assert.equal(groups[1].key, 'sessionHistoryTimelineLabelToday')
+  assert.deepEqual(
+    groups[1].sessions.map((item) => item.id),
+    ['s-today']
+  )
+  assert.equal(groups[2].key, 'sessionHistoryTimelineLabel7days')
+  assert.deepEqual(
+    groups[2].sessions.map((item) => item.id),
+    ['s-week']
+  )
+})
+
+test('removeSession clears pinned ID only after deletion succeeds and clearHistory clears all pins', async () => {
+  saveAuth(AUTH_A)
+  let failDelete = true
+
+  Object.defineProperty(globalThis, 'fetch', {
+    value: async (input: string | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      if (method === 'GET' && url.endsWith('/api/conversations')) {
+        return jsonResponse({
+          items: [
+            { id: 'c1', title: '一', model: 'deepseek-flash', system_prompt: '', created_at: 1, updated_at: 10 },
+            { id: 'c2', title: '二', model: 'deepseek-flash', system_prompt: '', created_at: 2, updated_at: 20 },
+          ],
+        })
+      }
+      if (method === 'DELETE' && url.includes('/api/conversations/')) {
+        if (failDelete) {
+          return jsonResponse({}, 500)
+        }
+        const id = url.split('/').pop() ?? ''
+        return jsonResponse({ id, deleted: true })
+      }
+      throw new Error(`Unexpected request: ${method} ${url}`)
+    },
+    configurable: true,
+  })
+
+  await initChat()
+  setPinned(['c1', 'c2'], true)
+
+  assert.equal(await removeSession('c1'), false)
+  assert.equal(isPinned('c1'), true)
+
+  failDelete = false
+  assert.equal(await removeSession('c1'), true)
+  assert.equal(isPinned('c1'), false)
+  assert.equal(isPinned('c2'), true)
+
+  await clearHistory()
+  assert.equal(readPinned().size, 0)
 })
