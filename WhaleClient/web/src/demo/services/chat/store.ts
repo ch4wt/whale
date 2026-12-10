@@ -5,9 +5,12 @@ import {
   createConversation,
   deleteConversation,
   getConversationMessages,
+  importConversationsBatch,
   listConversations,
   updateConversation,
   type ConversationDTO,
+  type ImportConversationPayload,
+  type ImportMessagePayload,
   type MessageDTO,
 } from '../../../gate/api/conversations.js'
 import { showToast } from '../../components/base/toastState.js'
@@ -49,6 +52,7 @@ import {
   applyEvent,
   canContinueReply,
   getContextRounds,
+  getReplyText,
   settleReply,
   toRequestMessages,
 } from './reply.js'
@@ -767,6 +771,264 @@ export const clearAllSessions = async (): Promise<void> => {
       sessionSaveErrors: {},
       activeId: null,
     })
+  } finally {
+    set({ importingHistory: false })
+  }
+}
+
+const MAX_IMPORT_BATCH_SESSIONS = 10
+const MAX_IMPORT_BATCH_BYTES = 1536 * 1024
+
+/** 为导入会话重新分配全局唯一的 UUID（含消息树 parentId/selectedChildId 重映射），避免跨会话与跨账号主键冲突。 */
+const remapSessionForImport = (
+  session: Session
+): { session: Session; payload: ImportConversationPayload } => {
+  const newSessionId = createId()
+  const messageIdMap = new Map<string, string>()
+  for (const message of session.messages) {
+    messageIdMap.set(message.id, createId())
+  }
+  const remapId = (id: string | null | undefined): string | null | undefined => {
+    if (id === null || id === undefined) return id
+    return messageIdMap.get(id) ?? id
+  }
+
+  let sessionModel = ''
+  const remappedMessages: Message[] = session.messages.map((message) => {
+    const id = messageIdMap.get(message.id) ?? createId()
+    const parentId = remapId(message.parentId)
+    const selectedChildId = remapId(message.selectedChildId)
+    const branch = {
+      ...(parentId !== undefined ? { parentId } : {}),
+      ...(typeof selectedChildId === 'string' ? { selectedChildId } : {}),
+    }
+    if (message.role === 'user') {
+      return { ...message, ...branch, id }
+    }
+    if (!sessionModel && message.model) {
+      sessionModel = message.model
+    }
+    return { ...message, ...branch, id }
+  })
+
+  const rootMessageId =
+    session.rootMessageId === null || session.rootMessageId === undefined
+      ? session.rootMessageId
+      : (messageIdMap.get(session.rootMessageId) ?? session.rootMessageId)
+
+  const remappedSession: Session = {
+    ...session,
+    id: newSessionId,
+    messages: remappedMessages,
+    ...(rootMessageId !== undefined ? { rootMessageId } : {}),
+  }
+
+  const payloadMessages: ImportMessagePayload[] = remappedMessages.map((message) => {
+    const branchMeta: Record<string, unknown> = {}
+    if (message.parentId !== undefined) {
+      branchMeta.parentId = message.parentId
+    }
+    if (message.selectedChildId) {
+      branchMeta.selectedChildId = message.selectedChildId
+    }
+    if (message.role === 'user') {
+      return {
+        id: message.id,
+        role: 'user',
+        content: message.content,
+        ...(message.files.length > 0 ? { attachments: message.files } : {}),
+        metadata: Object.keys(branchMeta).length > 0 ? branchMeta : null,
+        created_at: message.createdAt,
+      }
+    }
+    const meta: Record<string, unknown> = {
+      ...branchMeta,
+      status: message.status,
+      prefix: message.prefix,
+      blocks: message.blocks,
+      ...(message.model ? { model: message.model } : {}),
+      ...(message.thinking !== undefined ? { thinking: message.thinking } : {}),
+      ...(message.search !== undefined ? { search: message.search } : {}),
+      ...(message.latestReminder ? { latestReminder: message.latestReminder } : {}),
+      ...(message.stopReason ? { stopReason: message.stopReason } : {}),
+      ...(message.stopDetails ? { stopDetails: message.stopDetails } : {}),
+      ...(message.usage ? { usage: message.usage } : {}),
+      ...(message.error ? { error: message.error } : {}),
+    }
+    return {
+      id: message.id,
+      role: 'assistant',
+      content: getReplyText(message),
+      metadata: meta,
+      created_at: message.createdAt,
+    }
+  })
+
+  return {
+    session: remappedSession,
+    payload: {
+      id: newSessionId,
+      title: session.title,
+      model: sessionModel || MODEL,
+      system_prompt: '',
+      created_at: session.createdAt,
+      updated_at: session.updatedAt,
+      messages: payloadMessages,
+    },
+  }
+}
+
+/**
+ * 将解析后的归档会话分批导入云端数据库并覆盖旧会话；
+ * 任一批次失败时回滚已上传的新会话，保留原有云端历史。
+ */
+export const importCloudSessions = async (
+  sessions: Session[],
+  files: db.StoredFile[] = [],
+  onProgress?: (processed: number, total: number) => void
+): Promise<number> => {
+  if (get().importingHistory) {
+    throw new Error('History replacement is already in progress')
+  }
+  set({ importingHistory: true })
+  try {
+    for (const controller of Object.values(get().streaming)) {
+      controller.abort()
+    }
+    await Promise.all(deletionTasks)
+    await waitForIdle()
+    const epoch = historyEpoch
+
+    const remapped = sessions.map(remapSessionForImport)
+    const total = remapped.length
+    onProgress?.(0, total)
+
+    if (!canSyncConversations()) {
+      if (epoch !== historyEpoch) {
+        return 0
+      }
+      historyEpoch += 1
+      initTask = undefined
+      sessionLoads.clear()
+      sessionAccess.clear()
+      manuallyRenamed.clear()
+      renameSeq.clear()
+      clearAllDrafts()
+      db.clearMemoryFiles()
+      await db.saveFiles(files)
+      const nextSessions = sortSessions(remapped.map((item) => toSessionSummary(item.session)))
+      const nextCache: Record<string, Session> = {}
+      for (const item of remapped.slice(0, SESSION_CACHE_LIMIT)) {
+        nextCache[item.session.id] = item.session
+      }
+      set({
+        ready: true,
+        initError: false,
+        sessions: nextSessions,
+        sessionCache: nextCache,
+        sessionLoadErrors: {},
+        sessionSaveErrors: {},
+        activeId: null,
+      })
+      onProgress?.(total, total)
+      return total
+    }
+
+    const remoteItems = await listConversations()
+    if (epoch !== historyEpoch) {
+      return 0
+    }
+    const oldIds = Array.from(
+      new Set([...get().sessions.map((s) => s.id), ...remoteItems.map((item) => item.id)])
+    )
+
+    const batches: ImportConversationPayload[][] = []
+    let currentBatch: ImportConversationPayload[] = []
+    let currentBytes = 0
+    for (const { payload } of remapped) {
+      const estimatedBytes = JSON.stringify(payload).length
+      if (
+        currentBatch.length > 0 &&
+        (currentBatch.length >= MAX_IMPORT_BATCH_SESSIONS ||
+          currentBytes + estimatedBytes > MAX_IMPORT_BATCH_BYTES)
+      ) {
+        batches.push(currentBatch)
+        currentBatch = []
+        currentBytes = 0
+      }
+      currentBatch.push(payload)
+      currentBytes += estimatedBytes
+    }
+    if (currentBatch.length > 0 || (batches.length === 0 && oldIds.length > 0)) {
+      batches.push(currentBatch)
+    }
+
+    const uploadedIds: string[] = []
+    const importedSummaries: SessionSummary[] = []
+    let processed = 0
+    try {
+      for (let i = 0; i < batches.length; i += 1) {
+        if (epoch !== historyEpoch) {
+          throw new Error('Account changed during history import')
+        }
+        const batch = batches[i]
+        const isLast = i === batches.length - 1
+        const res = await importConversationsBatch({
+          conversations: batch,
+          ...(isLast && oldIds.length > 0 ? { delete_ids: oldIds } : {}),
+        })
+        for (const item of batch) {
+          uploadedIds.push(item.id)
+        }
+        for (const dto of res.items) {
+          importedSummaries.push(toSummaryFromDTO(dto))
+        }
+        processed += batch.length
+        onProgress?.(processed, total)
+      }
+    } catch (error) {
+      // 回滚已上传的新会话，保持原有云端记录不变
+      for (const id of uploadedIds) {
+        await deleteConversation(id).catch(() => undefined)
+      }
+      throw error
+    }
+
+    if (epoch !== historyEpoch) {
+      return importedSummaries.length
+    }
+
+    historyEpoch += 1
+    initTask = undefined
+    sessionLoads.clear()
+    sessionAccess.clear()
+    manuallyRenamed.clear()
+    renameSeq.clear()
+    clearAllDrafts()
+    db.clearMemoryFiles()
+    await db.saveFiles(files)
+
+    // 以服务端拉取结果刷新（兼顾 LIMIT 100 与服务端排序）
+    let finalSummaries = sortSessions(importedSummaries)
+    try {
+      const latest = await listConversations()
+      if (latest.length > 0 || total === 0) {
+        finalSummaries = sortSessions(latest.map(toSummaryFromDTO))
+      }
+    } catch {
+      // 回落使用本次导入返回的摘要列表
+    }
+
+    set({
+      ready: true,
+      initError: false,
+      sessions: finalSummaries,
+      sessionCache: {},
+      sessionLoadErrors: {},
+      sessionSaveErrors: {},
+      activeId: null,
+    })
+    return total
   } finally {
     set({ importingHistory: false })
   }

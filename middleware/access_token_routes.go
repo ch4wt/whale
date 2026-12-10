@@ -310,6 +310,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/conversations":              accessTokenScopeRule("profile:read"),
 	"GET /api/conversations/:id/messages": accessTokenScopeRule("profile:read"),
 	"POST /api/conversations":             accessTokenScopeRule("profile:write"),
+	"POST /api/conversations/import":      accessTokenScopeRule("profile:write"),
 	"PATCH /api/conversations/:id":        accessTokenScopeRule("profile:write"),
 	"DELETE /api/conversations/:id":       accessTokenScopeRule("profile:write"),
 

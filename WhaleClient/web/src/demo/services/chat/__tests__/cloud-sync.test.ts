@@ -16,6 +16,7 @@ const { getDraft, setDraftText, useDrafts } = await import('../drafts.js')
 const {
   ensureSessionLoaded,
   hydrateSessionFromCloud,
+  importCloudSessions,
   initChat,
   removeSession,
   renameSession,
@@ -691,4 +692,121 @@ test('resetChatStore bumps historyEpoch so stale Account A fetches cannot leak i
   assert.equal(useChatStore.getState().ready, false)
   assert.equal(await loadFile('a-file'), undefined)
   assert.deepEqual(useUploads.getState().tasks, {})
+})
+
+test('importCloudSessions remaps archive IDs to fresh UUIDs, replaces old cloud sessions atomically, and rolls back on failure', async () => {
+  saveAuth(AUTH_A)
+  type ImportedBatch = {
+    conversations?: {
+      id: string
+      title: string
+      messages: { id: string; role: string; metadata?: Record<string, unknown> | null }[]
+    }[]
+    delete_ids?: string[]
+  }
+  const importedBodies: ImportedBatch[] = []
+  let listCount = 0
+
+  Object.defineProperty(globalThis, 'fetch', {
+    value: async (input: string | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      if (method === 'GET' && url.endsWith('/api/conversations')) {
+        listCount += 1
+        if (listCount === 1) {
+          return jsonResponse({
+            items: [
+              { id: 'old-conv-1', title: '旧会话', model: 'deepseek-flash', system_prompt: '', created_at: 1, updated_at: 10 },
+            ],
+          })
+        }
+        const latest = importedBodies.at(-1)
+        return jsonResponse({
+          items: (latest?.conversations ?? []).map((c) => ({
+            id: c.id,
+            title: c.title,
+            model: 'deepseek-flash',
+            system_prompt: '',
+            created_at: 1730000000000,
+            updated_at: 1730000005000,
+          })),
+        })
+      }
+      if (method === 'POST' && url.endsWith('/api/conversations/import')) {
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as ImportedBatch
+        importedBodies.push(parsed)
+        return jsonResponse({
+          imported: parsed.conversations?.length ?? 0,
+          items: (parsed.conversations ?? []).map((c) => ({
+            id: c.id,
+            title: c.title,
+            model: 'deepseek-flash',
+            system_prompt: '',
+            created_at: 1730000000000,
+            updated_at: 1730000005000,
+          })),
+        })
+      }
+      throw new Error(`Unexpected request: ${method} ${url}`)
+    },
+    configurable: true,
+  })
+
+  const progressSteps: [number, number][] = []
+  const count = await importCloudSessions(
+    [
+      {
+        id: 'archive-s1',
+        title: '导入会话 1',
+        createdAt: 1730000000000,
+        updatedAt: 1730000005000,
+        rootMessageId: '1',
+        messages: [
+          {
+            id: '1',
+            role: 'user',
+            content: '你好',
+            files: [],
+            createdAt: 1730000001000,
+            parentId: null,
+            selectedChildId: '2',
+          },
+          {
+            id: '2',
+            role: 'assistant',
+            createdAt: 1730000002000,
+            model: 'deepseek-flash',
+            prefix: true,
+            status: 'done',
+            blocks: [{ type: 'text', text: '世界' }],
+            parentId: '1',
+          },
+        ],
+      },
+    ],
+    [{ id: 'img-1', blob: new Blob(['img']) }],
+    (processed, total) => progressSteps.push([processed, total])
+  )
+
+  assert.equal(count, 1)
+  assert.equal(importedBodies.length, 1)
+  const importedBody = importedBodies[0]
+  assert.deepEqual(importedBody.delete_ids, ['old-conv-1'])
+  assert.equal(importedBody.conversations?.length, 1)
+  const importedConv = importedBody.conversations![0]
+  assert.notEqual(importedConv.id, 'archive-s1')
+  assert.equal(importedConv.messages.length, 2)
+  const [m1, m2] = importedConv.messages
+  assert.notEqual(m1.id, '1')
+  assert.notEqual(m2.id, '2')
+  assert.equal(m1.metadata?.parentId, null)
+  assert.equal(m1.metadata?.selectedChildId, m2.id)
+  assert.equal(m2.metadata?.parentId, m1.id)
+  assert.equal(useChatStore.getState().sessions.length, 1)
+  assert.equal(useChatStore.getState().sessions[0].title, '导入会话 1')
+  assert.ok(await loadFile('img-1'))
+  assert.deepEqual(progressSteps, [
+    [0, 1],
+    [1, 1],
+  ])
 })

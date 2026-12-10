@@ -49,6 +49,35 @@ export type DeleteConversationResponse = {
   deleted: boolean
 }
 
+export type ImportMessagePayload = {
+  id: string
+  role: 'user' | 'assistant' | 'system'
+  content: string
+  attachments?: FileAttachment[]
+  metadata?: Record<string, unknown> | null
+  created_at: number
+}
+
+export type ImportConversationPayload = {
+  id: string
+  title: string
+  model: string
+  system_prompt: string
+  created_at: number
+  updated_at: number
+  messages: ImportMessagePayload[]
+}
+
+export type ImportConversationsBatchInput = {
+  conversations: ImportConversationPayload[]
+  delete_ids?: string[]
+}
+
+export type ImportConversationsResponse = {
+  imported: number
+  items: ConversationDTO[]
+}
+
 const isDemoHash = (): boolean =>
   typeof location !== 'undefined' && typeof location.hash === 'string' && location.hash === '#demo'
 
@@ -152,4 +181,30 @@ export const deleteConversation = async (
       bearer: auth.token,
     }
   )
+}
+
+export const importConversationsBatch = async (
+  input: ImportConversationsBatchInput,
+  auth: StoredAuth | null = loadAuth()
+): Promise<ImportConversationsResponse> => {
+  if (!canSyncConversations(auth)) {
+    const items: ConversationDTO[] = input.conversations.map((item) => ({
+      id: item.id,
+      title: item.title,
+      model: item.model,
+      system_prompt: item.system_prompt,
+      created_at: item.created_at,
+      updated_at: item.updated_at,
+    }))
+    return { imported: items.length, items }
+  }
+  const data = await request<ImportConversationsResponse>(auth.server, '/api/conversations/import', {
+    method: 'POST',
+    bearer: auth.token,
+    json: input,
+  })
+  return {
+    imported: typeof data?.imported === 'number' ? data.imported : 0,
+    items: Array.isArray(data?.items) ? data.items : [],
+  }
 }

@@ -47,6 +47,7 @@ func newConversationTestRouter(userID int) *gin.Engine {
 	})
 	group.GET("", ListConversations)
 	group.POST("", CreateConversation)
+	group.POST("/import", ImportConversations)
 	group.GET("/:id/messages", GetConversationMessages)
 	group.PATCH("/:id", UpdateConversation)
 	group.DELETE("/:id", DeleteConversation)
@@ -647,11 +648,114 @@ func TestConversationSyncOpenAIAndAbortAndUpstreamError(t *testing.T) {
 	assert.Equal(t, http.StatusOK, rec.Code)
 }
 
+func TestConversationImportAndIsolation(t *testing.T) {
+	setupConversationTestDB(t)
+	routerA := newConversationTestRouter(301)
+	routerB := newConversationTestRouter(302)
+
+	// Seed an existing conversation for User A and User B.
+	oldA := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1"
+	oldB := "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1"
+	require.Equal(t, http.StatusOK, performJSONRequest(t, routerA, http.MethodPost, "/api/conversations", map[string]any{"id": oldA, "title": "Old A"}).Code)
+	require.Equal(t, http.StatusOK, performJSONRequest(t, routerB, http.MethodPost, "/api/conversations", map[string]any{"id": oldB, "title": "Old B"}).Code)
+
+	// User A imports a conversation with messages and passes both oldA and oldB in delete_ids.
+	// Only oldA should be soft-deleted; oldB MUST remain untouched.
+	importedID := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2"
+	rec := performJSONRequest(t, routerA, http.MethodPost, "/api/conversations/import", map[string]any{
+		"conversations": []map[string]any{
+			{
+				"id":         importedID,
+				"title":      "导入的历史会话",
+				"model":      "deepseek-flash",
+				"created_at": int64(1730000000000),
+				"updated_at": int64(1730000050000),
+				"messages": []map[string]any{
+					{
+						"id":          "msg-imp-1",
+						"role":        "user",
+						"content":     "历史提问",
+						"attachments": []map[string]any{{"id": "f1", "serverId": nil, "name": "图.png", "size": 512, "isImage": true, "mimeType": "image/png"}},
+						"metadata":    map[string]any{"parentId": nil, "selectedChildId": "msg-imp-2"},
+						"created_at":  int64(1730000001000),
+					},
+					{
+						"id":         "msg-imp-2",
+						"role":       "assistant",
+						"content":    "历史回答",
+						"metadata":   map[string]any{"parentId": "msg-imp-1", "status": "done", "blocks": []map[string]any{{"type": "text", "text": "历史回答"}}},
+						"created_at": int64(1730000002000),
+					},
+				},
+			},
+		},
+		"delete_ids": []string{oldA, oldB},
+	})
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	// User A sees only the imported conversation with exact timestamps and messages.
+	listA := performJSONRequest(t, routerA, http.MethodGet, "/api/conversations", nil)
+	require.Equal(t, http.StatusOK, listA.Code)
+	var listAResp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Items []conversationDTO `json:"items"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(listA.Body.Bytes(), &listAResp))
+	require.Len(t, listAResp.Data.Items, 1)
+	assert.Equal(t, importedID, listAResp.Data.Items[0].ID)
+	assert.Equal(t, "导入的历史会话", listAResp.Data.Items[0].Title)
+	assert.Equal(t, int64(1730000000000), listAResp.Data.Items[0].CreatedAt)
+	assert.Equal(t, int64(1730000050000), listAResp.Data.Items[0].UpdatedAt)
+
+	msgsA := performJSONRequest(t, routerA, http.MethodGet, "/api/conversations/"+importedID+"/messages", nil)
+	require.Equal(t, http.StatusOK, msgsA.Code)
+	var msgsAResp struct {
+		Data struct {
+			Items []conversationMessageDTO `json:"items"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(msgsA.Body.Bytes(), &msgsAResp))
+	require.Len(t, msgsAResp.Data.Items, 2)
+	assert.Equal(t, "历史提问", msgsAResp.Data.Items[0].Content)
+	assert.Contains(t, string(msgsAResp.Data.Items[0].Attachments), `"图.png"`)
+	assert.Equal(t, "历史回答", msgsAResp.Data.Items[1].Content)
+
+	// User B's conversation oldB was NOT deleted by User A.
+	listB := performJSONRequest(t, routerB, http.MethodGet, "/api/conversations", nil)
+	require.Equal(t, http.StatusOK, listB.Code)
+	var listBResp struct {
+		Data struct {
+			Items []conversationDTO `json:"items"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(listB.Body.Bytes(), &listBResp))
+	require.Len(t, listBResp.Data.Items, 1)
+	assert.Equal(t, oldB, listBResp.Data.Items[0].ID)
+
+	// User B cannot collide with User A's imported conversation ID or message ID (409).
+	conflictConv := performJSONRequest(t, routerB, http.MethodPost, "/api/conversations/import", map[string]any{
+		"conversations": []map[string]any{{"id": importedID, "title": "Hijack"}},
+	})
+	assert.Equal(t, http.StatusConflict, conflictConv.Code)
+
+	conflictMsg := performJSONRequest(t, routerB, http.MethodPost, "/api/conversations/import", map[string]any{
+		"conversations": []map[string]any{{
+			"id":       "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2",
+			"title":    "Msg Hijack",
+			"messages": []map[string]any{{"id": "msg-imp-1", "role": "user", "content": "hijack"}},
+		}},
+	})
+	assert.Equal(t, http.StatusConflict, conflictMsg.Code)
+}
+
 func TestConversationAccessTokenRouteRules(t *testing.T) {
 	expected := map[string]string{
 		"GET /api/conversations":              "profile:read",
 		"GET /api/conversations/:id/messages": "profile:read",
 		"POST /api/conversations":             "profile:write",
+		"POST /api/conversations/import":      "profile:write",
 		"PATCH /api/conversations/:id":        "profile:write",
 		"DELETE /api/conversations/:id":       "profile:write",
 	}

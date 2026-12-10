@@ -19,7 +19,6 @@ func SetApiRouter(router *gin.Engine) {
 	// 用户头像静态文件
 	router.Static("/avatars", "./data/avatars")
 
-
 	apiRouter := router.Group("/api")
 	apiRouter.Use(middleware.RouteTag("api"))
 	apiRouter.Use(gzip.Gzip(gzip.DefaultCompression))
@@ -200,6 +199,7 @@ func SetApiRouter(router *gin.Engine) {
 		{
 			conversationRoute.GET("", controller.ListConversations)
 			conversationRoute.POST("", controller.CreateConversation)
+			conversationRoute.POST("/import", controller.ImportConversations)
 			conversationRoute.GET("/:id/messages", controller.GetConversationMessages)
 			conversationRoute.PATCH("/:id", controller.UpdateConversation)
 			conversationRoute.DELETE("/:id", controller.DeleteConversation)

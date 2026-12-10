@@ -226,7 +226,7 @@ func UpsertConversationMessage(ctx context.Context, msg *ConversationMessage, me
 }
 
 // TouchConversationAfterMessage updates updated_at and conditionally fills model
-// (when currently empty) and title (strictly when title = '' so manual renames are
+// (when currently empty) and title (strictly when title = ” so manual renames are
 // never overwritten). Uses UpdateColumn to avoid GORM auto-timestamp side effects.
 func TouchConversationAfterMessage(ctx context.Context, conversationID string, userID int, nowMs int64, modelName string, autoTitle string) error {
 	db := DB.WithContext(ctx)
@@ -250,4 +250,71 @@ func TouchConversationAfterMessage(ctx context.Context, conversationID string, u
 		}
 	}
 	return nil
+}
+
+// ImportConversationsBatch atomically inserts imported conversations and messages for userID,
+// rejecting any colliding conversation/message IDs, and optionally soft-deletes previous
+// conversations owned by the same userID (never touching other users' rows).
+func ImportConversationsBatch(
+	ctx context.Context,
+	userID int,
+	convs []Conversation,
+	msgs []ConversationMessage,
+	deleteIDs []string,
+	nowMs int64,
+) error {
+	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if len(convs) > 0 {
+			convIDs := make([]string, 0, len(convs))
+			for i := range convs {
+				convs[i].UserID = userID
+				convs[i].IsDeleted = false
+				convIDs = append(convIDs, convs[i].ID)
+			}
+			var existingConvCount int64
+			if err := tx.Model(&Conversation{}).Where("id IN ?", convIDs).Count(&existingConvCount).Error; err != nil {
+				return err
+			}
+			if existingConvCount > 0 {
+				return ErrConversationConflict
+			}
+			if err := tx.CreateInBatches(&convs, 100).Error; err != nil {
+				return err
+			}
+		}
+		if len(msgs) > 0 {
+			msgIDs := make([]string, 0, len(msgs))
+			for i := range msgs {
+				msgs[i].UserID = userID
+				msgIDs = append(msgIDs, msgs[i].ID)
+			}
+			for start := 0; start < len(msgIDs); start += 500 {
+				end := min(start+500, len(msgIDs))
+				var existingMsgCount int64
+				if err := tx.Model(&ConversationMessage{}).Where("id IN ?", msgIDs[start:end]).Count(&existingMsgCount).Error; err != nil {
+					return err
+				}
+				if existingMsgCount > 0 {
+					return ErrConversationConflict
+				}
+			}
+			if err := tx.CreateInBatches(&msgs, 100).Error; err != nil {
+				return err
+			}
+		}
+		if len(deleteIDs) > 0 {
+			for start := 0; start < len(deleteIDs); start += 500 {
+				end := min(start+500, len(deleteIDs))
+				if err := tx.Model(&Conversation{}).
+					Where("id IN ? AND user_id = ? AND is_deleted = ?", deleteIDs[start:end], userID, false).
+					UpdateColumns(map[string]any{
+						"is_deleted": true,
+						"updated_at": nowMs,
+					}).Error; err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
 }

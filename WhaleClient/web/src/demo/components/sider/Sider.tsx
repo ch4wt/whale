@@ -8,6 +8,7 @@ import {
   IconPanelLeftOutline16,
   IconSearchOutline16,
   IconSettingsOutline16,
+  IconUploadOutline14,
   NewChatIcon,
 } from '../base/icons.js'
 import { setSiderCollapsed } from '../../services/settings.js'
@@ -21,6 +22,7 @@ import type { Message, SessionSummary } from '../../services/chat/types.js'
 import { Button } from '../base/Button.js'
 import { IconButton } from '../base/IconButton.js'
 import { Modal } from '../base/Modal.js'
+import { showToast } from '../base/toastState.js'
 import { openSettings } from '../settings/settingsDialogState.js'
 import { closeMobileSider, useMobileSider } from './mobileSiderState.js'
 import { SessionItem } from './SessionItem.js'
@@ -138,7 +140,23 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
       ? [{ key: 'pinned', label: '置顶', sessions: pinnedList }, ...base]
       : base
   }, [filtered, now, t, pinned])
+  const importRef = useRef<HTMLInputElement>(null)
   const accountRef = useRef<HTMLDivElement>(null)
+  const [importing, setImporting] = useState(false)
+
+  const importFile = async (file: File | undefined) => {
+    if (!file || importing) return
+    setImporting(true)
+    try {
+      const { importHistory } = await import('../../services/chat/backup.js')
+      const count = await importHistory(file)
+      showToast(count === 1 ? t('historyImportedOne') : t('historyImported', { count: String(count) }))
+    } catch {
+      showToast({ key: 'historyImportFailed', type: 'error' })
+    } finally {
+      setImporting(false)
+    }
+  }
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>
@@ -306,6 +324,28 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
         </div>
       ) : null}
       <div className={styles.bottom}>
+        <button
+          type="button"
+          className={styles.importButton}
+          disabled={importing}
+          onClick={() => importRef.current?.click()}
+        >
+          <span className={styles.importIcon}>
+            <IconUploadOutline14 />
+          </span>
+          <span>{importing ? '导入中…' : t('historyImport')}</span>
+        </button>
+        <input
+          ref={importRef}
+          type="file"
+          accept=".zip,application/zip"
+          hidden
+          onChange={(event) => {
+            void importFile(event.target.files?.[0])
+            event.target.value = ''
+          }}
+        />
+
         <div className={styles.accountRow} ref={accountRef}>
           <button type="button" className={styles.account} onClick={() => setMenuOpen((v) => !v)}>
             <span className={styles.accountAvatarWrap}>
