@@ -188,22 +188,33 @@ func TestRelayFilesEndToEnd(t *testing.T) {
 		assert.Equal(t, string(nextRespBody), w.Body.String())
 	})
 
-	t.Run("GET /v1/files proxies query string", func(t *testing.T) {
+	t.Run("GET /v1/files proxies query string and filters strictly to caller-owned files", func(t *testing.T) {
 		nextStatus = http.StatusOK
 		nextContentType = "application/json"
-		nextRespBody = []byte(`{"data":[{"id":"file-api-pdf-1"}],"has_more":false}`)
+		nextRespBody = []byte(`{"data":[{"id":"file-api-pdf-1","filename":"report.pdf"},{"id":"file-api-someone-else","filename":"secret.txt"}],"first_id":"file-api-pdf-1","last_id":"file-api-someone-else","has_more":false}`)
 
-		req := httptest.NewRequest(http.MethodGet, "/v1/files?limit=10", nil)
-		req.Header.Set("x-api-key", "sk-"+ownerToken.Key)
-		req.Header.Set("anthropic-beta", "files-api-2025-04-14")
-		w := httptest.NewRecorder()
-		router.ServeHTTP(w, req)
+		// Owner sees only their own file and first_id/last_id are updated.
+		ownerReq := httptest.NewRequest(http.MethodGet, "/v1/files?limit=10", nil)
+		ownerReq.Header.Set("x-api-key", "sk-"+ownerToken.Key)
+		ownerReq.Header.Set("anthropic-beta", "files-api-2025-04-14")
+		ownerW := httptest.NewRecorder()
+		router.ServeHTTP(ownerW, ownerReq)
 
-		require.Equal(t, http.StatusOK, w.Code)
+		require.Equal(t, http.StatusOK, ownerW.Code)
 		assert.Equal(t, http.MethodGet, lastMethod)
 		assert.Equal(t, "/anthropic/v1/files", lastPath)
 		assert.Equal(t, "limit=10", lastQuery)
-		assert.Equal(t, string(nextRespBody), w.Body.String())
+		assert.JSONEq(t, `{"data":[{"id":"file-api-pdf-1","filename":"report.pdf"}],"first_id":"file-api-pdf-1","last_id":"file-api-pdf-1","has_more":false}`, ownerW.Body.String())
+
+		// Other user must NOT see owner's files.
+		otherReq := httptest.NewRequest(http.MethodGet, "/v1/files", nil)
+		otherReq.Header.Set("x-api-key", "sk-"+otherToken.Key)
+		otherReq.Header.Set("anthropic-beta", "files-api-2025-04-14")
+		otherW := httptest.NewRecorder()
+		router.ServeHTTP(otherW, otherReq)
+
+		require.Equal(t, http.StatusOK, otherW.Code)
+		assert.JSONEq(t, `{"data":[],"first_id":null,"last_id":null,"has_more":false}`, otherW.Body.String())
 	})
 
 	t.Run("GET /v1/files/:id/content enforces ownership and streams content", func(t *testing.T) {
@@ -262,5 +273,34 @@ func TestRelayFilesEndToEnd(t *testing.T) {
 
 		_, stillFound := service.GetFileChannelBinding("file-api-pdf-1")
 		assert.False(t, stillFound)
+	})
+
+	t.Run("rejects invalid file_id characters and fails closed on zero-owner binding", func(t *testing.T) {
+		for _, badID := range []string{"..", ".", "file?x=1", "file#frag", "file%20name", "file bad"} {
+			assert.False(t, isValidFileID(badID), "expected %q to be rejected", badID)
+		}
+		assert.True(t, isValidFileID("file-api-abc_123.pdf"))
+
+		// HTTP path smuggling attempt with encoded characters must be rejected with 400.
+		badReq := httptest.NewRequest(http.MethodDelete, "/v1/files/file%3Fx=1", nil)
+		badReq.Header.Set("x-api-key", "sk-"+ownerToken.Key)
+		badW := httptest.NewRecorder()
+		router.ServeHTTP(badW, badReq)
+		assert.Equal(t, http.StatusBadRequest, badW.Code)
+
+		// Binding with UserId == 0 must fail closed with 403.
+		const zeroOwnerID = "file-api-zero-owner"
+		service.SaveFileChannelBinding(zeroOwnerID, service.FileChannelBinding{
+			ChannelId: ch.Id,
+			KeyIndex:  0,
+			UserId:    0,
+		})
+		t.Cleanup(func() { service.DeleteFileChannelBinding(zeroOwnerID) })
+
+		zeroReq := httptest.NewRequest(http.MethodDelete, "/v1/files/"+zeroOwnerID, nil)
+		zeroReq.Header.Set("x-api-key", "sk-"+ownerToken.Key)
+		zeroW := httptest.NewRecorder()
+		router.ServeHTTP(zeroW, zeroReq)
+		assert.Equal(t, http.StatusForbidden, zeroW.Code)
 	})
 }

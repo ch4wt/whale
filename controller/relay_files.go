@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +18,11 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
+)
+
+const (
+	maxFilesMetadataResponseBytes = 10 << 20 // 10 MiB cap for JSON metadata responses
+	maxFileIDLength               = 256
 )
 
 var deepSeekFilesCapableChannelTypes = []int{
@@ -36,6 +42,12 @@ var deepSeekFilesCandidateModels = []string{
 // RelayUploadFile proxies POST /v1/files multipart uploads to an enabled
 // DeepSeek-capable channel in the token's group and records file_id affinity.
 func RelayUploadFile(c *gin.Context) {
+	userID := c.GetInt("id")
+	if userID <= 0 {
+		writeFilesError(c, http.StatusUnauthorized, "authentication_error", "authentication required")
+		return
+	}
+
 	ch, err := selectFilesChannel(c)
 	if err != nil {
 		writeFilesError(c, http.StatusServiceUnavailable, "api_error", err.Error())
@@ -68,9 +80,9 @@ func RelayUploadFile(c *gin.Context) {
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := readBoundedFilesMetadata(resp.Body)
 	if err != nil {
-		writeFilesError(c, http.StatusBadGateway, "api_error", "failed to read upstream response")
+		writeFilesError(c, http.StatusBadGateway, "api_error", err.Error())
 		return
 	}
 
@@ -79,7 +91,7 @@ func RelayUploadFile(c *gin.Context) {
 			service.SaveFileChannelBinding(fileID, service.FileChannelBinding{
 				ChannelId: ch.Id,
 				KeyIndex:  keyIndex,
-				UserId:    c.GetInt("id"),
+				UserId:    userID,
 				TokenId:   c.GetInt("token_id"),
 			})
 		}
@@ -93,8 +105,15 @@ func RelayUploadFile(c *gin.Context) {
 	c.Data(resp.StatusCode, contentType, respBody)
 }
 
-// RelayListFiles proxies GET /v1/files to an enabled DeepSeek-capable channel.
+// RelayListFiles proxies GET /v1/files to an enabled DeepSeek-capable channel
+// and filters the returned list so callers only see files they own.
 func RelayListFiles(c *gin.Context) {
+	userID := c.GetInt("id")
+	if userID <= 0 {
+		writeFilesError(c, http.StatusUnauthorized, "authentication_error", "authentication required")
+		return
+	}
+
 	ch, err := selectFilesChannel(c)
 	if err != nil {
 		writeFilesError(c, http.StatusServiceUnavailable, "api_error", err.Error())
@@ -116,10 +135,19 @@ func RelayListFiles(c *gin.Context) {
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := readBoundedFilesMetadata(resp.Body)
 	if err != nil {
-		writeFilesError(c, http.StatusBadGateway, "api_error", "failed to read upstream response")
+		writeFilesError(c, http.StatusBadGateway, "api_error", err.Error())
 		return
+	}
+
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		filteredBody, filterErr := filterOwnedFilesListResponse(respBody, userID)
+		if filterErr != nil {
+			writeFilesError(c, http.StatusBadGateway, "api_error", "failed to filter upstream files list")
+			return
+		}
+		respBody = filteredBody
 	}
 
 	copyFilesResponseHeaders(c, resp, false)
@@ -147,9 +175,9 @@ func RelayDeleteFile(c *gin.Context) {
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := readBoundedFilesMetadata(resp.Body)
 	if err != nil {
-		writeFilesError(c, http.StatusBadGateway, "api_error", "failed to read upstream response")
+		writeFilesError(c, http.StatusBadGateway, "api_error", err.Error())
 		return
 	}
 
@@ -188,8 +216,8 @@ func RelayGetFileContent(c *gin.Context) {
 }
 
 func resolveOwnedFileTarget(c *gin.Context) (string, *model.Channel, string, bool) {
-	fileID := strings.TrimSpace(c.Param("id"))
-	if fileID == "" || strings.ContainsAny(fileID, "/\\") || strings.Contains(fileID, "..") {
+	fileID := c.Param("id")
+	if !isValidFileID(fileID) {
 		writeFilesError(c, http.StatusBadRequest, "invalid_request_error", "invalid file id")
 		return "", nil, "", false
 	}
@@ -201,7 +229,7 @@ func resolveOwnedFileTarget(c *gin.Context) (string, *model.Channel, string, boo
 	}
 
 	userID := c.GetInt("id")
-	if binding.UserId != 0 && binding.UserId != userID {
+	if userID <= 0 || binding.UserId <= 0 || binding.UserId != userID {
 		writeFilesError(c, http.StatusForbidden, "permission_error", "file does not belong to current user")
 		return "", nil, "", false
 	}
@@ -366,4 +394,91 @@ func writeFilesError(c *gin.Context, status int, errType string, message string)
 			"message": message,
 		},
 	})
+}
+
+func isValidFileID(fileID string) bool {
+	if len(fileID) == 0 || len(fileID) > maxFileIDLength || fileID == "." || fileID == ".." {
+		return false
+	}
+	for i := range len(fileID) {
+		ch := fileID[i]
+		isAlphaNum := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
+		if !isAlphaNum && ch != '.' && ch != '_' && ch != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func readBoundedFilesMetadata(r io.Reader) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxFilesMetadataResponseBytes+1))
+	if err != nil {
+		return nil, errors.New("failed to read upstream response")
+	}
+	if len(data) > maxFilesMetadataResponseBytes {
+		return nil, errors.New("upstream response exceeds size limit")
+	}
+	return data, nil
+}
+
+func filterOwnedFilesListResponse(respBody []byte, userID int) ([]byte, error) {
+	var envelope map[string]json.RawMessage
+	if err := common.Unmarshal(respBody, &envelope); err != nil {
+		return nil, err
+	}
+	var entries []json.RawMessage
+	if rawData, ok := envelope["data"]; ok && len(rawData) > 0 && common.GetJsonType(rawData) != "null" {
+		if err := common.Unmarshal(rawData, &entries); err != nil {
+			return nil, err
+		}
+	}
+
+	filtered := make([]json.RawMessage, 0, len(entries))
+	var firstID, lastID string
+	for _, entry := range entries {
+		id := strings.TrimSpace(ojson.GetBytes(entry, "id").String())
+		if id == "" {
+			continue
+		}
+		binding, found := service.GetFileChannelBinding(id)
+		if !found || binding.UserId <= 0 || binding.UserId != userID {
+			continue
+		}
+		if firstID == "" {
+			firstID = id
+		}
+		lastID = id
+		filtered = append(filtered, entry)
+	}
+
+	encodedData, err := common.Marshal(filtered)
+	if err != nil {
+		return nil, err
+	}
+	envelope["data"] = encodedData
+
+	if _, hasFirst := envelope["first_id"]; hasFirst || firstID != "" {
+		if firstID == "" {
+			envelope["first_id"] = json.RawMessage("null")
+		} else {
+			raw, err := common.Marshal(firstID)
+			if err != nil {
+				return nil, err
+			}
+			envelope["first_id"] = raw
+		}
+	}
+	if _, hasLast := envelope["last_id"]; hasLast || lastID != "" {
+		if lastID == "" {
+			envelope["last_id"] = json.RawMessage("null")
+		} else {
+			raw, err := common.Marshal(lastID)
+			if err != nil {
+				return nil, err
+			}
+			envelope["last_id"] = raw
+		}
+	}
+
+	return common.Marshal(envelope)
 }

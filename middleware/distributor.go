@@ -105,7 +105,10 @@ func Distribute() func(c *gin.Context) {
 			}
 		}
 		if strings.Contains(c.Request.URL.Path, "/v1/messages") {
-			applyFileChannelAffinityPin(c, constraints)
+			if status, msg := applyFileChannelAffinityPin(c, constraints); status != 0 {
+				abortWithOpenAiMessage(c, status, msg)
+				return
+			}
 			_, pinned, _ = constraints.ResolvedPin()
 		}
 		if pinned || shouldSelectChannel {
@@ -768,46 +771,64 @@ func extractModelNameFromGeminiPath(path string) string {
 	return path[startIndex : startIndex+colonIndex]
 }
 
-// applyFileChannelAffinityPin pins POST /v1/messages to the channel (and key
-// slot) that uploaded any referenced Anthropic file_id owned by this user.
-func applyFileChannelAffinityPin(c *gin.Context, constraints *taskdto.ChannelConstraints) {
+// applyFileChannelAffinityPin validates ownership of every referenced
+// Anthropic file_id and pins POST /v1/messages to the originating channel and
+// key slot. It fails closed with 403 if any referenced file belongs to another
+// user (or lacks valid owner info) and 400 if referenced files conflict across
+// different upstream channels.
+func applyFileChannelAffinityPin(c *gin.Context, constraints *taskdto.ChannelConstraints) (int, string) {
 	if c == nil || c.Request == nil || constraints == nil {
-		return
+		return 0, ""
 	}
 	storage, err := common.GetBodyStorage(c)
 	if err != nil {
-		return
+		return 0, ""
 	}
 	rawBody, err := storage.Bytes()
 	if err != nil {
-		return
+		return 0, ""
 	}
 	if _, seekErr := storage.Seek(0, io.SeekStart); seekErr == nil {
 		c.Request.Body = io.NopCloser(storage)
 	}
 	fileIDs := service.ExtractAnthropicFileIDs(rawBody)
 	if len(fileIDs) == 0 {
-		return
+		return 0, ""
 	}
+
 	userID := c.GetInt("id")
+	pinnedChannelID := 0
+	pinnedKeyIndex := -1
 	for _, fileID := range fileIDs {
 		binding, found := service.GetFileChannelBinding(fileID)
 		if !found {
 			continue
 		}
-		if binding.UserId != 0 && binding.UserId != userID {
-			continue
+		if userID <= 0 || binding.UserId <= 0 || binding.UserId != userID {
+			return http.StatusForbidden, "file does not belong to current user"
 		}
+		if pinnedChannelID != 0 && binding.ChannelId != pinnedChannelID {
+			return http.StatusBadRequest, "referenced files belong to different upstream channels"
+		}
+		if pinnedChannelID == 0 {
+			pinnedChannelID = binding.ChannelId
+			pinnedKeyIndex = binding.KeyIndex
+		} else if pinnedKeyIndex >= 0 && binding.KeyIndex >= 0 && binding.KeyIndex != pinnedKeyIndex {
+			return http.StatusBadRequest, "referenced files belong to different upstream keys"
+		}
+	}
+
+	if pinnedChannelID > 0 {
 		constraints.AddPin(taskdto.ChannelPin{
-			ChannelId: binding.ChannelId,
+			ChannelId: pinnedChannelID,
 			Source:    pinSourceFileAffinity,
 			Rank:      pinRankFileAffinity,
 			RetryMode: taskdto.PinRetrySingleAttempt,
 		})
-		if binding.KeyIndex >= 0 {
-			c.Set(contextKeyFilePinnedChannelId, binding.ChannelId)
-			c.Set(contextKeyFilePinnedKeyIndex, binding.KeyIndex)
+		if pinnedKeyIndex >= 0 {
+			c.Set(contextKeyFilePinnedChannelId, pinnedChannelID)
+			c.Set(contextKeyFilePinnedKeyIndex, pinnedKeyIndex)
 		}
-		return
 	}
+	return 0, ""
 }

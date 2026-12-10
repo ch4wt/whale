@@ -479,25 +479,47 @@ func TestApplyFileChannelAffinityPin(t *testing.T) {
 	common.RedisEnabled = false
 	t.Cleanup(func() { common.RedisEnabled = prevRedis })
 
-	const fileID = "file-api-affinity-test-1"
-	service.SaveFileChannelBinding(fileID, service.FileChannelBinding{
+	const (
+		ownerFileID    = "file-api-affinity-owner-1"
+		ownerFileIDCh2 = "file-api-affinity-owner-ch2"
+		foreignFileID  = "file-api-affinity-foreign-2"
+	)
+	service.SaveFileChannelBinding(ownerFileID, service.FileChannelBinding{
 		ChannelId: 42,
 		KeyIndex:  2,
 		UserId:    7,
 		TokenId:   11,
 	})
-	t.Cleanup(func() { service.DeleteFileChannelBinding(fileID) })
+	service.SaveFileChannelBinding(ownerFileIDCh2, service.FileChannelBinding{
+		ChannelId: 43,
+		KeyIndex:  0,
+		UserId:    7,
+		TokenId:   11,
+	})
+	service.SaveFileChannelBinding(foreignFileID, service.FileChannelBinding{
+		ChannelId: 42,
+		KeyIndex:  2,
+		UserId:    99,
+		TokenId:   22,
+	})
+	t.Cleanup(func() {
+		service.DeleteFileChannelBinding(ownerFileID)
+		service.DeleteFileChannelBinding(ownerFileIDCh2)
+		service.DeleteFileChannelBinding(foreignFileID)
+	})
 
-	body := `{"model":"deepseek-flash","messages":[{"role":"user","content":[{"type":"document","source":{"type":"file","file_id":"` + fileID + `"}},{"type":"text","text":"summarize"}]}]}`
+	singleBody := `{"model":"deepseek-flash","messages":[{"role":"user","content":[{"type":"document","source":{"type":"file","file_id":"` + ownerFileID + `"}},{"type":"text","text":"summarize"}]}]}`
 
 	t.Run("owner request pins to originating channel and key", func(t *testing.T) {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
-		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(singleBody))
 		c.Request.Header.Set("Content-Type", "application/json")
 		c.Set("id", 7)
 
 		constraints := service.GetChannelConstraints(c)
-		applyFileChannelAffinityPin(c, constraints)
+		status, msg := applyFileChannelAffinityPin(c, constraints)
+		require.Equal(t, 0, status)
+		assert.Empty(t, msg)
 
 		pin, found, _ := constraints.ResolvedPin()
 		require.True(t, found)
@@ -508,19 +530,57 @@ func TestApplyFileChannelAffinityPin(t *testing.T) {
 
 		restored, err := io.ReadAll(c.Request.Body)
 		require.NoError(t, err)
-		assert.Equal(t, body, string(restored))
+		assert.Equal(t, singleBody, string(restored))
 	})
 
-	t.Run("different user cannot pin to another user's file channel", func(t *testing.T) {
+	t.Run("single foreign file_id aborts with 403", func(t *testing.T) {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
-		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(singleBody))
 		c.Request.Header.Set("Content-Type", "application/json")
 		c.Set("id", 99)
 
 		constraints := service.GetChannelConstraints(c)
-		applyFileChannelAffinityPin(c, constraints)
-
+		status, _ := applyFileChannelAffinityPin(c, constraints)
+		assert.Equal(t, http.StatusForbidden, status)
 		_, found, _ := constraints.ResolvedPin()
 		assert.False(t, found)
+	})
+
+	t.Run("owned file_id followed by foreign file_id aborts with 403", func(t *testing.T) {
+		mixedBody := `{"model":"deepseek-flash","messages":[{"role":"user","content":[{"type":"document","source":{"type":"file","file_id":"` + ownerFileID + `"}},{"type":"document","source":{"type":"file","file_id":"` + foreignFileID + `"}}]}]}`
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(mixedBody))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Set("id", 7)
+
+		constraints := service.GetChannelConstraints(c)
+		status, _ := applyFileChannelAffinityPin(c, constraints)
+		assert.Equal(t, http.StatusForbidden, status)
+		_, found, _ := constraints.ResolvedPin()
+		assert.False(t, found)
+	})
+
+	t.Run("owned file_ids on conflicting channels abort with 400", func(t *testing.T) {
+		conflictBody := `{"model":"deepseek-flash","messages":[{"role":"user","content":[{"type":"document","source":{"type":"file","file_id":"` + ownerFileID + `"}},{"type":"document","source":{"type":"file","file_id":"` + ownerFileIDCh2 + `"}}]}]}`
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(conflictBody))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Set("id", 7)
+
+		constraints := service.GetChannelConstraints(c)
+		status, _ := applyFileChannelAffinityPin(c, constraints)
+		assert.Equal(t, http.StatusBadRequest, status)
+		_, found, _ := constraints.ResolvedPin()
+		assert.False(t, found)
+	})
+
+	t.Run("zero user id fails closed with 403", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(singleBody))
+		c.Request.Header.Set("Content-Type", "application/json")
+
+		constraints := service.GetChannelConstraints(c)
+		status, _ := applyFileChannelAffinityPin(c, constraints)
+		assert.Equal(t, http.StatusForbidden, status)
 	})
 }
