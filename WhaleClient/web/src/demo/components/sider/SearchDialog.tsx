@@ -82,7 +82,7 @@ export const SearchDialog = ({ onClose }: { onClose: () => void }) => {
   }
 
   useEffect(() => {
-    inputRef.current?.focus()
+    inputRef.current?.focus({ preventScroll: true })
     const controller = controllerRef.current
     return () => {
       controller?.dispose()
@@ -223,7 +223,7 @@ export const SearchDialog = ({ onClose }: { onClose: () => void }) => {
               onClick={() => {
                 setQuery('')
                 controllerRef.current?.clear()
-                inputRef.current?.focus()
+                inputRef.current?.focus({ preventScroll: true })
               }}
             >
               ×

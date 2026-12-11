@@ -54,9 +54,12 @@ export const useMobileViewport = (enabled: boolean) => {
     const viewport = window.visualViewport
     const inputSelector = 'textarea, input:not([type="file"])'
     let animationFrame = 0
+    const root = document.documentElement
     const reset = () => {
       frame.style.removeProperty('--app-viewport-height')
       frame.style.removeProperty('--app-viewport-top')
+      root.style.removeProperty('--app-viewport-height')
+      root.style.removeProperty('--app-viewport-top')
     }
     const update = () => {
       // 双指缩放由浏览器处理，保持当前布局尺寸。
@@ -68,11 +71,12 @@ export const useMobileViewport = (enabled: boolean) => {
         reset()
         return
       }
-      frame.style.setProperty(
-        '--app-viewport-height',
-        `${viewport?.height ?? window.innerHeight}px`
-      )
-      frame.style.setProperty('--app-viewport-top', `${viewport?.offsetTop ?? 0}px`)
+      const viewportHeight = `${viewport?.height ?? window.innerHeight}px`
+      const viewportTop = `${viewport?.offsetTop ?? 0}px`
+      frame.style.setProperty('--app-viewport-height', viewportHeight)
+      frame.style.setProperty('--app-viewport-top', viewportTop)
+      root.style.setProperty('--app-viewport-height', viewportHeight)
+      root.style.setProperty('--app-viewport-top', viewportTop)
     }
     const scheduleFrame = () => {
       cancelAnimationFrame(animationFrame)

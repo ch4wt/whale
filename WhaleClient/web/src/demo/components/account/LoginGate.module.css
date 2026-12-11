@@ -78,3 +78,9 @@
   color: var(--dsw-alias-brand-primary, #4d6bfe);
   cursor: pointer;
 }
+
+@media not all and (min-width: 768px) {
+  .input {
+    font-size: 16px;
+  }
+}

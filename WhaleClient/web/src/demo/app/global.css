@@ -18,7 +18,7 @@ body {
   font-size: var(--ds-font-size-m);
   color: var(--dsw-alias-label-primary);
   background-color: var(--dsw-alias-bg-base);
-  -webkit-text-size-adjust: none;
+  -webkit-text-size-adjust: 100%;
   -webkit-tap-highlight-color: transparent;
   font-feature-settings: 'kern';
   -webkit-font-smoothing: antialiased;
@@ -47,8 +47,17 @@ body.change-theme *::after {
   html,
   body,
   #root {
+    width: 100%;
+    max-width: 100%;
     height: 100%;
     overflow: hidden;
     overscroll-behavior-y: none;
+  }
+
+  /* 移动端表单控件保持至少 16px，避免 iOS/WebKit 聚焦时自动放大视口 */
+  input:not([type='checkbox']):not([type='radio']):not([type='file']):not([type='hidden']),
+  select,
+  textarea {
+    font-size: 16px !important;
   }
 }

@@ -2659,3 +2659,96 @@ select {
 .bill-tag { padding: 2px 6px; border: 1px solid #4b5563; border-radius: 4px; font-size: 11px; color: #cbd5e1; }
 
 .pf-nav a:focus, .pf-nav button:focus { outline: none; }
+
+/* 移动端自适应与防输入框聚焦自动放大 */
+@media (max-width: 767px) {
+  .lp {
+    height: 100%;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+
+  .lp-nav {
+    box-sizing: border-box;
+    padding: 16px 20px;
+  }
+
+  .lp-main {
+    box-sizing: border-box;
+    width: 100%;
+    padding: 48px 16px 40px;
+    gap: 20px;
+  }
+
+  .lp-news {
+    max-width: 100%;
+    margin-bottom: 12px;
+  }
+
+  .lp-title {
+    max-width: 100%;
+    font-size: 28px;
+    letter-spacing: 0.16em;
+    text-indent: 0.16em;
+    word-break: keep-all;
+  }
+
+  .lp-actions {
+    flex-direction: column;
+    width: 100%;
+    gap: 12px;
+  }
+
+  .lp-action {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .lp-dialog,
+  .lp-dialog-wide {
+    box-sizing: border-box;
+    width: min(480px, calc(100vw - 32px));
+    max-height: calc(100dvh - 32px);
+    overflow-y: auto;
+  }
+
+  .login {
+    padding: 16px;
+    overflow-y: auto;
+  }
+
+  .login-card {
+    max-width: min(380px, 100%);
+  }
+
+  .field input,
+  .acc-inline input,
+  .usage-field input,
+  .pf-select select,
+  .composer textarea,
+  .topbar select {
+    font-size: 16px;
+  }
+
+  .acc-inline {
+    flex-wrap: wrap;
+  }
+
+  .acc-inline input {
+    height: 38px;
+  }
+
+  .usage,
+  .pf {
+    height: 100%;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+
+  .usage-dialog {
+    box-sizing: border-box;
+    width: min(340px, calc(100vw - 32px));
+    max-height: calc(100dvh - 32px);
+    overflow-y: auto;
+  }
+}
