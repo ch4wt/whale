@@ -1,3 +1,11 @@
+.stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .container {
   flex: 1;
   min-height: 0;
@@ -13,7 +21,15 @@
 }
 
 @media not all and (min-width: 768px) {
-  .container {
+  .stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.container {
     overflow: hidden;
     scrollbar-gutter: auto;
   }

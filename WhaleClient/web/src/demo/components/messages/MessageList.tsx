@@ -18,7 +18,9 @@ import type { Message, Session } from '../../services/chat/types.js'
 import { IconChevronDownOutline14 } from '../base/icons.js'
 import { closeSearchPanel } from '../search/searchPanelState.js'
 import { AssistantMessage } from './AssistantMessage.js'
+import { ConversationOutline } from './ConversationOutline.js'
 import styles from './MessageList.module.css'
+import { extractOutlineItems, shouldShowOutline } from './outlineState.js'
 import { ScrollToBottomContext } from './scrollContext.js'
 import { isNearBottom, resolveScrollTransition } from './scrollState.js'
 import { UserMessage } from './UserMessage.js'
@@ -48,14 +50,15 @@ const escapeSelectorValue = (value: string): string =>
 
 const scrollMessageElementIntoView = (
   scrollEl: HTMLDivElement,
-  targetEl: HTMLElement
+  targetEl: HTMLElement,
+  block: 'center' | 'start' = 'center'
 ): number | null => {
   const containerRect = scrollEl.getBoundingClientRect()
   const elRect = targetEl.getBoundingClientRect()
   if (containerRect.height > 0) {
     const offsetWithinContainer = elRect.top - containerRect.top + scrollEl.scrollTop
     const desiredTop =
-      elRect.height > containerRect.height * 0.8
+      block === 'start' || elRect.height > containerRect.height * 0.8
         ? offsetWithinContainer - 24
         : offsetWithinContainer - (containerRect.height - elRect.height) / 2
     const maxTop = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight)
@@ -68,7 +71,7 @@ const scrollMessageElementIntoView = (
     return clampedTop
   }
   if (typeof targetEl.scrollIntoView === 'function') {
-    targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    targetEl.scrollIntoView({ behavior: 'smooth', block })
   }
   return null
 }
@@ -332,6 +335,34 @@ export const MessageList = ({
     () => (shareActive ? new Map(messages.map((msg, idx) => [msg.id, idx])) : null),
     [shareActive, messages]
   )
+  const outlineItems = useMemo(
+    () => extractOutlineItems(messages, t('chatOutlineAttachmentFallback')),
+    [messages, t]
+  )
+  const showOutline = shouldShowOutline(outlineItems, isMobile)
+
+  const jumpToOutlineMessage = useCallback((messageId: string) => {
+    const scrollEl = scrollRef.current
+    if (!scrollEl) {
+      return
+    }
+    const targetEl = scrollEl.querySelector<HTMLElement>(
+      `[data-message-id="${escapeSelectorValue(messageId)}"]`
+    )
+    if (!targetEl) {
+      return
+    }
+    stickyRef.current = false
+    const targetTop = scrollMessageElementIntoView(scrollEl, targetEl, 'start')
+    const checkTop = targetTop ?? scrollEl.scrollTop
+    setShowScrollToBottom(
+      !isNearBottom({
+        scrollHeight: scrollEl.scrollHeight,
+        scrollTop: checkTop,
+        clientHeight: scrollEl.clientHeight,
+      })
+    )
+  }, [])
 
   const renderMessageItem = (message: Message, index: number) => {
     const highlighted = highlight?.sessionId === session.id && highlight.messageId === message.id
@@ -365,44 +396,54 @@ export const MessageList = ({
 
   return (
     <ScrollToBottomContext.Provider value={scrollToBottom}>
-      <div ref={isMobile ? undefined : scrollRef} className={styles.container}>
-        <div ref={isMobile ? scrollRef : undefined} className={styles.scroll}>
-          <div ref={contentRef} className={styles.column}>
-            {shareActive
-              ? turns.map((turn) => (
-                  <ShareTurnRow
-                    key={turn.id}
-                    turnIndex={turn.index}
-                    selected={selectedTurnIds.has(turn.id)}
-                    disabled={shareBusy}
-                    onToggle={() => toggleShareTurn(turn.id)}
-                  >
-                    {turn.user
-                      ? renderMessageItem(turn.user, indexById?.get(turn.user.id) ?? 0)
-                      : null}
-                    {turn.assistant
-                      ? renderMessageItem(turn.assistant, indexById?.get(turn.assistant.id) ?? 0)
-                      : null}
-                  </ShareTurnRow>
-                ))
-              : messages.map((message, index) => renderMessageItem(message, index))}
+      <div className={styles.stage}>
+        <div ref={isMobile ? undefined : scrollRef} className={styles.container}>
+          <div ref={isMobile ? scrollRef : undefined} className={styles.scroll}>
+            <div ref={contentRef} className={styles.column}>
+              {shareActive
+                ? turns.map((turn) => (
+                    <ShareTurnRow
+                      key={turn.id}
+                      turnIndex={turn.index}
+                      selected={selectedTurnIds.has(turn.id)}
+                      disabled={shareBusy}
+                      onToggle={() => toggleShareTurn(turn.id)}
+                    >
+                      {turn.user
+                        ? renderMessageItem(turn.user, indexById?.get(turn.user.id) ?? 0)
+                        : null}
+                      {turn.assistant
+                        ? renderMessageItem(turn.assistant, indexById?.get(turn.assistant.id) ?? 0)
+                        : null}
+                    </ShareTurnRow>
+                  ))
+                : messages.map((message, index) => renderMessageItem(message, index))}
+            </div>
+          </div>
+          <div className={styles.footerWrap}>
+            {showScrollToBottom ? (
+              <div className={styles.scrollButtonAnchor}>
+                <button
+                  type="button"
+                  className={styles.scrollToBottom}
+                  aria-label={t('scrollToBottom')}
+                  onClick={jumpToBottom}
+                >
+                  <IconChevronDownOutline14 />
+                </button>
+              </div>
+            ) : null}
+            {footer}
           </div>
         </div>
-        <div className={styles.footerWrap}>
-          {showScrollToBottom ? (
-            <div className={styles.scrollButtonAnchor}>
-              <button
-                type="button"
-                className={styles.scrollToBottom}
-                aria-label={t('scrollToBottom')}
-                onClick={jumpToBottom}
-              >
-                <IconChevronDownOutline14 />
-              </button>
-            </div>
-          ) : null}
-          {footer}
-        </div>
+        {showOutline ? (
+          <ConversationOutline
+            sessionId={session.id}
+            items={outlineItems}
+            scrollContainerRef={scrollRef}
+            onJumpToMessage={jumpToOutlineMessage}
+          />
+        ) : null}
       </div>
     </ScrollToBottomContext.Provider>
   )

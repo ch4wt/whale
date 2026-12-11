@@ -261,4 +261,7 @@ export const zh = {
   searchConversationsFailed: '搜索失败，请稍后重试',
   searchConversationsClear: '清空搜索',
   searchConversationsClose: '关闭搜索',
+  chatOutlineAriaLabel: '对话快捷目录',
+  chatOutlineOpenAriaLabel: '展开对话快捷目录',
+  chatOutlineAttachmentFallback: '附件消息',
 } as const

@@ -273,4 +273,7 @@ export const en = {
   searchConversationsFailed: 'Search failed. Please try again.',
   searchConversationsClear: 'Clear search',
   searchConversationsClose: 'Close search',
+  chatOutlineAriaLabel: 'Conversation quick outline',
+  chatOutlineOpenAriaLabel: 'Expand conversation quick outline',
+  chatOutlineAttachmentFallback: 'Attachment',
 } satisfies Record<keyof typeof zh, string>
