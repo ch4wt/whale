@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useIsMobile } from '../../app/viewport.js'
 import {
+  groupMessagesIntoTurns,
+  ShareTurnRow,
+  toggleShareTurn,
+  useConvShareStore,
+} from '../../features/conv-share/index.js'
+import {
   buildMessageVersions,
   getVisibleMessages,
   type MessageVersions,
@@ -141,37 +147,69 @@ export const MessageList = ({
 
   const lastIndex = messages.length - 1
   const uploadRetryId = getUploadRetryId(messages, streaming)
+  const shareActive = useConvShareStore(
+    (state) => state.active && state.sessionId === session.id
+  )
+  const selectedTurnIds = useConvShareStore((state) => state.selectedTurnIds)
+  const shareBusy = useConvShareStore((state) => state.busyAction !== null)
+  const turns = useMemo(
+    () => (shareActive ? groupMessagesIntoTurns(messages) : []),
+    [shareActive, messages]
+  )
+  const indexById = useMemo(
+    () => (shareActive ? new Map(messages.map((msg, idx) => [msg.id, idx])) : null),
+    [shareActive, messages]
+  )
+
+  const renderMessageItem = (message: Message, index: number) =>
+    message.role === 'user' ? (
+      <UserMessage
+        key={message.id}
+        sessionId={session.id}
+        message={message}
+        retryUploadId={uploadRetryId}
+        isFirst={index === 0}
+        isLast={index === lastIndex || index === lastIndex - 1}
+        busy={streaming}
+        versions={versions.get(message.id) ?? EMPTY_VERSIONS}
+        onSelectVersion={selectVersion}
+      />
+    ) : (
+      <AssistantMessage
+        key={message.id}
+        sessionId={session.id}
+        message={message}
+        isLast={index === lastIndex}
+        streaming={streaming && index === lastIndex}
+        busy={streaming}
+        versions={versions.get(message.id) ?? EMPTY_VERSIONS}
+        onSelectVersion={selectVersion}
+      />
+    )
+
   return (
     <ScrollToBottomContext.Provider value={scrollToBottom}>
       <div ref={isMobile ? undefined : scrollRef} className={styles.container}>
         <div ref={isMobile ? scrollRef : undefined} className={styles.scroll}>
           <div ref={contentRef} className={styles.column}>
-            {messages.map((message, index) =>
-              message.role === 'user' ? (
-                <UserMessage
-                  key={message.id}
-                  sessionId={session.id}
-                  message={message}
-                  retryUploadId={uploadRetryId}
-                  isFirst={index === 0}
-                  isLast={index === lastIndex || index === lastIndex - 1}
-                  busy={streaming}
-                  versions={versions.get(message.id) ?? EMPTY_VERSIONS}
-                  onSelectVersion={selectVersion}
-                />
-              ) : (
-                <AssistantMessage
-                  key={message.id}
-                  sessionId={session.id}
-                  message={message}
-                  isLast={index === lastIndex}
-                  streaming={streaming && index === lastIndex}
-                  busy={streaming}
-                  versions={versions.get(message.id) ?? EMPTY_VERSIONS}
-                  onSelectVersion={selectVersion}
-                />
-              )
-            )}
+            {shareActive
+              ? turns.map((turn) => (
+                  <ShareTurnRow
+                    key={turn.id}
+                    turnIndex={turn.index}
+                    selected={selectedTurnIds.has(turn.id)}
+                    disabled={shareBusy}
+                    onToggle={() => toggleShareTurn(turn.id)}
+                  >
+                    {turn.user
+                      ? renderMessageItem(turn.user, indexById?.get(turn.user.id) ?? 0)
+                      : null}
+                    {turn.assistant
+                      ? renderMessageItem(turn.assistant, indexById?.get(turn.assistant.id) ?? 0)
+                      : null}
+                  </ShareTurnRow>
+                ))
+              : messages.map((message, index) => renderMessageItem(message, index))}
           </div>
         </div>
         {footer}

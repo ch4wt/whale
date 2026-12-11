@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { App as DemoApp } from './demo/app/App.js'
+import { isShareHashRoute, SharePreviewPage } from './demo/features/conv-share/index.js'
 import { setupTheme } from './demo/app/theme.js'
 import { ensureKatex } from './demo/services/markdown/katex.js'
 import { setApiKey } from './demo/services/settings.js'
@@ -60,7 +61,15 @@ const Root = () => {
   // 只有 #chat 才进会话；其他一律先看首页
   const [route, setRoute] = useState(() => location.hash)
   useEffect(() => {
-    document.title = route === '#chat' ? 'Whale Chat' : route === '#billing' ? '账单' : route === '#usage' ? '用量与余额' : 'Whale Girl'
+    document.title = isShareHashRoute(route)
+      ? '分享对话 - Whale Chat'
+      : route === '#chat'
+        ? 'Whale Chat'
+        : route === '#billing'
+          ? '账单'
+          : route === '#usage'
+            ? '用量与余额'
+            : 'Whale Girl'
   }, [route])
 
   useEffect(() => {
@@ -161,6 +170,10 @@ const Root = () => {
       rememberUser(value.user.username)
     }
     setAuth(value)
+  }
+
+  if (isShareHashRoute(route)) {
+    return <SharePreviewPage hash={route} />
   }
 
   if ((route === '#usage' || route === '#billing') && auth) {
