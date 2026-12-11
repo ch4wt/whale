@@ -6,6 +6,7 @@ import {
   IconDataOutline16,
   IconDownloadOutline16,
   IconEllipsisOutline16,
+  IconMultiSelectOutline16,
   IconPanelLeftOutline16,
   IconPinOutline16,
   IconSearchOutline16,
@@ -42,15 +43,6 @@ import { AppDialog } from '../../../gate/views/AppDialog.js'
 import { AccountDialog } from '../../../gate/views/AccountDialog.js'
 import { SearchDialog } from './SearchDialog.js'
 import styles from './Sider.module.css'
-
-const SelectIcon = () => (
-  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden>
-    <circle cx="4" cy="5.5" r="1.8" stroke="currentColor" strokeWidth="1.2" fill="none" />
-    <path d="M7.2 5.5h5.6" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-    <circle cx="4" cy="10.5" r="1.8" stroke="currentColor" strokeWidth="1.2" fill="none" />
-    <path d="M7.2 10.5h5.6" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-  </svg>
-)
 
 const getMessageText = (message: Message): string =>
   message.role === 'user' ? message.content : getReplyText(message)
@@ -297,7 +289,7 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
                   <IconButton
                     size="xs"
                     className={styles.selectToggle}
-                    icon={<SelectIcon />}
+                    icon={<IconMultiSelectOutline16 />}
                     tooltip={t('sessionItemMenuMultiSelectOption')}
                     tooltipPlacement="bottom"
                     onClick={() => {
@@ -388,7 +380,13 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
         />
 
         <div className={styles.accountRow} ref={accountRef}>
-          <button type="button" className={styles.account} onClick={() => setMenuOpen((v) => !v)}>
+          <button
+            type="button"
+            className={styles.account}
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            onClick={() => setMenuOpen((v) => !v)}
+          >
             <span className={styles.accountAvatarWrap}>
               {brand.avatar ? (
                 <img className={styles.accountAvatar} src={avatar || brand.avatar} alt="" />
@@ -401,14 +399,9 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
             <span className={styles.accountInfo}>
               <span className={styles.accountName}>{userName || session?.username || brand.account || brand.name}</span>
             </span>
-          </button>
-          <button
-            type="button"
-            className={styles.accountMore}
-            aria-label="更多"
-            onClick={() => setMenuOpen((v) => !v)}
-          >
-            <IconEllipsisOutline16 />
+            <span className={styles.accountMore} aria-hidden="true">
+              <IconEllipsisOutline16 />
+            </span>
           </button>
 
           {menuOpen ? (

@@ -4,6 +4,7 @@ import { useTranslate } from '../../i18n/index.js'
 import {
   IconEditOutline16,
   IconEllipsisOutline16,
+  IconMultiSelectOutline16,
   IconPinOutline16,
   IconTrashOutline16,
 } from '../base/icons.js'
@@ -34,13 +35,6 @@ const ShareIcon = () => (
     <circle cx="4" cy="8" r="1.9" stroke="currentColor" strokeWidth="1.1" />
     <circle cx="12" cy="12.4" r="1.9" stroke="currentColor" strokeWidth="1.1" />
     <path d="M5.7 7.1 10.4 4.5M5.7 8.9l4.7 2.6" stroke="currentColor" strokeWidth="1.1" />
-  </svg>
-)
-
-const MultiIcon = () => (
-  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden>
-    <ellipse cx="8" cy="8" rx="5.4" ry="4" stroke="currentColor" strokeWidth="1.1" />
-    <path d="M5.6 10.4 10.4 5.6" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" />
   </svg>
 )
 
@@ -160,7 +154,7 @@ export const SessionItem = memo(function SessionItem({
             {
               key: 'multi',
               label: t('sessionItemMenuMultiSelectOption'),
-              icon: <MultiIcon />,
+              icon: <IconMultiSelectOutline16 />,
               onSelect: () => onMultiSelect?.(),
             },
             {

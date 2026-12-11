@@ -554,3 +554,12 @@ export const IconPinOutline16 = () => (
     />
   </svg>
 )
+
+export const IconMultiSelectOutline16 = () => (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <circle cx="3.6" cy="4.75" r="1.6" stroke="currentColor" strokeWidth="1.3" />
+    <path d="M7.7 4.75H14" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+    <circle cx="3.6" cy="11.25" r="1.6" stroke="currentColor" strokeWidth="1.3" />
+    <path d="M7.7 11.25H14" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+  </svg>
+)

@@ -137,7 +137,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 2px 10px;
+  padding: 2px 6px 2px 10px;
   font-size: 12px;
   line-height: 18px;
   font-weight: 500;
@@ -162,7 +162,7 @@
   gap: 10px;
   box-sizing: border-box;
   width: 100%;
-  padding: 8px 6px;
+  padding: 8px 10px 8px 6px;
   border: none;
   border-radius: 12px;
   background: none;
@@ -172,7 +172,8 @@
   user-select: none;
   outline: none;
 
-  &:hover {
+  &:hover,
+  &[aria-expanded='true'] {
     background-color: var(--dsw-specific-sidebar-nav-item-hover);
   }
 
@@ -207,6 +208,7 @@
 
 .accountInfo {
   display: flex;
+  flex: 1;
   flex-direction: column;
   min-width: 0;
   line-height: 1.25;
@@ -321,7 +323,7 @@
   }
 
   .sectionHeader {
-    padding: 4px 10px 3px;
+    padding: 4px 6px 3px 12px;
     font-size: 14px;
     line-height: 22px;
   }
@@ -436,27 +438,19 @@
   position: relative;
   display: flex;
   align-items: center;
-  gap: 4px;
   margin: 0 -12px;
   padding: 10px 12px 12px;
   background: var(--dsw-alias-bg-base, rgba(0, 0, 0, 0.25));
 }
 
 .accountMore {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
-  border: none;
-  border-radius: 8px;
-  background: none;
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
   color: var(--dsw-alias-label-secondary);
-  cursor: pointer;
-}
-
-.accountMore:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
 }
 
 .menu {
@@ -512,10 +506,7 @@
 }
 
 .selectToggle {
-  width: 24px;
-  height: 24px;
-  background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-tertiary);
 }
 
 .selectToggle:hover {
