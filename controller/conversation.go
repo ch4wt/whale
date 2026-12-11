@@ -6,8 +6,10 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
@@ -116,6 +118,165 @@ func requireConversationUserID(c *gin.Context) (int, bool) {
 		return 0, false
 	}
 	return userID, true
+}
+
+const (
+	defaultConversationSearchLimit = 30
+	maxConversationSearchLimit     = 100
+	searchSnippetContextRunes      = 20
+)
+
+var (
+	mdCodeFencePattern   = regexp.MustCompile("(?m)^[ \t]*(?:```|~~~)[^\n]*$")
+	mdInlineCodePattern  = regexp.MustCompile("`([^`]*)`")
+	mdImagePattern       = regexp.MustCompile(`!\[([^\]]*)\]\([^)]*\)`)
+	mdLinkPattern        = regexp.MustCompile(`\[([^\]]+)\]\([^)]*\)`)
+	mdTableSepPattern    = regexp.MustCompile(`(?m)^[ \t]*\|?(?:[ \t]*:?-{3,}:?[ \t]*\|)+[ \t]*:?-{3,}:?[ \t]*\|?[ \t]*$`)
+	mdHeadingPattern     = regexp.MustCompile(`(?m)^[ \t]*#{1,6}[ \t]+`)
+	mdBlockquotePattern  = regexp.MustCompile(`(?m)^[ \t]*>[ \t]?`)
+	mdHRPattern          = regexp.MustCompile(`(?m)^[ \t]*(?:[-*_][ \t]*){3,}$`)
+	mdListMarkerPattern  = regexp.MustCompile(`(?m)^[ \t]*(?:[-*+]|\d+\.)[ \t]+`)
+	mdStrikePattern      = regexp.MustCompile(`~~([^~]+)~~`)
+	mdBoldStarPattern    = regexp.MustCompile(`\*\*\*([^*]+)\*\*\*|\*\*([^*]+)\*\*|\*([^\s*\n](?:[^*\n]*[^\s*\n])?)\*`)
+	mdBoldUnderPattern   = regexp.MustCompile(`___([^_]+)___|__([^_]+)__`)
+	mdItalicUnderPattern = regexp.MustCompile(`(^|[\s(\[{"'‘“（【])_([^\s_\n](?:[^_\n]*[^\s_\n])?)_([\s.,!?;:)\]}"'’”）】]|$)`)
+)
+
+type conversationSearchItemDTO struct {
+	ConversationID string  `json:"conversation_id"`
+	MessageID      *string `json:"message_id"`
+	Title          string  `json:"title"`
+	Snippet        string  `json:"snippet"`
+	MatchType      string  `json:"match_type"`
+	UpdatedAt      string  `json:"updated_at"`
+}
+
+func stripMarkdownForSnippet(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	s = mdCodeFencePattern.ReplaceAllString(s, "\n")
+	s = mdInlineCodePattern.ReplaceAllString(s, "$1")
+	s = mdImagePattern.ReplaceAllString(s, "$1")
+	s = mdLinkPattern.ReplaceAllString(s, "$1")
+	s = mdTableSepPattern.ReplaceAllString(s, " ")
+	s = mdHeadingPattern.ReplaceAllString(s, "")
+	s = mdBlockquotePattern.ReplaceAllString(s, "")
+	s = mdHRPattern.ReplaceAllString(s, " ")
+	s = mdListMarkerPattern.ReplaceAllString(s, "")
+	s = mdStrikePattern.ReplaceAllString(s, "$1")
+	s = mdBoldStarPattern.ReplaceAllString(s, "$1$2$3")
+	s = mdBoldUnderPattern.ReplaceAllString(s, "$1$2")
+	s = mdItalicUnderPattern.ReplaceAllString(s, "$1$2$3")
+	s = strings.ReplaceAll(s, "|", " ")
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func findCaseInsensitiveRuneIndex(haystack []rune, needleLower []rune) int {
+	if len(needleLower) == 0 || len(needleLower) > len(haystack) {
+		return -1
+	}
+	limit := len(haystack) - len(needleLower)
+	for i := 0; i <= limit; i++ {
+		matched := true
+		for j := range needleLower {
+			if unicode.ToLower(haystack[i+j]) != needleLower[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return i
+		}
+	}
+	return -1
+}
+
+func extractSearchSnippet(rawText string, query string) string {
+	cleaned := stripMarkdownForSnippet(rawText)
+	queryRunes := []rune(query)
+	for i := range queryRunes {
+		queryRunes[i] = unicode.ToLower(queryRunes[i])
+	}
+
+	targetRunes := []rune(cleaned)
+	matchIdx := findCaseInsensitiveRuneIndex(targetRunes, queryRunes)
+	if matchIdx < 0 {
+		// Fall back to whitespace-collapsed raw text if Markdown stripping removed
+		// the matched syntax or URL portion.
+		collapsedRaw := strings.Join(strings.Fields(rawText), " ")
+		rawRunes := []rune(collapsedRaw)
+		if rawIdx := findCaseInsensitiveRuneIndex(rawRunes, queryRunes); rawIdx >= 0 {
+			targetRunes = rawRunes
+			matchIdx = rawIdx
+		}
+	}
+
+	if matchIdx < 0 {
+		maxLen := searchSnippetContextRunes * 2
+		if len(targetRunes) <= maxLen {
+			return string(targetRunes)
+		}
+		return string(targetRunes[:maxLen]) + "..."
+	}
+
+	start := max(0, matchIdx-searchSnippetContextRunes)
+	end := min(len(targetRunes), matchIdx+len(queryRunes)+searchSnippetContextRunes)
+
+	var b strings.Builder
+	if start > 0 {
+		b.WriteString("...")
+	}
+	b.WriteString(string(targetRunes[start:end]))
+	if end < len(targetRunes) {
+		b.WriteString("...")
+	}
+	return b.String()
+}
+
+func SearchConversations(c *gin.Context) {
+	userID, ok := requireConversationUserID(c)
+	if !ok {
+		return
+	}
+	query := strings.TrimSpace(c.Query("q"))
+	if query == "" {
+		common.ApiSuccess(c, gin.H{"items": []conversationSearchItemDTO{}})
+		return
+	}
+
+	limit := defaultConversationSearchLimit
+	if rawLimit := strings.TrimSpace(c.Query("limit")); rawLimit != "" {
+		if parsed, err := strconv.Atoi(rawLimit); err == nil && parsed > 0 {
+			limit = min(parsed, maxConversationSearchLimit)
+		}
+	}
+
+	hits, err := model.SearchConversations(c.Request.Context(), userID, query, limit)
+	if err != nil {
+		common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Failed to search conversations"))
+		return
+	}
+
+	items := make([]conversationSearchItemDTO, 0, len(hits))
+	for i := range hits {
+		hit := hits[i]
+		var msgID *string
+		snippetSource := hit.Title
+		if hit.MatchType == model.ConversationSearchMatchMessage {
+			id := hit.MessageID
+			msgID = &id
+			snippetSource = hit.Content
+		}
+		items = append(items, conversationSearchItemDTO{
+			ConversationID: hit.ConversationID,
+			MessageID:      msgID,
+			Title:          hit.Title,
+			Snippet:        extractSearchSnippet(snippetSource, query),
+			MatchType:      hit.MatchType,
+			UpdatedAt:      time.UnixMilli(hit.UpdatedAt).UTC().Format("2006-01-02T15:04:05.000Z"),
+		})
+	}
+	common.ApiSuccess(c, gin.H{"items": items})
 }
 
 func ListConversations(c *gin.Context) {

@@ -198,6 +198,7 @@ func SetApiRouter(router *gin.Engine) {
 		conversationRoute.Use(middleware.DisableCache(), middleware.UserAuth())
 		{
 			conversationRoute.GET("", controller.ListConversations)
+			conversationRoute.GET("/search", controller.SearchConversations)
 			conversationRoute.POST("", controller.CreateConversation)
 			conversationRoute.POST("/import", controller.ImportConversations)
 			conversationRoute.GET("/:id/messages", controller.GetConversationMessages)

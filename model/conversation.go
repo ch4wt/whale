@@ -3,6 +3,8 @@ package model
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 
 	"gorm.io/gorm"
 )
@@ -318,4 +320,154 @@ func ImportConversationsBatch(
 		}
 		return nil
 	})
+}
+
+const (
+	ConversationSearchMatchMessage = "message"
+	ConversationSearchMatchTitle   = "title"
+)
+
+// ConversationSearchHit represents a single search hit from either a message body
+// or a conversation title (when no messages in that conversation matched).
+type ConversationSearchHit struct {
+	ConversationID string
+	MessageID      string
+	Title          string
+	Content        string
+	MatchType      string
+	UpdatedAt      int64
+}
+
+func buildConversationSearchLikePattern(query string, sqliteDialect bool) string {
+	var normalized string
+	if sqliteDialect {
+		// SQLite's LOWER() only folds ASCII A-Z; preserve non-ASCII case so
+		// non-ASCII characters match consistently against LOWER(col).
+		var b strings.Builder
+		b.Grow(len(query))
+		for i := range len(query) {
+			ch := query[i]
+			if ch >= 'A' && ch <= 'Z' {
+				ch += 'a' - 'A'
+			}
+			b.WriteByte(ch)
+		}
+		normalized = b.String()
+	} else {
+		normalized = strings.ToLower(query)
+	}
+	replacer := strings.NewReplacer(
+		"!", "!!",
+		"%", "!%",
+		"_", "!_",
+	)
+	return "%" + replacer.Replace(normalized) + "%"
+}
+
+// SearchConversations searches all non-deleted conversations owned by userID across
+// both user/assistant message contents and conversation titles. Message hits are
+// returned per matching message; title-only hits are returned once per conversation
+// that has no matching messages. Results are sorted newest-first and capped to limit.
+func SearchConversations(ctx context.Context, userID int, query string, limit int) ([]ConversationSearchHit, error) {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return []ConversationSearchHit{}, nil
+	}
+	if limit <= 0 {
+		limit = 30
+	} else if limit > 100 {
+		limit = 100
+	}
+
+	db := DB.WithContext(ctx)
+	pattern := buildConversationSearchLikePattern(query, db.Dialector.Name() == "sqlite")
+
+	type messageHitRow struct {
+		ConversationID string
+		MessageID      string
+		Title          string
+		Content        LongText
+		CreatedAt      int64
+		ConvUpdatedAt  int64
+	}
+	var msgRows []messageHitRow
+	if err := db.Table("messages AS m").
+		Select("m.conversation_id AS conversation_id, m.id AS message_id, c.title AS title, m.content AS content, m.created_at AS created_at, c.updated_at AS conv_updated_at").
+		Joins("INNER JOIN conversations AS c ON c.id = m.conversation_id AND c.user_id = m.user_id").
+		Where("m.user_id = ? AND c.user_id = ? AND c.is_deleted = ?", userID, userID, false).
+		Where("m.role IN (?, ?)", "user", "assistant").
+		Where("LOWER(m.content) LIKE ? ESCAPE '!'", pattern).
+		Order("m.created_at DESC, m.id DESC").
+		Limit(limit).
+		Scan(&msgRows).Error; err != nil {
+		return nil, err
+	}
+
+	type titleHitRow struct {
+		ConversationID string
+		Title          string
+		UpdatedAt      int64
+	}
+	var titleRows []titleHitRow
+	if err := db.Table("conversations AS c").
+		Select("c.id AS conversation_id, c.title AS title, c.updated_at AS updated_at").
+		Where("c.user_id = ? AND c.is_deleted = ?", userID, false).
+		Where("LOWER(c.title) LIKE ? ESCAPE '!'", pattern).
+		Where(
+			"NOT EXISTS (SELECT 1 FROM messages AS m WHERE m.conversation_id = c.id AND m.user_id = ? AND m.role IN (?, ?) AND LOWER(m.content) LIKE ? ESCAPE '!')",
+			userID, "user", "assistant", pattern,
+		).
+		Order("c.updated_at DESC, c.id DESC").
+		Limit(limit).
+		Scan(&titleRows).Error; err != nil {
+		return nil, err
+	}
+
+	hits := make([]ConversationSearchHit, 0, len(msgRows)+len(titleRows))
+	for i := range msgRows {
+		ts := msgRows[i].CreatedAt
+		if ts <= 0 {
+			ts = msgRows[i].ConvUpdatedAt
+		}
+		hits = append(hits, ConversationSearchHit{
+			ConversationID: msgRows[i].ConversationID,
+			MessageID:      msgRows[i].MessageID,
+			Title:          msgRows[i].Title,
+			Content:        string(msgRows[i].Content),
+			MatchType:      ConversationSearchMatchMessage,
+			UpdatedAt:      ts,
+		})
+	}
+	for i := range titleRows {
+		hits = append(hits, ConversationSearchHit{
+			ConversationID: titleRows[i].ConversationID,
+			Title:          titleRows[i].Title,
+			MatchType:      ConversationSearchMatchTitle,
+			UpdatedAt:      titleRows[i].UpdatedAt,
+		})
+	}
+
+	slices.SortFunc(hits, func(a, b ConversationSearchHit) int {
+		if a.UpdatedAt != b.UpdatedAt {
+			if a.UpdatedAt > b.UpdatedAt {
+				return -1
+			}
+			return 1
+		}
+		if a.MatchType != b.MatchType {
+			if a.MatchType == ConversationSearchMatchMessage {
+				return -1
+			}
+			return 1
+		}
+		if a.ConversationID != b.ConversationID {
+			return strings.Compare(b.ConversationID, a.ConversationID)
+		}
+		return strings.Compare(b.MessageID, a.MessageID)
+	})
+
+	if len(hits) > limit {
+		hits = hits[:limit]
+	}
+	return hits, nil
 }

@@ -308,6 +308,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 
 	// router/api-router.go: /api/conversations
 	"GET /api/conversations":              accessTokenScopeRule("profile:read"),
+	"GET /api/conversations/search":       accessTokenScopeRule("profile:read"),
 	"GET /api/conversations/:id/messages": accessTokenScopeRule("profile:read"),
 	"POST /api/conversations":             accessTokenScopeRule("profile:write"),
 	"POST /api/conversations/import":      accessTokenScopeRule("profile:write"),

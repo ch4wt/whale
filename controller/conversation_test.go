@@ -7,8 +7,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
+	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/middleware"
@@ -46,6 +49,7 @@ func newConversationTestRouter(userID int) *gin.Engine {
 		c.Next()
 	})
 	group.GET("", ListConversations)
+	group.GET("/search", SearchConversations)
 	group.POST("", CreateConversation)
 	group.POST("/import", ImportConversations)
 	group.GET("/:id/messages", GetConversationMessages)
@@ -753,6 +757,7 @@ func TestConversationImportAndIsolation(t *testing.T) {
 func TestConversationAccessTokenRouteRules(t *testing.T) {
 	expected := map[string]string{
 		"GET /api/conversations":              "profile:read",
+		"GET /api/conversations/search":       "profile:read",
 		"GET /api/conversations/:id/messages": "profile:read",
 		"POST /api/conversations":             "profile:write",
 		"POST /api/conversations/import":      "profile:write",
@@ -829,4 +834,293 @@ func TestConversationPinAndOrdering(t *testing.T) {
 	assert.Equal(t, "conv-new", listResp.Data.Items[0].ID)
 	assert.Equal(t, "conv-old", listResp.Data.Items[1].ID)
 	assert.False(t, listResp.Data.Items[1].IsPinned)
+}
+
+func TestConversationSearch(t *testing.T) {
+	db := setupConversationTestDB(t)
+	routerA := newConversationTestRouter(401)
+	routerB := newConversationTestRouter(402)
+	routerUnauth := newConversationTestRouter(0)
+
+	type searchRespBody struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Items []conversationSearchItemDTO `json:"items"`
+		} `json:"data"`
+	}
+
+	doSearch := func(r *gin.Engine, rawQuery string) (*httptest.ResponseRecorder, searchRespBody) {
+		t.Helper()
+		rec := performJSONRequest(t, r, http.MethodGet, "/api/conversations/search"+rawQuery, nil)
+		var parsed searchRespBody
+		if rec.Code == http.StatusOK {
+			require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &parsed))
+		}
+		return rec, parsed
+	}
+
+	// Unauthenticated request returns 401.
+	rec, _ := doSearch(routerUnauth, "?q=test")
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+
+	// Empty and whitespace-only q return 200 with items: [] (never null).
+	for _, rawQ := range []string{"", "?q=", "?q=%20%20%09%0A"} {
+		rec, resp := doSearch(routerA, rawQ)
+		require.Equal(t, http.StatusOK, rec.Code, rawQ)
+		assert.True(t, resp.Success)
+		assert.Contains(t, rec.Body.String(), `"items":[]`)
+		assert.Empty(t, resp.Data.Items)
+	}
+
+	// Seed User A conversations:
+	// 1. Multi-hit conversation (title AND 3 user/assistant messages contain "置", plus 1 system message ignored).
+	convMulti := "conv-search-multi"
+	require.NoError(t, db.Create(&model.Conversation{
+		ID:        convMulti,
+		UserID:    401,
+		Title:     "系统配置说明",
+		CreatedAt: 1730000000000,
+		UpdatedAt: 1730000050000,
+	}).Error)
+	require.NoError(t, db.Create(&[]model.ConversationMessage{
+		{
+			ID:             "msg-m-1",
+			ConversationID: convMulti,
+			UserID:         401,
+			Role:           "user",
+			Content:        model.LongText("如何调整代理设置？"),
+			CreatedAt:      1730000010000,
+		},
+		{
+			ID:             "msg-m-2",
+			ConversationID: convMulti,
+			UserID:         401,
+			Role:           "assistant",
+			Content:        model.LongText("### **设置**\n修改 `user_id` 打开 [配置中心](https://example.com/cfg)。"),
+			CreatedAt:      1730000030000,
+		},
+		{
+			ID:             "msg-m-3",
+			ConversationID: convMulti,
+			UserID:         401,
+			Role:           "user",
+			Content:        model.LongText("感谢，已经完成前置检查。"),
+			CreatedAt:      1730000020000,
+		},
+		{
+			ID:             "msg-m-sys",
+			ConversationID: convMulti,
+			UserID:         401,
+			Role:           "system",
+			Content:        model.LongText("系统提示词包含置字，不应被搜索命中"),
+			CreatedAt:      1730000040000,
+		},
+	}).Error)
+
+	// 2. Title-only match conversation (title contains "置", messages do NOT).
+	convTitleOnly := "conv-search-title-only"
+	require.NoError(t, db.Create(&model.Conversation{
+		ID:        convTitleOnly,
+		UserID:    401,
+		Title:     "环境部署与重置计划",
+		CreatedAt: 1730000000000,
+		UpdatedAt: 1730000025000,
+	}).Error)
+	require.NoError(t, db.Create(&model.ConversationMessage{
+		ID:             "msg-to-1",
+		ConversationID: convTitleOnly,
+		UserID:         401,
+		Role:           "user",
+		Content:        model.LongText("这里没有任何匹配的字"),
+		CreatedAt:      1730000024000,
+	}).Error)
+
+	// 3. Soft-deleted conversation (MUST NOT appear in search results).
+	convDeleted := "conv-search-deleted"
+	require.NoError(t, db.Create(&model.Conversation{
+		ID:        convDeleted,
+		UserID:    401,
+		Title:     "已删除配置",
+		IsDeleted: true,
+		CreatedAt: 1730000000000,
+		UpdatedAt: 1730000090000,
+	}).Error)
+	require.NoError(t, db.Create(&model.ConversationMessage{
+		ID:             "msg-del-1",
+		ConversationID: convDeleted,
+		UserID:         401,
+		Role:           "assistant",
+		Content:        model.LongText("已删除对话里的设置内容"),
+		CreatedAt:      1730000090000,
+	}).Error)
+
+	// 4. Case-insensitive ASCII & special characters conversation.
+	convSpecial := "conv-search-special"
+	require.NoError(t, db.Create(&model.Conversation{
+		ID:        convSpecial,
+		UserID:    401,
+		Title:     "Special Chars & DeepSeek",
+		CreatedAt: 1730000000000,
+		UpdatedAt: 1730000060000,
+	}).Error)
+	require.NoError(t, db.Create(&[]model.ConversationMessage{
+		{
+			ID:             "msg-sp-1",
+			ConversationID: convSpecial,
+			UserID:         401,
+			Role:           "user",
+			Content:        model.LongText("Rate is 100% and key is foo_bar with path C:\\new\\dir and [tag] and 'quote' and !bang"),
+			CreatedAt:      1730000061000,
+		},
+		{
+			ID:             "msg-sp-2",
+			ConversationID: convSpecial,
+			UserID:         401,
+			Role:           "assistant",
+			Content:        model.LongText("Rate is 1000 and key is fooXbar without wildcards, DEEPSEEK-V4 works great"),
+			CreatedAt:      1730000062000,
+		},
+	}).Error)
+
+	// 5. User B conversation with identical keyword (MUST NOT leak to User A).
+	convUserB := "conv-search-user-b"
+	require.NoError(t, db.Create(&model.Conversation{
+		ID:        convUserB,
+		UserID:    402,
+		Title:     "User B 机密配置",
+		CreatedAt: 1730000000000,
+		UpdatedAt: 1730000099000,
+	}).Error)
+	require.NoError(t, db.Create(&model.ConversationMessage{
+		ID:             "msg-b-1",
+		ConversationID: convUserB,
+		UserID:         402,
+		Role:           "assistant",
+		Content:        model.LongText("这是用户B的私密设置内容"),
+		CreatedAt:      1730000099000,
+	}).Error)
+
+	// Single-char Chinese query "置":
+	// Expected order (newest first):
+	// 1) msg-m-2 (1730000030000, message)
+	// 2) convTitleOnly (1730000025000, title, message_id=null)
+	// 3) msg-m-3 (1730000020000, message)
+	// 4) msg-m-1 (1730000010000, message)
+	// Excluded: msg-m-sys (system role), convMulti title duplicate, convDeleted, convUserB.
+	rec, resp := doSearch(routerA, "?q="+url.QueryEscape("置"))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.True(t, resp.Success)
+	require.Len(t, resp.Data.Items, 4)
+
+	assert.Equal(t, convMulti, resp.Data.Items[0].ConversationID)
+	require.NotNil(t, resp.Data.Items[0].MessageID)
+	assert.Equal(t, "msg-m-2", *resp.Data.Items[0].MessageID)
+	assert.Equal(t, "message", resp.Data.Items[0].MatchType)
+	assert.Equal(t, "系统配置说明", resp.Data.Items[0].Title)
+	assert.Equal(t, time.UnixMilli(1730000030000).UTC().Format("2006-01-02T15:04:05.000Z"), resp.Data.Items[0].UpdatedAt)
+	// Markdown stripped, snake_case preserved.
+	assert.NotContains(t, resp.Data.Items[0].Snippet, "###")
+	assert.NotContains(t, resp.Data.Items[0].Snippet, "**")
+	assert.NotContains(t, resp.Data.Items[0].Snippet, "https://example.com")
+	assert.Contains(t, resp.Data.Items[0].Snippet, "配置中心")
+	assert.Contains(t, resp.Data.Items[0].Snippet, "user_id")
+
+	assert.Equal(t, convTitleOnly, resp.Data.Items[1].ConversationID)
+	assert.Nil(t, resp.Data.Items[1].MessageID)
+	assert.Equal(t, "title", resp.Data.Items[1].MatchType)
+	assert.Equal(t, "环境部署与重置计划", resp.Data.Items[1].Title)
+	assert.Equal(t, "环境部署与重置计划", resp.Data.Items[1].Snippet)
+	assert.Equal(t, time.UnixMilli(1730000025000).UTC().Format("2006-01-02T15:04:05.000Z"), resp.Data.Items[1].UpdatedAt)
+	assert.Contains(t, rec.Body.String(), `"message_id":null`)
+
+	assert.Equal(t, convMulti, resp.Data.Items[2].ConversationID)
+	require.NotNil(t, resp.Data.Items[2].MessageID)
+	assert.Equal(t, "msg-m-3", *resp.Data.Items[2].MessageID)
+	assert.Equal(t, "message", resp.Data.Items[2].MatchType)
+
+	assert.Equal(t, convMulti, resp.Data.Items[3].ConversationID)
+	require.NotNil(t, resp.Data.Items[3].MessageID)
+	assert.Equal(t, "msg-m-1", *resp.Data.Items[3].MessageID)
+	assert.Equal(t, "message", resp.Data.Items[3].MatchType)
+
+	// Limit parameter caps returned items cleanly.
+	rec, resp = doSearch(routerA, "?q="+url.QueryEscape("置")+"&limit=2")
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Len(t, resp.Data.Items, 2)
+	require.NotNil(t, resp.Data.Items[0].MessageID)
+	assert.Equal(t, "msg-m-2", *resp.Data.Items[0].MessageID)
+	assert.Nil(t, resp.Data.Items[1].MessageID)
+	assert.Equal(t, convTitleOnly, resp.Data.Items[1].ConversationID)
+
+	// User B sees ONLY User B's data.
+	rec, resp = doSearch(routerB, "?q="+url.QueryEscape("置"))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Len(t, resp.Data.Items, 1)
+	assert.Equal(t, convUserB, resp.Data.Items[0].ConversationID)
+	require.NotNil(t, resp.Data.Items[0].MessageID)
+	assert.Equal(t, "msg-b-1", *resp.Data.Items[0].MessageID)
+
+	// Case-insensitive ASCII multi-char query.
+	rec, resp = doSearch(routerA, "?q=DeEpSeEk-v4")
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Len(t, resp.Data.Items, 1)
+	require.NotNil(t, resp.Data.Items[0].MessageID)
+	assert.Equal(t, "msg-sp-2", *resp.Data.Items[0].MessageID)
+
+	// Special characters: no SQL errors, no wildcard leaks.
+	specialCases := []struct {
+		query     string
+		wantMsgID string
+		wantLen   int
+	}{
+		{query: "100%", wantMsgID: "msg-sp-1", wantLen: 1},
+		{query: "foo_bar", wantMsgID: "msg-sp-1", wantLen: 1},
+		{query: `C:\new\dir`, wantMsgID: "msg-sp-1", wantLen: 1},
+		{query: "[tag]", wantMsgID: "msg-sp-1", wantLen: 1},
+		{query: "'quote'", wantMsgID: "msg-sp-1", wantLen: 1},
+		{query: "!bang", wantMsgID: "msg-sp-1", wantLen: 1},
+		{query: "' OR 1=1 --", wantLen: 0},
+		{query: "%", wantMsgID: "msg-sp-1", wantLen: 1},
+	}
+	for _, tc := range specialCases {
+		rec, resp = doSearch(routerA, "?q="+url.QueryEscape(tc.query))
+		require.Equal(t, http.StatusOK, rec.Code, "query=%q", tc.query)
+		require.Len(t, resp.Data.Items, tc.wantLen, "query=%q", tc.query)
+		if tc.wantLen > 0 {
+			require.NotNil(t, resp.Data.Items[0].MessageID, "query=%q", tc.query)
+			assert.Equal(t, tc.wantMsgID, *resp.Data.Items[0].MessageID, "query=%q", tc.query)
+		}
+	}
+
+	// Long message Markdown stripping & snippet truncation (~20 runes context + leading/trailing "...").
+	convLong := "conv-search-long-md"
+	require.NoError(t, db.Create(&model.Conversation{
+		ID:        convLong,
+		UserID:    401,
+		Title:     "长文本测试",
+		CreatedAt: 1730000100000,
+		UpdatedAt: 1730000100000,
+	}).Error)
+	longPrefix := strings.Repeat("前", 35)
+	longSuffix := strings.Repeat("后", 35)
+	require.NoError(t, db.Create(&model.ConversationMessage{
+		ID:             "msg-long-1",
+		ConversationID: convLong,
+		UserID:         401,
+		Role:           "assistant",
+		Content:        model.LongText("```markdown\n" + longPrefix + " **核心关键词** " + longSuffix + "\n```"),
+		CreatedAt:      1730000101000,
+	}).Error)
+
+	rec, resp = doSearch(routerA, "?q="+url.QueryEscape("核心关键词"))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Len(t, resp.Data.Items, 1)
+	snippet := resp.Data.Items[0].Snippet
+	assert.True(t, strings.HasPrefix(snippet, "..."), "expected leading ellipsis, got %q", snippet)
+	assert.True(t, strings.HasSuffix(snippet, "..."), "expected trailing ellipsis, got %q", snippet)
+	assert.Contains(t, snippet, "核心关键词")
+	assert.NotContains(t, snippet, "```")
+	assert.NotContains(t, snippet, "**")
+	// 3 ("...") + 20 before + 5 ("核心关键词") + 20 after + 3 ("...") = 51 runes.
+	assert.Equal(t, 51, utf8.RuneCountInString(snippet), "snippet=%q", snippet)
 }
