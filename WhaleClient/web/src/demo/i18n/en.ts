@@ -250,4 +250,5 @@ export const en = {
   sharePreviewInvalidTitle: 'Invalid or corrupted share link',
   sharePreviewInvalidDesc: 'Please verify the full link was copied or ask the sender to generate a new one.',
   sharePreviewBackToChat: 'Open Chat',
+  scrollToBottom: 'Scroll to bottom',
 } satisfies Record<keyof typeof zh, string>

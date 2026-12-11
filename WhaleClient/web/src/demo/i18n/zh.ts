@@ -240,4 +240,5 @@ export const zh = {
   sharePreviewInvalidTitle: '分享链接无效或已损坏',
   sharePreviewInvalidDesc: '请确认链接是否复制完整，或联系分享者重新生成。',
   sharePreviewBackToChat: '返回对话',
+  scrollToBottom: '回到底部',
 } as const

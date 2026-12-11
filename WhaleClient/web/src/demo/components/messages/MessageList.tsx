@@ -6,18 +6,21 @@ import {
   toggleShareTurn,
   useConvShareStore,
 } from '../../features/conv-share/index.js'
+import { useTranslate } from '../../i18n/index.js'
 import {
   buildMessageVersions,
   getVisibleMessages,
   type MessageVersions,
 } from '../../services/chat/branches.js'
 import { selectMessageVersion } from '../../services/chat/store.js'
-import type { Session } from '../../services/chat/types.js'
+import type { Message, Session } from '../../services/chat/types.js'
+import { IconChevronDownOutline14 } from '../base/icons.js'
 import { closeSearchPanel } from '../search/searchPanelState.js'
 import { AssistantMessage } from './AssistantMessage.js'
+import styles from './MessageList.module.css'
 import { ScrollToBottomContext } from './scrollContext.js'
+import { isNearBottom, resolveScrollTransition } from './scrollState.js'
 import { UserMessage } from './UserMessage.js'
-import type { Message } from '../../services/chat/types.js'
 
 /**
  * 会话共用可重试的附件上传失败入口，覆盖当前提问与历史消息中的附件。
@@ -33,10 +36,7 @@ const getUploadRetryId = (messages: Message[], streaming: boolean) => {
     ? last.id
     : null
 }
-import styles from './MessageList.module.css'
 
-/** 距底部小于该值时视为在底部，流式内容增长时跟随 */
-const STICKY_THRESHOLD = 40
 const EMPTY_VERSIONS: MessageVersions = { ids: [], index: -1 }
 
 export const MessageList = ({
@@ -48,12 +48,14 @@ export const MessageList = ({
   streaming: boolean
   footer: React.ReactNode
 }) => {
+  const t = useTranslate()
   const isMobile = useIsMobile()
   const scrollRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const stickyRef = useRef(true)
   const scrollTopRef = useRef(0)
   const restoreScrollRef = useRef<{ messageId: string; top: number } | null>(null)
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false)
   const messages = getVisibleMessages(session)
   const [previousVersions, setPreviousVersions] = useState(() =>
     buildMessageVersions(session, new Map())
@@ -74,6 +76,30 @@ export const MessageList = ({
     }
   }, [])
 
+  const syncScrollButton = useCallback((el: HTMLDivElement) => {
+    const nearBottom = isNearBottom(el)
+    if (nearBottom) {
+      stickyRef.current = true
+    }
+    scrollTopRef.current = el.scrollTop
+    setShowScrollToBottom(!stickyRef.current && !nearBottom)
+  }, [])
+
+  const jumpToBottom = useCallback(() => {
+    const el = scrollRef.current
+    if (!el) {
+      return
+    }
+    stickyRef.current = true
+    setShowScrollToBottom(false)
+    if (typeof el.scrollTo === 'function') {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+    } else {
+      el.scrollTop = el.scrollHeight
+      scrollTopRef.current = el.scrollTop
+    }
+  }, [])
+
   // 内容、键盘和输入框高度变化时，继续遵循当前跟随状态。
   useLayoutEffect(() => {
     const content = contentRef.current
@@ -81,7 +107,18 @@ export const MessageList = ({
     if (!content || !scroll) {
       return
     }
-    const observer = new ResizeObserver(scrollToBottom)
+    const handleResize = () => {
+      if (stickyRef.current) {
+        scrollToBottom()
+        setShowScrollToBottom(false)
+        return
+      }
+      if (isNearBottom(scroll)) {
+        stickyRef.current = true
+        setShowScrollToBottom(false)
+      }
+    }
+    const observer = new ResizeObserver(handleResize)
     observer.observe(content)
     observer.observe(scroll)
     return () => observer.disconnect()
@@ -99,11 +136,13 @@ export const MessageList = ({
         scroll.scrollTop += switcher.getBoundingClientRect().top - anchor.top
       }
       restoreScrollRef.current = null
+      syncScrollButton(scroll)
       return
     }
     stickyRef.current = true
     scrollToBottom()
-  }, [session.id, lastMessageId, scrollToBottom])
+    setShowScrollToBottom(false)
+  }, [session.id, lastMessageId, scrollToBottom, syncScrollButton])
 
   useEffect(closeSearchPanel, [session.id, lastMessageId])
 
@@ -128,22 +167,26 @@ export const MessageList = ({
     }
     if (stickyRef.current) {
       scrollToBottom()
+      setShowScrollToBottom(false)
     } else {
       el.scrollTop = scrollTopRef.current
+      syncScrollButton(el)
     }
     const onScroll = () => {
-      const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < STICKY_THRESHOLD
-      // 仅在用户向上滚动时停止跟随底部，布局或内容增高时保持跟随状态。
-      if (nearBottom) {
-        stickyRef.current = true
-      } else if (el.scrollTop < scrollTopRef.current) {
-        stickyRef.current = false
-      }
-      scrollTopRef.current = el.scrollTop
+      const next = resolveScrollTransition({
+        sticky: stickyRef.current,
+        prevScrollTop: scrollTopRef.current,
+        scrollHeight: el.scrollHeight,
+        scrollTop: el.scrollTop,
+        clientHeight: el.clientHeight,
+      })
+      stickyRef.current = next.sticky
+      scrollTopRef.current = next.scrollTop
+      setShowScrollToBottom(next.showScrollToBottom)
     }
     el.addEventListener('scroll', onScroll, { passive: true })
     return () => el.removeEventListener('scroll', onScroll)
-  }, [isMobile, scrollToBottom])
+  }, [isMobile, scrollToBottom, syncScrollButton])
 
   const lastIndex = messages.length - 1
   const uploadRetryId = getUploadRetryId(messages, streaming)
@@ -212,7 +255,21 @@ export const MessageList = ({
               : messages.map((message, index) => renderMessageItem(message, index))}
           </div>
         </div>
-        {footer}
+        <div className={styles.footerWrap}>
+          {showScrollToBottom ? (
+            <div className={styles.scrollButtonAnchor}>
+              <button
+                type="button"
+                className={styles.scrollToBottom}
+                aria-label={t('scrollToBottom')}
+                onClick={jumpToBottom}
+              >
+                <IconChevronDownOutline14 />
+              </button>
+            </div>
+          ) : null}
+          {footer}
+        </div>
       </div>
     </ScrollToBottomContext.Provider>
   )
