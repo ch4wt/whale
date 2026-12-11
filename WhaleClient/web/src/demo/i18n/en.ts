@@ -251,4 +251,17 @@ export const en = {
   sharePreviewInvalidDesc: 'Please verify the full link was copied or ask the sender to generate a new one.',
   sharePreviewBackToChat: 'Open Chat',
   scrollToBottom: 'Scroll to bottom',
+  contextWindowTitle: 'Context Window',
+  contextWindowAriaLabel: 'Context window: {percent} used, {used} / {limit} tokens',
+  contextWindowTooltip: 'Context Window · {percent} used ({used} / {limit})',
+  contextWindowPercentUsed: '{percent} used',
+  contextWindowTokensSummary: '{used} / {limit} tokens',
+  contextWindowConversation: 'Conversation',
+  contextWindowCurrentInput: 'Current Input',
+  contextWindowInstructionsAndTools: 'Instructions & Tools',
+  contextWindowFree: 'Free',
+  contextWindowNearLimitNotice:
+    'This conversation is approaching the 1M token limit. Consider starting a new chat soon.',
+  contextWindowExceededNotice:
+    'The 1M context limit has been exceeded. Please shorten your input or start a new chat before sending.',
 } satisfies Record<keyof typeof zh, string>
