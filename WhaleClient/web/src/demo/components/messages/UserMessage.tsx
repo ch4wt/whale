@@ -28,6 +28,7 @@ export const UserMessage = memo(function UserMessage({
   isFirst,
   isLast,
   busy,
+  highlighted = false,
   versions,
   onSelectVersion,
 }: {
@@ -38,6 +39,7 @@ export const UserMessage = memo(function UserMessage({
   isFirst: boolean
   isLast: boolean
   busy: boolean
+  highlighted?: boolean
   versions: MessageVersions
   onSelectVersion: SelectMessageVersion
 }) {
@@ -72,7 +74,10 @@ export const UserMessage = memo(function UserMessage({
   }
 
   return (
-    <div className={clsx(styles.container, isFirst && styles.isFirst)}>
+    <div
+      data-message-id={message.id}
+      className={clsx(styles.container, isFirst && styles.isFirst, highlighted && styles.searchHighlight)}
+    >
       <img
         className={styles.userAvatar}
         src={avatar || brand.avatar}

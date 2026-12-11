@@ -18,16 +18,14 @@ import {
 import { setSiderCollapsed } from '../../services/settings.js'
 import { brand } from '../../app/brand.js'
 import { readSession, signOut } from '../../../gate/session.js'
-import { getReplyText } from '../../services/chat/reply.js'
 import { groupSessions } from '../../services/chat/sessionGroups.js'
 import {
   newChat,
   pinSessions,
   removeSession,
-  selectSession,
   useChatStore,
 } from '../../services/chat/store.js'
-import type { Message, SessionSummary } from '../../services/chat/types.js'
+import type { SessionSummary } from '../../services/chat/types.js'
 import { Button } from '../base/Button.js'
 import { IconButton } from '../base/IconButton.js'
 import { Modal } from '../base/Modal.js'
@@ -43,22 +41,6 @@ import { AppDialog } from '../../../gate/views/AppDialog.js'
 import { AccountDialog } from '../../../gate/views/AccountDialog.js'
 import { SearchDialog } from './SearchDialog.js'
 import styles from './Sider.module.css'
-
-const getMessageText = (message: Message): string =>
-  message.role === 'user' ? message.content : getReplyText(message)
-
-/** 搜索命中片段：取第一条包含关键词的消息 */
-const snippet = (id: string, keyword: string): string => {
-  const detail = useChatStore.getState().sessionCache[id]
-  if (!detail) return ''
-  const key = keyword.trim().toLowerCase()
-  const hit = detail.messages.find((message) => getMessageText(message).toLowerCase().includes(key))
-  if (!hit) return ''
-  const text = getMessageText(hit)
-  const index = text.toLowerCase().indexOf(key)
-  const start = Math.max(0, index - 14)
-  return `${start > 0 ? '…' : ''}${text.slice(start, index + 26)}…`
-}
 
 /** 展开的侧边栏：名称与收起按钮、开启新对话、按时间分组的会话列表、底部设置；移动端放在抽屉里，收起按钮关闭抽屉 */
 export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
@@ -110,7 +92,6 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
   const [avatar, setAvatar] = useState<string | null>(() => readAvatar())
   const [userName, setUserName] = useState(() => readSession()?.username ?? '')
 
-  const [query] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
   const [deleting, setDeleting] = useState<SessionSummary | null>(null)
   const exitSelectMode = () => {
@@ -130,22 +111,11 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
   }, [selectMode, deleting, searchOpen, appOpen, accountOpen])
 
   const session = readSession()
-  const filtered = useMemo(() => {
-    const value = query.trim().toLowerCase()
-    if (!value) return sessions
-    const cache = useChatStore.getState().sessionCache
-    return sessions.filter((item) => {
-      if ((item.title || '').toLowerCase().includes(value)) return true
-      const detail = cache[item.id]
-      if (!detail) return false
-      return detail.messages.some((message) => getMessageText(message).toLowerCase().includes(value))
-    })
-  }, [sessions, query])
   const pinned = useMemo(
     () => new Set(sessions.filter((item) => item.pinned).map((item) => item.id)),
     [sessions]
   )
-  const groups = useMemo(() => groupSessions(filtered, now, t, pinned), [filtered, now, t, pinned])
+  const groups = useMemo(() => groupSessions(sessions, now, t, pinned), [sessions, now, t, pinned])
   const selectedIds = useMemo(
     () => sessions.filter((item) => selected.has(item.id)).map((item) => item.id),
     [sessions, selected]
@@ -208,7 +178,7 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
             <IconButton
               size="m"
               icon={<IconSearchOutline16 />}
-              tooltip="搜索对话"
+              tooltip={t('searchConversationsTooltip')}
               tooltipPlacement="bottom"
               onClick={() => setSearchOpen(true)}
             />
@@ -253,27 +223,6 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
         </button>
       )}
       <div className={styles.listWrap}>
-        {query.trim() ? (
-          <div className={styles.list}>
-            {filtered.length === 0 ? (
-              <div className={styles.emptyResult}>没有匹配的对话</div>
-            ) : (
-              filtered.map((item) => (
-                <div
-                  key={item.id}
-                  className={styles.resultItem}
-                  onClick={() => {
-                    selectSession(item.id)
-                    closeMobileSider()
-                  }}
-                >
-                  <div className={styles.resultTitle}>{item.title || t('untitledChat')}</div>
-                  <div className={styles.resultSnippet}>{snippet(item.id, query)}</div>
-                </div>
-              ))
-            )}
-          </div>
-        ) : (
         <div className={styles.list}>
           {groups.map((group, groupIndex) => (
             <div
@@ -325,7 +274,6 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
             </div>
           ))}
         </div>
-        )}
       </div>
       {selectMode ? (
         <div className={styles.selectFooter}>

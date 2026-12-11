@@ -82,6 +82,21 @@ export type ImportConversationsResponse = {
   items: ConversationDTO[]
 }
 
+export type ConversationSearchMatchType = 'title' | 'message'
+
+export type ConversationSearchItem = {
+  conversation_id: string
+  message_id: string | null
+  title: string
+  snippet: string
+  match_type: ConversationSearchMatchType
+  updated_at: string
+}
+
+export type ConversationSearchResponse = {
+  items: ConversationSearchItem[]
+}
+
 const isDemoHash = (): boolean =>
   typeof location !== 'undefined' && typeof location.hash === 'string' && location.hash === '#demo'
 
@@ -187,6 +202,35 @@ export const deleteConversation = async (
       bearer: auth.token,
     }
   )
+}
+
+export const searchConversations = async (
+  query: string,
+  options?: { limit?: number; signal?: AbortSignal; auth?: StoredAuth | null }
+): Promise<ConversationSearchItem[]> => {
+  const trimmed = query.trim()
+  if (!trimmed) {
+    return []
+  }
+  const auth = options?.auth !== undefined ? options.auth : loadAuth()
+  if (!canSyncConversations(auth)) {
+    return []
+  }
+  const params = new URLSearchParams({ q: trimmed })
+  const limit = options?.limit ?? 30
+  if (Number.isFinite(limit) && limit > 0) {
+    params.set('limit', String(Math.min(100, Math.floor(limit))))
+  }
+  const data = await request<ConversationSearchResponse>(
+    auth.server,
+    `/api/conversations/search?${params.toString()}`,
+    {
+      method: 'GET',
+      bearer: auth.token,
+      signal: options?.signal,
+    }
+  )
+  return Array.isArray(data?.items) ? data.items : []
 }
 
 export const importConversationsBatch = async (

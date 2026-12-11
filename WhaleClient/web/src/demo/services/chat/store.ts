@@ -37,8 +37,15 @@ import {
   useUploads,
 } from '../attachments.js'
 import { useSettings } from '../settings.js'
-import { appendBranch, getVisibleMessages, normalizeSession, selectVersion } from './branches.js'
+import {
+  appendBranch,
+  getVisibleMessages,
+  normalizeSession,
+  revealMessageInBranch,
+  selectVersion,
+} from './branches.js'
 import * as db from './db.js'
+import { clearPendingMessageJump, requestMessageJump } from './messageJumpState.js'
 import {
   clearAllDrafts,
   clearDraft,
@@ -575,6 +582,7 @@ export const resetChatStore = (): void => {
   clearAllDrafts()
   resetUploads()
   db.clearMemoryFiles()
+  clearPendingMessageJump()
   set({
     ready: false,
     initError: false,
@@ -630,7 +638,10 @@ export const loadCloudSession = async (id: string): Promise<Session> => {
 }
 
 /** 同一会话合并并发读取；切换只改变 activeId，旧请求不会把界面切回去。 */
-export const ensureSessionLoaded = (id: string): Promise<void> => {
+export const ensureSessionLoaded = (
+  id: string,
+  options?: { allowMissingSummary?: boolean }
+): Promise<void> => {
   if (getSession(id)) {
     return Promise.resolve()
   }
@@ -640,33 +651,40 @@ export const ensureSessionLoaded = (id: string): Promise<void> => {
   }
   const epoch = historyEpoch
   const startPinSeq = pinSeq.get(id) ?? 0
+  const allowMissingSummary = Boolean(options?.allowMissingSummary)
   set((state) => ({ sessionLoadErrors: { ...state.sessionLoadErrors, [id]: false } }))
   const load = { promise: Promise.resolve() }
   sessionLoads.set(id, load)
   load.promise = (async () => {
     try {
       const hydrated = await loadCloudSession(id)
-      if (epoch !== historyEpoch || sessionLoads.get(id) !== load) {
+      if (epoch !== historyEpoch || sessionLoads.get(id) !== load || deletingSessions.has(id)) {
         return
       }
       const summary = get().sessions.find((session) => session.id === id)
-      if (!summary) {
+      if (!summary && !allowMissingSummary) {
         return
       }
       // 读取期间若用户刚手动重命名或切换置顶，保留最新本地状态；否则以云端元数据为准。
-      const session: Session = {
-        ...hydrated,
-        ...(manuallyRenamed.has(id) ? { title: summary.title } : {}),
-        ...((pinSeq.get(id) ?? 0) !== startPinSeq ? { pinned: Boolean(summary.pinned) } : {}),
-      }
+      const session: Session = summary
+        ? {
+            ...hydrated,
+            ...(manuallyRenamed.has(id) ? { title: summary.title } : {}),
+            ...((pinSeq.get(id) ?? 0) !== startPinSeq ? { pinned: Boolean(summary.pinned) } : {}),
+          }
+        : hydrated
       touchSession(id)
       set((state) => ({
         sessionCache: { ...state.sessionCache, [id]: session },
-        sessions: sameSummary(summary, session)
-          ? state.sessions
-          : sortSessions(
-              state.sessions.map((item) => (item.id === id ? toSessionSummary(session) : item))
-            ),
+        sessions: summary
+          ? sameSummary(summary, session)
+            ? state.sessions
+            : sortSessions(
+                state.sessions.map((item) => (item.id === id ? toSessionSummary(session) : item))
+              )
+          : state.sessions.some((item) => item.id === id)
+            ? state.sessions
+            : sortSessions([...state.sessions, toSessionSummary(session)]),
       }))
       trimSessionCache()
     } catch (error) {
@@ -1081,18 +1099,71 @@ export const importCloudSessions = async (
 
 export const newChat = () => {
   if (!get().importingHistory) {
+    clearPendingMessageJump()
     set({ activeId: null })
     trimSessionCache()
   }
 }
 
 export const selectSession = (id: string) => {
-  if (!get().importingHistory && get().sessions.some((session) => session.id === id)) {
-    touchSession(id)
-    set({ activeId: id })
-    void ensureSessionLoaded(id)
-    trimSessionCache()
+  const state = get()
+  if (state.importingHistory) {
+    return
   }
+  const hasSummary = state.sessions.some((session) => session.id === id)
+  const canRetryCloud =
+    !hasSummary && state.activeId === id && state.sessionLoadErrors[id] === true && canSyncConversations()
+  if (!hasSummary && !canRetryCloud) {
+    return
+  }
+  clearPendingMessageJump()
+  touchSession(id)
+  set({ activeId: id })
+  void ensureSessionLoaded(id, canRetryCloud ? { allowMissingSummary: true } : undefined)
+  trimSessionCache()
+}
+
+/** 从历史搜索结果打开会话，并按需等待云端加载完成与展开分支以定位目标消息。 */
+export const openSessionFromSearch = (
+  conversationId: string,
+  messageId: string | null = null
+): Promise<void> => {
+  const state = get()
+  if (state.importingHistory || deletingSessions.has(conversationId)) {
+    return Promise.resolve()
+  }
+  const hasSummary = state.sessions.some((session) => session.id === conversationId)
+  const canLoadFromCloud = canSyncConversations()
+  if (!hasSummary && !canLoadFromCloud) {
+    return Promise.resolve()
+  }
+
+  if (messageId) {
+    requestMessageJump(conversationId, messageId)
+  } else {
+    clearPendingMessageJump()
+  }
+
+  const epoch = historyEpoch
+  touchSession(conversationId)
+  set({ activeId: conversationId })
+  trimSessionCache()
+
+  const revealIfNeeded = () => {
+    if (!messageId || epoch !== historyEpoch || get().activeId !== conversationId) {
+      return
+    }
+    updateSession(conversationId, (session) => revealMessageInBranch(session, messageId))
+  }
+
+  if (getSession(conversationId)) {
+    revealIfNeeded()
+    return Promise.resolve()
+  }
+  if (!canLoadFromCloud) {
+    return Promise.resolve()
+  }
+  return ensureSessionLoaded(conversationId, { allowMissingSummary: !hasSummary }).then(revealIfNeeded)
 }
 
 /** 乐观重命名：先更新侧栏与缓存，再 PATCH 云端；失败则回滚旧标题并弹出错误提示。 */
@@ -1248,6 +1319,7 @@ const removeSessionData = async (id: string): Promise<boolean> => {
 
   const epoch = historyEpoch
   deletingSessions.add(id)
+  clearPendingMessageJump(id)
   try {
     getStreamController(id)?.abort()
     sessionLoads.delete(id)

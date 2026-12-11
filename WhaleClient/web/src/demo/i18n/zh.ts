@@ -252,4 +252,13 @@ export const zh = {
   contextWindowFree: '剩余可用',
   contextWindowNearLimitNotice: '当前对话上下文较长，接近 1M 上限，建议适时开启新对话。',
   contextWindowExceededNotice: '已超出 1M 上下文限制，请精简当前输入或新建对话后再发送。',
+  searchConversationsTooltip: '搜索对话',
+  searchConversationsDialogLabel: '搜索历史对话',
+  searchConversationsPlaceholder: '搜索历史对话...',
+  searchConversationsHint: '输入关键词，搜索对话标题与历史消息',
+  searchConversationsLoading: '搜索中...',
+  searchConversationsEmpty: '没有匹配的对话',
+  searchConversationsFailed: '搜索失败，请稍后重试',
+  searchConversationsClear: '清空搜索',
+  searchConversationsClose: '关闭搜索',
 } as const

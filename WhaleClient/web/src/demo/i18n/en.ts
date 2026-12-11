@@ -264,4 +264,13 @@ export const en = {
     'This conversation is approaching the 1M token limit. Consider starting a new chat soon.',
   contextWindowExceededNotice:
     'The 1M context limit has been exceeded. Please shorten your input or start a new chat before sending.',
+  searchConversationsTooltip: 'Search chats',
+  searchConversationsDialogLabel: 'Search chat history',
+  searchConversationsPlaceholder: 'Search chat history...',
+  searchConversationsHint: 'Type keywords to search titles and messages',
+  searchConversationsLoading: 'Searching...',
+  searchConversationsEmpty: 'No matching conversations',
+  searchConversationsFailed: 'Search failed. Please try again.',
+  searchConversationsClear: 'Clear search',
+  searchConversationsClose: 'Close search',
 } satisfies Record<keyof typeof zh, string>

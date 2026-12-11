@@ -137,3 +137,42 @@
     --search-row-site-logo-color: var(--dsw-alias-interactive-bg-hover);
   }
 }
+
+.searchHighlight {
+  border-radius: 14px;
+  animation: assistantMessageSearchHighlight 1.5s ease-out forwards;
+
+  [data-ds-dark-theme] & {
+    animation-name: assistantMessageSearchHighlightDark;
+  }
+}
+
+@keyframes assistantMessageSearchHighlight {
+  0% {
+    background-color: rgba(57, 100, 254, 0.16);
+    box-shadow: 0 0 0 6px rgba(57, 100, 254, 0.16);
+  }
+  30% {
+    background-color: rgba(57, 100, 254, 0.12);
+    box-shadow: 0 0 0 6px rgba(57, 100, 254, 0.12);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: 0 0 0 6px transparent;
+  }
+}
+
+@keyframes assistantMessageSearchHighlightDark {
+  0% {
+    background-color: rgba(103, 158, 254, 0.24);
+    box-shadow: 0 0 0 6px rgba(103, 158, 254, 0.24);
+  }
+  30% {
+    background-color: rgba(103, 158, 254, 0.18);
+    box-shadow: 0 0 0 6px rgba(103, 158, 254, 0.18);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: 0 0 0 6px transparent;
+  }
+}

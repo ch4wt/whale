@@ -33,6 +33,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   isLast,
   streaming,
   busy,
+  highlighted = false,
   versions,
   onSelectVersion,
 }: {
@@ -41,6 +42,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   isLast: boolean
   streaming: boolean
   busy: boolean
+  highlighted?: boolean
   versions: MessageVersions
   onSelectVersion: SelectMessageVersion
 }) {
@@ -59,7 +61,10 @@ export const AssistantMessage = memo(function AssistantMessage({
   const waiting = streaming && view.steps.length === 0 && !view.answer && !message.thinking
   const summaryEntry = `${message.id}-summary`
   return (
-    <div className={styles.message}>
+    <div
+      data-message-id={message.id}
+      className={clsx(styles.message, highlighted && styles.searchHighlight)}
+    >
       {refused ? null : (
         <ReplyArea
           message={message}

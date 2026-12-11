@@ -115,3 +115,43 @@ export const selectVersion = (original: Session, messageId: string): Session => 
     ),
   }
 }
+
+/** 切换分支选择，使任意历史消息成为当前可见路径上的节点（供搜索结果定位使用）。 */
+export const revealMessageInBranch = (original: Session, messageId: string): Session => {
+  if (getVisibleMessages(original).some((item) => item.id === messageId)) {
+    return original
+  }
+  const session = normalizeSession(original)
+  const byId = new Map(session.messages.map((item) => [item.id, item]))
+  if (!byId.has(messageId)) {
+    return original
+  }
+  const childByParent = new Map<string, string>()
+  const visited = new Set<string>()
+  let currentId: string | null = messageId
+  let rootId = session.rootMessageId ?? messageId
+  while (currentId && !visited.has(currentId)) {
+    visited.add(currentId)
+    const node = byId.get(currentId)
+    if (!node) {
+      break
+    }
+    const parentId = node.parentId ?? null
+    if (parentId === null) {
+      rootId = node.id
+      break
+    }
+    childByParent.set(parentId, node.id)
+    currentId = parentId
+  }
+  return {
+    ...session,
+    rootMessageId: rootId,
+    messages: session.messages.map((item) => {
+      const nextChild = childByParent.get(item.id)
+      return nextChild && item.selectedChildId !== nextChild
+        ? { ...item, selectedChildId: nextChild }
+        : item
+    }),
+  }
+}
