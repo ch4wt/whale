@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -43,4 +44,93 @@ const hasPasswordSQL = "CASE WHEN password <> '' AND password NOT LIKE '" + prov
 
 func (user *User) HasLocalPassword() bool {
 	return user.Password != "" && !strings.HasPrefix(user.Password, provisionedPasswordPrefix)
+}
+
+type IdentityFieldPatch struct {
+	Set   bool
+	Value string
+}
+
+type UserIdentityPatch struct {
+	Phone         IdentityFieldPatch
+	AuthingId     IdentityFieldPatch
+	WeChatUnionId IdentityFieldPatch
+}
+
+// ApplyIdentityPatchWithTx validates uniqueness across active and soft-deleted
+// accounts under transaction-scoped identity locks and updates changed fields.
+func ApplyIdentityPatchWithTx(tx *gorm.DB, userID int, patch UserIdentityPatch) (bool, error) {
+	if userID <= 0 {
+		return false, common.NewMessage("ID is empty!")
+	}
+	entries := []struct {
+		column string
+		patch  IdentityFieldPatch
+	}{
+		{column: "phone", patch: patch.Phone},
+		{column: "authing_id", patch: patch.AuthingId},
+		{column: "wechat_unionid", patch: patch.WeChatUnionId},
+	}
+
+	keys := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry.patch.Set && entry.patch.Value != "" {
+			keys = append(keys, entry.column+":"+entry.patch.Value)
+		}
+	}
+	if len(keys) > 0 {
+		if err := LockIdentityKeys(tx, keys); err != nil {
+			return false, err
+		}
+	}
+
+	var current User
+	if err := lockForUpdate(tx).First(&current, userID).Error; err != nil {
+		return false, err
+	}
+
+	existing := map[string]*string{
+		"phone":          current.Phone,
+		"authing_id":     current.AuthingId,
+		"wechat_unionid": current.WeChatUnionId,
+	}
+
+	updates := map[string]any{}
+	for _, entry := range entries {
+		if !entry.patch.Set {
+			continue
+		}
+		prev := ""
+		if ptr := existing[entry.column]; ptr != nil {
+			prev = *ptr
+		}
+		if prev == entry.patch.Value {
+			continue
+		}
+		if entry.patch.Value == "" {
+			updates[entry.column] = nil
+			continue
+		}
+		owners, err := IdentityOwners(tx, entry.column, entry.patch.Value)
+		if err != nil {
+			return false, err
+		}
+		for _, owner := range owners {
+			if owner.Id != userID {
+				return false, common.NewMessage("These sign-in details conflict with another account. Contact support to verify ownership.")
+			}
+		}
+		updates[entry.column] = entry.patch.Value
+	}
+
+	if len(updates) == 0 {
+		return false, nil
+	}
+	if err := tx.Model(&User{}).Where("id = ?", userID).Updates(updates).Error; err != nil {
+		return false, err
+	}
+	if _, err := IncrementUserAuthVersionWithTx(tx, userID); err != nil {
+		return false, err
+	}
+	return true, nil
 }

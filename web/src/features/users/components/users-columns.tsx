@@ -21,6 +21,7 @@ import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ActivityTimeCell } from '@/components/activity-time-cell'
+import { CopyButton } from '@/components/copy-button'
 import { BadgeCell } from '@/components/data-table'
 import { GroupBadge } from '@/components/group-badge'
 import { LongText } from '@/components/long-text'
@@ -139,6 +140,71 @@ export function useUsersColumns(): ColumnDef<User>[] {
         enableHiding: false,
         size: 220,
         meta: { mobileTitle: true },
+      },
+      {
+        id: 'identity_bindings',
+        header: t('Identity Bindings'),
+        cell: ({ row }) => {
+          const user = row.original
+          const phone = user.phone || ''
+          const authingId = user.authing_id || ''
+          const unionId = user.wechat_unionid || ''
+
+          if (!phone && !authingId && !unionId) {
+            return (
+              <span className='text-muted-foreground text-xs'>
+                {t('Not bound')}
+              </span>
+            )
+          }
+
+          return (
+            <div
+              data-table-text='secondary'
+              className='min-w-0 space-y-0.5 text-xs font-normal'
+            >
+              {phone && (
+                <div className='flex items-center gap-1'>
+                  <LongText className='max-w-[160px] font-mono'>
+                    {phone}
+                  </LongText>
+                  <CopyButton
+                    value={phone}
+                    className='h-5 w-5'
+                    iconClassName='h-3 w-3'
+                  />
+                </div>
+              )}
+              {authingId && (
+                <div className='text-muted-foreground flex items-center gap-1'>
+                  <LongText className='max-w-[160px]'>
+                    {t('Authing')}: {authingId}
+                  </LongText>
+                  <CopyButton
+                    value={authingId}
+                    className='h-5 w-5'
+                    iconClassName='h-3 w-3'
+                  />
+                </div>
+              )}
+              {unionId && (
+                <div className='text-muted-foreground flex items-center gap-1'>
+                  <LongText className='max-w-[160px]'>
+                    {t('UnionID')}: {unionId}
+                  </LongText>
+                  <CopyButton
+                    value={unionId}
+                    className='h-5 w-5'
+                    iconClassName='h-3 w-3'
+                  />
+                </div>
+              )}
+            </div>
+          )
+        },
+        size: 220,
+        enableSorting: false,
+        meta: { mobileOrder: 15 },
       },
       {
         accessorKey: 'status',

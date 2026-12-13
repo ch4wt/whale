@@ -340,6 +340,37 @@ func Register(c *gin.Context) {
 	return
 }
 
+type adminUserView struct {
+	*model.User
+	Phone         string `json:"phone"`
+	WeChatUnionId string `json:"wechat_unionid"`
+	AuthingId     string `json:"authing_id"`
+}
+
+func derefString(v *string) string {
+	if v == nil {
+		return ""
+	}
+	return *v
+}
+
+func toAdminUserView(user *model.User) adminUserView {
+	return adminUserView{
+		User:          user,
+		Phone:         derefString(user.Phone),
+		WeChatUnionId: derefString(user.WeChatUnionId),
+		AuthingId:     derefString(user.AuthingId),
+	}
+}
+
+func toAdminUserViews(users []*model.User) []adminUserView {
+	views := make([]adminUserView, 0, len(users))
+	for _, user := range users {
+		views = append(views, toAdminUserView(user))
+	}
+	return views
+}
+
 func GetAllUsers(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
 	sortOptions := model.NewUserSortOptions(c.Query("sort_by"), c.Query("sort_order"))
@@ -350,7 +381,7 @@ func GetAllUsers(c *gin.Context) {
 	}
 
 	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(users)
+	pageInfo.SetItems(toAdminUserViews(users))
 
 	common.ApiSuccess(c, pageInfo)
 	return
@@ -380,7 +411,7 @@ func SearchUsers(c *gin.Context) {
 	}
 
 	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(users)
+	pageInfo.SetItems(toAdminUserViews(users))
 	common.ApiSuccess(c, pageInfo)
 	return
 }
@@ -409,7 +440,7 @@ func GetUser(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
-		"data":    user,
+		"data":    toAdminUserView(user),
 	})
 	return
 }
@@ -657,8 +688,14 @@ func GetUserModels(c *gin.Context) {
 }
 
 func UpdateUser(c *gin.Context) {
-	var updatedUser model.User
-	err := common.DecodeJson(c.Request.Body, &updatedUser)
+	var req struct {
+		model.User
+		Phone         *string `json:"phone"`
+		WeChatUnionId *string `json:"wechat_unionid"`
+		AuthingId     *string `json:"authing_id"`
+	}
+	err := common.DecodeJson(c.Request.Body, &req)
+	updatedUser := req.User
 	if err != nil || updatedUser.Id == 0 {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
@@ -687,14 +724,52 @@ func UpdateUser(c *gin.Context) {
 		common.ApiErrorT(c, "No permission to update users of same or higher permission level")
 		return
 	}
+
+	var identityPatch model.UserIdentityPatch
+	var changedIdentityFields []string
+	if req.Phone != nil {
+		normalizedPhone, err := auth.NormalizePhone(*req.Phone)
+		if err != nil {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		if normalizedPhone != derefString(originUser.Phone) {
+			identityPatch.Phone = model.IdentityFieldPatch{Set: true, Value: normalizedPhone}
+			changedIdentityFields = append(changedIdentityFields, "phone")
+		}
+	}
+	if req.AuthingId != nil {
+		val := strings.TrimSpace(*req.AuthingId)
+		if val != "" && !auth.ValidExternalID(val, 128) {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		if val != derefString(originUser.AuthingId) {
+			identityPatch.AuthingId = model.IdentityFieldPatch{Set: true, Value: val}
+			changedIdentityFields = append(changedIdentityFields, "authing_id")
+		}
+	}
+	if req.WeChatUnionId != nil {
+		val := strings.TrimSpace(*req.WeChatUnionId)
+		if val != "" && !auth.ValidExternalID(val, 64) {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		if val != derefString(originUser.WeChatUnionId) {
+			identityPatch.WeChatUnionId = model.IdentityFieldPatch{Set: true, Value: val}
+			changedIdentityFields = append(changedIdentityFields, "wechat_unionid")
+		}
+	}
+	identityChanged := len(changedIdentityFields) > 0
+
 	updatePassword := updatedUser.Password != ""
 	auditParams := map[string]any{
 		"username": originUser.Username,
 		"id":       updatedUser.Id,
 	}
-	// Resetting a password or rewriting the admin permission matrix changes what
-	// the managed account can do or who can sign in to it.
-	if updatePassword || updatedUser.AdminPermissions != nil {
+	// Resetting a password, rewriting the admin permission matrix, or modifying
+	// external login identities changes who can sign in or what they can do.
+	if updatePassword || updatedUser.AdminPermissions != nil || identityChanged {
 		authorization := requireAdminUserProof(c, service.VerificationScopeAdminUserUpdate, service.AdminUserContext{UserID: updatedUser.Id})
 		if authorization == nil {
 			return
@@ -702,9 +777,17 @@ func UpdateUser(c *gin.Context) {
 		auditParams["verification_method"] = authorization.Method
 		auditParams["password_reset"] = updatePassword
 		auditParams["admin_permissions_updated"] = updatedUser.AdminPermissions != nil
+		if identityChanged {
+			auditParams["identity_fields_updated"] = changedIdentityFields
+		}
 	}
 	authzTouched := false
 	if err := model.DB.Transaction(func(tx *gorm.DB) error {
+		if identityChanged {
+			if _, err := model.ApplyIdentityPatchWithTx(tx, updatedUser.Id, identityPatch); err != nil {
+				return err
+			}
+		}
 		if err := updatedUser.EditWithTx(tx, updatePassword); err != nil {
 			return err
 		}
@@ -768,9 +851,20 @@ func AdminClearUserBinding(c *gin.Context) {
 		return
 	}
 
+	beforeAuthVersion := user.AuthVersion
 	if err := user.ClearBinding(bindingType); err != nil {
 		common.ApiError(c, err)
 		return
+	}
+	if user.AuthVersion > beforeAuthVersion {
+		if _, err := model.RevokeAllUserSessions(user.Id, "admin_binding_clear"); err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		if err := model.PublishUserAuthCache(user.Id); err != nil {
+			common.ApiError(c, err)
+			return
+		}
 	}
 
 	recordManageAuditFor(c, user.Id, "user.binding_clear", map[string]any{

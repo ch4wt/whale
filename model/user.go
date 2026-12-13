@@ -460,8 +460,9 @@ func SearchUsers(keyword string, group string, role *int, status *int, startIdx 
 	query := tx.Unscoped().Model(&User{})
 
 	// 构建搜索条件
-	likeCondition := "username LIKE ? OR email LIKE ? OR display_name LIKE ?"
-	likeArgs := []any{"%" + keyword + "%", "%" + keyword + "%", "%" + keyword + "%"}
+	likeCondition := "username LIKE ? OR email LIKE ? OR display_name LIKE ? OR phone LIKE ? OR authing_id LIKE ? OR wechat_unionid LIKE ?"
+	likePattern := "%" + keyword + "%"
+	likeArgs := []any{likePattern, likePattern, likePattern, likePattern, likePattern, likePattern}
 
 	// 尝试将关键字转换为整数ID
 	keywordInt, err := strconv.Atoi(keyword)
@@ -923,13 +924,16 @@ func (user *User) ClearBinding(bindingType string) error {
 	}
 
 	bindingColumnMap := map[string]string{
-		"email":    "email",
-		"github":   "github_id",
-		"discord":  "discord_id",
-		"oidc":     "oidc_id",
-		"wechat":   "wechat_id",
-		"telegram": "telegram_id",
-		"linuxdo":  "linux_do_id",
+		"email":          "email",
+		"github":         "github_id",
+		"discord":        "discord_id",
+		"oidc":           "oidc_id",
+		"wechat":         "wechat_id",
+		"wechat_unionid": "wechat_unionid",
+		"telegram":       "telegram_id",
+		"linuxdo":        "linux_do_id",
+		"phone":          "phone",
+		"authing":        "authing_id",
 	}
 
 	column, ok := bindingColumnMap[bindingType]
@@ -937,9 +941,24 @@ func (user *User) ClearBinding(bindingType string) error {
 		return errors.New("invalid binding type")
 	}
 
+	nullableColumns := map[string]bool{
+		"phone":          true,
+		"authing_id":     true,
+		"wechat_unionid": true,
+	}
+
 	if err := DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&User{}).Where("id = ?", user.Id).Update(column, "").Error; err != nil {
+		var clearVal any = ""
+		if nullableColumns[column] {
+			clearVal = nil
+		}
+		if err := tx.Model(&User{}).Where("id = ?", user.Id).Update(column, clearVal).Error; err != nil {
 			return err
+		}
+		if nullableColumns[column] {
+			if _, err := IncrementUserAuthVersionWithTx(tx, user.Id); err != nil {
+				return err
+			}
 		}
 		if bindingType == ExternalIdentityProviderTelegram {
 			return ReleaseExternalIdentityWithTx(tx, ExternalIdentityProviderTelegram, user.Id)

@@ -116,9 +116,14 @@ export function UsersMutateDrawer({
   const currentUser = useAuthStore((s) => s.auth.user)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [quotaDialogOpen, setQuotaDialogOpen] = useState(false)
-  // Matrix as loaded from the server; an unchanged matrix is not resubmitted so
-  // routine edits of an administrator do not require step-up verification.
+  // Matrix and identity fields as loaded from the server; unchanged values are
+  // omitted so routine edits do not require step-up verification.
   const loadedPermissions = useRef<AdminPermissionMatrix | undefined>(undefined)
+  const loadedIdentities = useRef({
+    phone: '',
+    authing_id: '',
+    wechat_unionid: '',
+  })
 
   // Fetch groups
   const { data: groupsData } = useQuery({
@@ -149,6 +154,11 @@ export function UsersMutateDrawer({
         .then((result) => {
           if (result.success && result.data) {
             loadedPermissions.current = result.data.admin_permissions
+            loadedIdentities.current = {
+              phone: result.data.phone || '',
+              authing_id: result.data.authing_id || '',
+              wechat_unionid: result.data.wechat_unionid || '',
+            }
             form.reset(transformUserToFormDefaults(result.data))
           } else {
             handleServerError(result, t('Failed to load'))
@@ -201,11 +211,29 @@ export function UsersMutateDrawer({
       ) {
         delete payload.admin_permissions
       }
-      // Resetting a password, rewriting admin permissions, or creating an
-      // administrator changes who can sign in or what they may do.
+      if (isUpdate) {
+        if (payload.phone === loadedIdentities.current.phone) {
+          delete payload.phone
+        }
+        if (payload.authing_id === loadedIdentities.current.authing_id) {
+          delete payload.authing_id
+        }
+        if (
+          payload.wechat_unionid === loadedIdentities.current.wechat_unionid
+        ) {
+          delete payload.wechat_unionid
+        }
+      }
+      const identityChanged =
+        payload.phone !== undefined ||
+        payload.authing_id !== undefined ||
+        payload.wechat_unionid !== undefined
+      // Resetting a password, rewriting admin permissions, changing external
+      // identities, or creating an administrator changes who can sign in or what
+      // they may do.
       let proofToken: string | undefined
       if (isUpdate && currentRow) {
-        if (payload.password || payload.admin_permissions) {
+        if (payload.password || payload.admin_permissions || identityChanged) {
           const proof = await requestVerification({
             scope: 'admin.user.update',
             context: { user_id: currentRow.id },
@@ -264,6 +292,11 @@ export function UsersMutateDrawer({
       const result = requireServerSuccess(await getUser(currentRow.id))
       if (result.success && result.data) {
         loadedPermissions.current = result.data.admin_permissions
+        loadedIdentities.current = {
+          phone: result.data.phone || '',
+          authing_id: result.data.authing_id || '',
+          wechat_unionid: result.data.wechat_unionid || '',
+        }
         form.reset(transformUserToFormDefaults(result.data))
       }
       triggerRefresh()
@@ -548,6 +581,77 @@ export function UsersMutateDrawer({
                     )}
                   </SideDrawerSection>
                 )}
+
+              {/* Identity & Authing Bindings (Editable for Admins) */}
+              {isUpdate && (
+                <SideDrawerSection>
+                  <h3 className='text-sm font-medium'>
+                    {t('Identity Bindings')}
+                  </h3>
+                  <p className='text-muted-foreground text-xs'>
+                    {t(
+                      'Phone, Authing ID and WeChat UnionID used for unified identity login. Changing these requires security verification.'
+                    )}
+                  </p>
+
+                  <FormField
+                    control={form.control}
+                    name='phone'
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>{t('Phone')}</FormLabel>
+                        <FormControl>
+                          <Input
+                            {...field}
+                            placeholder={t(
+                              'e.g. +8613800138000 (leave empty to clear)'
+                            )}
+                          />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
+                    name='authing_id'
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>{t('Authing ID')}</FormLabel>
+                        <FormControl>
+                          <Input
+                            {...field}
+                            placeholder={t(
+                              'Authing sub ID (leave empty to clear)'
+                            )}
+                          />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
+                    name='wechat_unionid'
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>{t('WeChat UnionID')}</FormLabel>
+                        <FormControl>
+                          <Input
+                            {...field}
+                            placeholder={t(
+                              'WeChat UnionID (leave empty to clear)'
+                            )}
+                          />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                </SideDrawerSection>
+              )}
 
               {/* Binding Information (Read-only) */}
               {isUpdate && (

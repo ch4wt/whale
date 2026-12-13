@@ -83,18 +83,21 @@ func GetUpstreamBalance(c *gin.Context) {
 // GetFundsOverview 账号资金总览，金额一律用人民币（仅管理员）
 func GetFundsOverview(c *gin.Context) {
 	type userRow struct {
-		Id           int    `json:"id"`
-		Username     string `json:"username"`
-		Role         int    `json:"role"`
-		Status       int    `json:"status"`
-		RequestCount int    `json:"request_count"`
-		Quota        int    `json:"-"`
-		UsedQuota    int    `json:"-"`
+		Id            int     `json:"id"`
+		Username      string  `json:"username"`
+		Role          int     `json:"role"`
+		Status        int     `json:"status"`
+		RequestCount  int     `json:"request_count"`
+		Phone         *string `json:"-"`
+		AuthingId     *string `json:"-"`
+		WeChatUnionId *string `json:"-" gorm:"column:wechat_unionid"`
+		Quota         int     `json:"-"`
+		UsedQuota     int     `json:"-"`
 	}
 
 	var users []userRow
 	if err := model.DB.Table("users").
-		Select("id, username, role, status, used_quota, quota, request_count").
+		Select("id, username, role, status, phone, authing_id, wechat_unionid, used_quota, quota, request_count").
 		Find(&users).Error; err != nil {
 		common.ApiError(c, err)
 		return
@@ -117,15 +120,18 @@ func GetFundsOverview(c *gin.Context) {
 	}
 
 	type outRow struct {
-		Id           int     `json:"id"`
-		Username     string  `json:"username"`
-		Role         int     `json:"role"`
-		Status       int     `json:"status"`
-		RequestCount int     `json:"request_count"`
-		ToppedUp     float64 `json:"topped_up"`
-		Balance      float64 `json:"balance"`
-		Used         float64 `json:"used"`
-		Total        float64 `json:"total"`
+		Id            int     `json:"id"`
+		Username      string  `json:"username"`
+		Role          int     `json:"role"`
+		Status        int     `json:"status"`
+		Phone         string  `json:"phone"`
+		AuthingId     string  `json:"authing_id"`
+		WeChatUnionId string  `json:"wechat_unionid"`
+		RequestCount  int     `json:"request_count"`
+		ToppedUp      float64 `json:"topped_up"`
+		Balance       float64 `json:"balance"`
+		Used          float64 `json:"used"`
+		Total         float64 `json:"total"`
 	}
 
 	out := make([]outRow, 0, len(users))
@@ -133,15 +139,18 @@ func GetFundsOverview(c *gin.Context) {
 		balance := toCNY(float64(user.Quota))
 		used := toCNY(float64(user.UsedQuota))
 		out = append(out, outRow{
-			Id:           user.Id,
-			Username:     user.Username,
-			Role:         user.Role,
-			Status:       user.Status,
-			RequestCount: user.RequestCount,
-			ToppedUp:     paid[user.Id],
-			Balance:      balance,
-			Used:         used,
-			Total:        math.Round((balance+used)*100) / 100,
+			Id:            user.Id,
+			Username:      user.Username,
+			Role:          user.Role,
+			Status:        user.Status,
+			Phone:         derefString(user.Phone),
+			AuthingId:     derefString(user.AuthingId),
+			WeChatUnionId: derefString(user.WeChatUnionId),
+			RequestCount:  user.RequestCount,
+			ToppedUp:      paid[user.Id],
+			Balance:       balance,
+			Used:          used,
+			Total:         math.Round((balance+used)*100) / 100,
 		})
 	}
 
@@ -642,6 +651,10 @@ func GetUserDetail(c *gin.Context) {
 
 	registerType := "用户名密码"
 	switch {
+	case user.AuthingId != nil && *user.AuthingId != "":
+		registerType = "Authing"
+	case user.Phone != nil && *user.Phone != "":
+		registerType = "手机号"
 	case user.WeChatId != "":
 		registerType = "微信"
 	case user.GitHubId != "":
@@ -671,20 +684,24 @@ func GetUserDetail(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{
-		"id":            user.Id,
-		"username":      user.Username,
-		"display_name":  user.DisplayName,
-		"email":         user.Email,
-		"role":          user.Role,
-		"status":        user.Status,
-		"group":         user.Group,
-		"register_type": registerType,
-		"created_at":    user.CreatedAt,
-		"last_login_at": user.LastLoginAt,
-		"quota":         toCNY(float64(user.Quota)),
-		"used":          toCNY(float64(user.UsedQuota)),
-		"request_count": user.RequestCount,
-		"audits":        audits,
+		"id":             user.Id,
+		"username":       user.Username,
+		"display_name":   user.DisplayName,
+		"email":          user.Email,
+		"phone":          derefString(user.Phone),
+		"authing_id":     derefString(user.AuthingId),
+		"wechat_unionid": derefString(user.WeChatUnionId),
+		"wechat_id":      user.WeChatId,
+		"role":           user.Role,
+		"status":         user.Status,
+		"group":          user.Group,
+		"register_type":  registerType,
+		"created_at":     user.CreatedAt,
+		"last_login_at":  user.LastLoginAt,
+		"quota":          toCNY(float64(user.Quota)),
+		"used":           toCNY(float64(user.UsedQuota)),
+		"request_count":  user.RequestCount,
+		"audits":         audits,
 	}})
 }
 

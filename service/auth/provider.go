@@ -34,6 +34,24 @@ var (
 	externalID         = regexp.MustCompile(`^[a-zA-Z0-9_.:@-]+$`)
 )
 
+func NormalizePhone(raw string) (string, error) {
+	phone := strings.TrimSpace(raw)
+	if phone == "" {
+		return "", nil
+	}
+	if match := mainlandPhone.FindStringSubmatch(phone); match != nil {
+		return "+86" + match[1], nil
+	}
+	if strings.HasPrefix(phone, "+86") || !internationalPhone.MatchString(phone) {
+		return "", ErrPhone
+	}
+	return phone, nil
+}
+
+func ValidExternalID(value string, maxLen int) bool {
+	return value != "" && len(value) <= maxLen && externalID.MatchString(value)
+}
+
 func Enabled() bool { return common.GetEnvOrDefaultBool("AUTHING_ENABLED", false) }
 func AdminPasswordOnly() bool {
 	return Enabled() && common.GetEnvOrDefaultBool("AUTHING_ADMIN_PASSWORD_ONLY", false)

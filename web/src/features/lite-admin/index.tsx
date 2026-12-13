@@ -3,6 +3,7 @@ Copyright (C) 2023-2026 QuantumNous
 */
 import { useCallback, useEffect, useState } from 'react'
 
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import {
@@ -20,7 +21,13 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
+import { adminClearUserBinding, updateUser } from '@/features/users/api'
 import { api } from '@/lib/api'
+import { AuthOperationError } from '@/lib/secure-verification'
 import { withOccurrenceKeys } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -43,6 +50,9 @@ type UserRow = {
   username: string
   role: number
   status: number
+  phone?: string
+  authing_id?: string
+  wechat_unionid?: string
   request_count: number
   topped_up: number
   balance: number
@@ -118,6 +128,10 @@ type UserDetail = {
   username: string
   display_name: string
   email: string
+  phone?: string
+  authing_id?: string
+  wechat_unionid?: string
+  wechat_id?: string
   role: number
   status: number
   group: string
@@ -130,7 +144,20 @@ type UserDetail = {
   audits: { action: string; content: string; ip: string; created_at: number }[]
 }
 
-const USER_COLUMNS = ['账号', '充值', '赠金', '消耗', '剩余', '操作']
+type IdentityBindingTarget = {
+  type: 'phone' | 'authing' | 'wechat_unionid'
+  label: string
+}
+
+const USER_COLUMNS = [
+  '账号',
+  '手机 / 绑定标识',
+  '充值',
+  '赠金',
+  '消耗',
+  '剩余',
+  '操作',
+]
 const LOG_COLUMNS = ['时间', '用户', '模型', '消耗', '内容']
 
 async function getJson<T>(path: string): Promise<T> {
@@ -203,8 +230,19 @@ function AdminPanel() {
   const [detail, setDetail] = useState<UserDetail | null>(null)
   const [payment, setPayment] = useState<PaymentInfo | null>(null)
   const [colWidths, setColWidths] = useState<number[]>([
-    150, 100, 120, 100, 100, 110,
+    140, 210, 95, 110, 95, 95, 100,
   ])
+  const [userFilter, setUserFilter] = useState('')
+  const [identityForm, setIdentityForm] = useState({
+    phone: '',
+    authing_id: '',
+    wechat_unionid: '',
+  })
+  const [identitySaving, setIdentitySaving] = useState(false)
+  const [identityMessage, setIdentityMessage] = useState('')
+  const [clearBindingTarget, setClearBindingTarget] =
+    useState<IdentityBindingTarget | null>(null)
+  const verification = useSecureVerification()
   const [giftEditing, setGiftEditing] = useState<number | null>(null)
   const [giftDraft, setGiftDraft] = useState('')
   const [logColWidths, setLogColWidths] = useState<number[]>([
@@ -339,8 +377,126 @@ function AdminPanel() {
   }
 
   const normalUsers = users.filter((row) => row.role < 100)
+  const filteredUsers = userFilter.trim()
+    ? normalUsers.filter((row) => {
+        const needle = userFilter.trim().toLowerCase()
+        return [
+          String(row.id),
+          row.username,
+          row.phone ?? '',
+          row.authing_id ?? '',
+          row.wechat_unionid ?? '',
+        ].some((field) => field.toLowerCase().includes(needle))
+      })
+    : normalUsers
   const giftOf = (row: UserRow) =>
     Math.max(0, (row.total ?? 0) - (row.topped_up ?? 0))
+
+  const loadUserDetail = useCallback(async (userId: number) => {
+    const data = await getJson<{ data: UserDetail }>(
+      `/api/user/platform/user/${userId}`
+    )
+    const nextDetail = data?.data ?? null
+    setDetail(nextDetail)
+    setIdentityMessage('')
+    setIdentityForm({
+      phone: nextDetail?.phone ?? '',
+      authing_id: nextDetail?.authing_id ?? '',
+      wechat_unionid: nextDetail?.wechat_unionid ?? '',
+    })
+    return nextDetail
+  }, [])
+
+  const identityChanged = Boolean(
+    detail &&
+    (identityForm.phone.trim() !== (detail.phone ?? '') ||
+      identityForm.authing_id.trim() !== (detail.authing_id ?? '') ||
+      identityForm.wechat_unionid.trim() !== (detail.wechat_unionid ?? ''))
+  )
+
+  const saveUserIdentities = async () => {
+    if (!detail || !identityChanged) return
+    setError('')
+    setIdentityMessage('')
+    setIdentitySaving(true)
+    try {
+      const proof = await verification.requestVerification({
+        scope: 'admin.user.update',
+        context: { user_id: detail.id },
+        title: '验证管理员身份',
+        description: `确认修改用户 ${detail.username} 的绑定标识。`,
+      })
+      if (!proof) return
+      const payload: {
+        id: number
+        username: string
+        display_name: string
+        group: string
+        phone?: string
+        authing_id?: string
+        wechat_unionid?: string
+      } = {
+        id: detail.id,
+        username: detail.username,
+        display_name: detail.display_name,
+        group: detail.group || 'default',
+      }
+      if (identityForm.phone.trim() !== (detail.phone ?? '')) {
+        payload.phone = identityForm.phone.trim()
+      }
+      if (identityForm.authing_id.trim() !== (detail.authing_id ?? '')) {
+        payload.authing_id = identityForm.authing_id.trim()
+      }
+      if (
+        identityForm.wechat_unionid.trim() !== (detail.wechat_unionid ?? '')
+      ) {
+        payload.wechat_unionid = identityForm.wechat_unionid.trim()
+      }
+      const res = await updateUser(payload, proof.proof_token)
+      if (!res.success) {
+        setError(res.message || '更新失败')
+        return
+      }
+      setIdentityMessage('身份标识已更新')
+      await Promise.all([loadUserDetail(detail.id), reload()])
+    } catch (err) {
+      setError(AuthOperationError.from(err).message)
+    } finally {
+      setIdentitySaving(false)
+    }
+  }
+
+  const clearUserIdentityBinding = async () => {
+    if (!detail || !clearBindingTarget) return
+    setError('')
+    setIdentityMessage('')
+    setIdentitySaving(true)
+    try {
+      const proof = await verification.requestVerification({
+        scope: 'admin.user.binding.clear',
+        context: { user_id: detail.id, binding_type: clearBindingTarget.type },
+        title: `确认解绑${clearBindingTarget.label}`,
+        description: `解绑用户 ${detail.username} 的 ${clearBindingTarget.label}。`,
+      })
+      if (!proof) return
+      const res = await adminClearUserBinding(
+        detail.id,
+        clearBindingTarget.type,
+        proof.proof_token
+      )
+      if (!res.success) {
+        setError(res.message || '解绑失败')
+        return
+      }
+      setIdentityMessage(`已解绑${clearBindingTarget.label}`)
+      await Promise.all([loadUserDetail(detail.id), reload()])
+    } catch (err) {
+      setError(AuthOperationError.from(err).message)
+    } finally {
+      setIdentitySaving(false)
+      setClearBindingTarget(null)
+    }
+  }
 
   return (
     <div className='bg-background flex min-h-screen'>
@@ -529,7 +685,18 @@ function AdminPanel() {
 
           {tab === 'users' ? (
             <Card>
-              <CardContent className='pt-4'>
+              <CardContent className='space-y-3 pt-4'>
+                <div className='flex items-center justify-between gap-2'>
+                  <Input
+                    className='max-w-sm'
+                    placeholder='按用户名、手机号、Authing ID 或 UnionID 筛选…'
+                    value={userFilter}
+                    onChange={(event) => setUserFilter(event.target.value)}
+                  />
+                  <span className='text-muted-foreground text-xs'>
+                    共 {filteredUsers.length} 位用户
+                  </span>
+                </div>
                 <div className='overflow-x-auto'>
                   <table
                     className='w-full caption-bottom text-sm'
@@ -587,32 +754,65 @@ function AdminPanel() {
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {normalUsers.length === 0 ? (
+                      {filteredUsers.length === 0 ? (
                         <TableRow>
                           <TableCell
-                            colSpan={5}
+                            colSpan={7}
                             className='text-muted-foreground'
                           >
                             还没有用户
                           </TableCell>
                         </TableRow>
                       ) : (
-                        normalUsers.map((row) => (
+                        filteredUsers.map((row) => (
                           <TableRow key={row.id}>
                             <TableCell className='truncate text-center'>
                               <button
                                 type='button'
                                 className='hover:text-foreground text-muted-foreground underline-offset-4 hover:underline'
                                 onClick={async () => {
-                                  const data = await getJson<{
-                                    data: UserDetail
-                                  }>(`/api/user/platform/user/${row.id}`)
-                                  setDetail(data?.data ?? null)
+                                  await loadUserDetail(row.id)
                                   setTab('user-detail')
                                 }}
                               >
                                 {row.username}
                               </button>
+                            </TableCell>
+                            <TableCell className='text-left text-xs'>
+                              {row.phone ||
+                              row.authing_id ||
+                              row.wechat_unionid ? (
+                                <div className='space-y-0.5'>
+                                  {row.phone ? (
+                                    <div
+                                      className='truncate font-mono'
+                                      title={row.phone}
+                                    >
+                                      {row.phone}
+                                    </div>
+                                  ) : null}
+                                  {row.authing_id ? (
+                                    <div
+                                      className='text-muted-foreground truncate'
+                                      title={row.authing_id}
+                                    >
+                                      Authing: {row.authing_id}
+                                    </div>
+                                  ) : null}
+                                  {row.wechat_unionid ? (
+                                    <div
+                                      className='text-muted-foreground truncate'
+                                      title={row.wechat_unionid}
+                                    >
+                                      UnionID: {row.wechat_unionid}
+                                    </div>
+                                  ) : null}
+                                </div>
+                              ) : (
+                                <span className='text-muted-foreground block text-center'>
+                                  —
+                                </span>
+                              )}
                             </TableCell>
                             <TableCell className='text-center'>
                               {money(row.topped_up)}
@@ -761,6 +961,10 @@ function AdminPanel() {
                         ['用户名', detail.username],
                         ['显示名', detail.display_name || '—'],
                         ['邮箱', detail.email || '—'],
+                        ['手机号', detail.phone || '—'],
+                        ['Authing ID', detail.authing_id || '—'],
+                        ['微信 UnionID', detail.wechat_unionid || '—'],
+                        ['微信 OpenID', detail.wechat_id || '—'],
                         ['注册方式', detail.register_type],
                         ['角色', detail.role >= 100 ? '管理员' : '普通用户'],
                         ['状态', detail.status === 1 ? '正常' : '已禁用'],
@@ -790,6 +994,125 @@ function AdminPanel() {
                           <div className='mt-0.5 break-words'>{value}</div>
                         </div>
                       ))}
+                    </div>
+                    <div className='space-y-3 rounded-lg border p-3'>
+                      <div className='flex items-center justify-between'>
+                        <div className='text-sm font-medium'>
+                          身份与绑定管理
+                        </div>
+                        {identityMessage ? (
+                          <span className='text-xs text-emerald-500'>
+                            {identityMessage}
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className='grid gap-3 sm:grid-cols-3'>
+                        <div className='space-y-1'>
+                          <div className='flex items-center justify-between text-xs'>
+                            <span className='text-muted-foreground'>
+                              手机号
+                            </span>
+                            {detail.phone ? (
+                              <button
+                                type='button'
+                                className='text-destructive hover:underline'
+                                onClick={() =>
+                                  setClearBindingTarget({
+                                    type: 'phone',
+                                    label: '手机号',
+                                  })
+                                }
+                              >
+                                解绑
+                              </button>
+                            ) : null}
+                          </div>
+                          <Input
+                            placeholder='例如 +8613800138000（留空可清空）'
+                            value={identityForm.phone}
+                            onChange={(event) =>
+                              setIdentityForm({
+                                ...identityForm,
+                                phone: event.target.value,
+                              })
+                            }
+                          />
+                        </div>
+                        <div className='space-y-1'>
+                          <div className='flex items-center justify-between text-xs'>
+                            <span className='text-muted-foreground'>
+                              Authing ID
+                            </span>
+                            {detail.authing_id ? (
+                              <button
+                                type='button'
+                                className='text-destructive hover:underline'
+                                onClick={() =>
+                                  setClearBindingTarget({
+                                    type: 'authing',
+                                    label: 'Authing',
+                                  })
+                                }
+                              >
+                                解绑
+                              </button>
+                            ) : null}
+                          </div>
+                          <Input
+                            placeholder='Authing sub（留空可清空）'
+                            value={identityForm.authing_id}
+                            onChange={(event) =>
+                              setIdentityForm({
+                                ...identityForm,
+                                authing_id: event.target.value,
+                              })
+                            }
+                          />
+                        </div>
+                        <div className='space-y-1'>
+                          <div className='flex items-center justify-between text-xs'>
+                            <span className='text-muted-foreground'>
+                              微信 UnionID
+                            </span>
+                            {detail.wechat_unionid ? (
+                              <button
+                                type='button'
+                                className='text-destructive hover:underline'
+                                onClick={() =>
+                                  setClearBindingTarget({
+                                    type: 'wechat_unionid',
+                                    label: '微信 UnionID',
+                                  })
+                                }
+                              >
+                                解绑
+                              </button>
+                            ) : null}
+                          </div>
+                          <Input
+                            placeholder='微信 UnionID（留空可清空）'
+                            value={identityForm.wechat_unionid}
+                            onChange={(event) =>
+                              setIdentityForm({
+                                ...identityForm,
+                                wechat_unionid: event.target.value,
+                              })
+                            }
+                          />
+                        </div>
+                      </div>
+                      <div className='flex items-center justify-between gap-2'>
+                        <span className='text-muted-foreground text-xs'>
+                          修改或解绑登录标识需要通过管理员安全验证。
+                        </span>
+                        <Button
+                          size='sm'
+                          disabled={!identityChanged || identitySaving}
+                          onClick={() => void saveUserIdentities()}
+                        >
+                          {identitySaving ? '保存中…' : '保存身份信息'}
+                        </Button>
+                      </div>
                     </div>
                     <div>
                       <div className='mb-2 text-sm font-medium'>操作记录</div>
@@ -1120,6 +1443,17 @@ function AdminPanel() {
           ) : null}
         </main>
       </div>
+      <ConfirmDialog
+        open={Boolean(clearBindingTarget) && !verification.isActive}
+        onOpenChange={(open) => !open && setClearBindingTarget(null)}
+        title={`解绑${clearBindingTarget?.label ?? ''}`}
+        desc={`确认解除用户「${detail?.username ?? ''}」的 ${clearBindingTarget?.label ?? ''} 绑定吗？`}
+        confirmText='确认解绑'
+        destructive
+        handleConfirm={clearUserIdentityBinding}
+        isLoading={identitySaving}
+      />
+      <SecureVerificationDialog {...verification.dialogProps} />
     </div>
   )
 }

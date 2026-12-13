@@ -37,6 +37,9 @@ export const userFormSchema = z.object({
   username: z.string().min(1, 'Username is required'),
   display_name: z.string().optional(),
   password: z.string().optional(),
+  phone: z.string().optional(),
+  authing_id: z.string().optional(),
+  wechat_unionid: z.string().optional(),
   role: z.number().optional(),
   quota_dollars: z.number().min(0).optional(),
   group: z.string().optional(),
@@ -56,6 +59,9 @@ export const USER_FORM_DEFAULT_VALUES: UserFormValues = {
   username: '',
   display_name: '',
   password: '',
+  phone: '',
+  authing_id: '',
+  wechat_unionid: '',
   role: 1, // Default to common user
   quota_dollars: 0,
   group: DEFAULT_GROUP,
@@ -101,6 +107,9 @@ export function transformFormDataToPayload(
     // For update: quota is adjusted atomically via /api/user/manage, not sent here
     payload.group = data.group
     payload.remark = data.remark || undefined
+    payload.phone = data.phone?.trim() ?? ''
+    payload.authing_id = data.authing_id?.trim() ?? ''
+    payload.wechat_unionid = data.wechat_unionid?.trim() ?? ''
     payload.id = userId
   }
 
@@ -117,6 +126,9 @@ export function transformUserToFormDefaults(user: User): UserFormValues {
     username: user.username,
     display_name: user.display_name,
     password: '',
+    phone: user.phone || '',
+    authing_id: user.authing_id || '',
+    wechat_unionid: user.wechat_unionid || '',
     role: user.role,
     quota_dollars: quotaUnitsToDollars(user.quota),
     group: user.group || DEFAULT_GROUP,

@@ -57,11 +57,11 @@ func resolve(tx *gorm.DB, v VerifiedIdentity, session *model.AuthSessionIdentity
 		return nil, false, ErrInvalid
 	}
 	if v.Phone != "" {
-		if match := mainlandPhone.FindStringSubmatch(v.Phone); match != nil {
-			v.Phone = "+86" + match[1]
-		} else if strings.HasPrefix(v.Phone, "+86") || !internationalPhone.MatchString(v.Phone) {
-			return nil, false, ErrPhone
+		normalizedPhone, err := NormalizePhone(v.Phone)
+		if err != nil {
+			return nil, false, err
 		}
+		v.Phone = normalizedPhone
 	}
 	fields := []struct{ column, value string }{
 		{"authing_id", v.AuthingSub}, {"wechat_unionid", v.WeChatUnionID}, {"wechat_id", v.WeChatOpenID}, {"phone", v.Phone},
@@ -71,7 +71,7 @@ func resolve(tx *gorm.DB, v VerifiedIdentity, session *model.AuthSessionIdentity
 		if f.value == "" {
 			continue
 		}
-		if f.column != "phone" && !externalID.MatchString(f.value) {
+		if f.column != "phone" && !ValidExternalID(f.value, 128) {
 			return nil, false, ErrInvalid
 		}
 		keys = append(keys, f.column+":"+f.value)
