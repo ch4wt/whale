@@ -1,4 +1,3 @@
-import { IOS_HINT, isIOS } from '../iosNotice.js'
 import { useMemo, useState } from 'react'
 import qrcode from '../../vendor/qrcode-generator.js'
 
@@ -7,7 +6,6 @@ const isMobile = () => window.matchMedia('(max-width: 768px)').matches
 const AppDialog = ({ onClose }: { onClose: () => void }) => {
   const url = `${location.origin}/download/whalegirl.apk`
   const pageUrl = `${location.origin}/#chat`
-  const iosBlocked = isIOS()
   const makeQr = (data: string) => {
     const qr = qrcode(0, 'M')
     qr.addData(data)
@@ -27,8 +25,6 @@ const AppDialog = ({ onClose }: { onClose: () => void }) => {
       setCopied('')
     }
   }
-
-  const android = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent)
 
   return (
     <div className="lp-mask" onClick={onClose}>

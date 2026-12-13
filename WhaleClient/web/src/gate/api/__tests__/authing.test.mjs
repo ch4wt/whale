@@ -1,8 +1,8 @@
 import { expect, test } from 'bun:test'
+import { stubBrowserGlobals } from '../../__tests__/browser-globals.mjs'
 import { authorizeAuthing } from '../authing.ts'
 
 test('Authing only accepts the matching callback from the same-origin popup', async () => {
-  const saved = { window: globalThis.window, location: globalThis.location, fetch: globalThis.fetch }
   const origin = 'https://chat.example.com'
   const browser = new EventTarget()
   const popup = {
@@ -31,10 +31,10 @@ test('Authing only accepts the matching callback from the same-origin popup', as
   }
   browser.open = () => popup
   const requests = []
-  try {
-    globalThis.window = browser
-    globalThis.location = new URL(origin)
-    globalThis.fetch = async (url, options) => {
+  const restore = stubBrowserGlobals({
+    window: browser,
+    location: new URL(origin),
+    fetch: async (url, options) => {
       requests.push({ url, headers: options.headers, body: JSON.parse(options.body) })
       return Response.json({
         success: true,
@@ -43,7 +43,9 @@ test('Authing only accepts the matching callback from the same-origin popup', as
             ? { flow_token: 'state', browser_secret: 'browser-only', authorization_url: 'https://id.example/' }
             : { access_token: 'session' },
       })
-    }
+    },
+  })
+  try {
     expect(await authorizeAuthing(origin)).toEqual({ access_token: 'session' })
     expect(popup.closed).toBe(true)
     expect(requests).toHaveLength(2)
@@ -51,6 +53,6 @@ test('Authing only accepts the matching callback from the same-origin popup', as
     expect(requests[1].body).toEqual({ state: 'state', code: 'accepted' })
     expect(requests[1].headers.get('X-Authing-Flow')).toBe('browser-only')
   } finally {
-    Object.assign(globalThis, saved)
+    restore()
   }
 })

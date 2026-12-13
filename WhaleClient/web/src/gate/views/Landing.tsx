@@ -1,6 +1,5 @@
 import { useState } from 'react'
 
-import { IOS_HINT, isIOS } from '../iosNotice.js'
 import { loadAuth } from '../api/auth.js'
 import { AppDialog, isMobile } from './AppDialog.js'
 import {

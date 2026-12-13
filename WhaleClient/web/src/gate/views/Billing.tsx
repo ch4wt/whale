@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 
 import { loadAuth } from '../api/auth.js'
 import { request } from '../api/http.js'
+import { fetchGiftRecords, type GiftRecord } from '../api/wallet.js'
 
 type TopUp = {
   id: number
@@ -23,37 +24,23 @@ const statusText = (status: string) => {
 export const BillingContent = () => {
   const [rows, setRows] = useState<TopUp[]>([])
   const [tab, setTab] = useState<'topup' | 'gift'>('topup')
-  const [self, setSelf] = useState<{ quota?: number; used_quota?: number } | null>(null)
   const [loading, setLoading] = useState(true)
-  const [gifts, setGifts] = useState<{ id: number; amount: number; created_at: number; expires_at: number; status: string; note: string }[]>([])
+  const [gifts, setGifts] = useState<GiftRecord[]>([])
   const [error, setError] = useState('')
 
   useEffect(() => {
     const auth = loadAuth()
     if (!auth) return
-    request<{ quota?: number; used_quota?: number }>(auth.server, '/api/user/self', {
+    request<{ items?: TopUp[] }>(auth.server, '/api/user/topup/self?p=1&size=50', {
       method: 'GET',
       bearer: auth.token,
     })
-      .then((me) => setSelf(me as { quota?: number; used_quota?: number }))
-      .catch(() => undefined)
-    request<{ data?: { items?: TopUp[] }; items?: TopUp[] }>(auth.server, '/api/user/topup/self?p=1&size=50', {
-      method: 'GET',
-      bearer: auth.token,
-    })
-      .then((res) => {
-        const items = (res as { data?: { items?: TopUp[] } }).data?.items ?? (res as { items?: TopUp[] }).items ?? []
-        setRows(items)
-      })
-      .catch((err: unknown) => setError((err as Error).message))
-    request<{ data?: { items?: { id: number; amount: number; created_at: number; expires_at: number; status: string; note: string }[] } }>(
-      auth.server,
-      '/api/user/gift/self',
-      { method: 'GET', bearer: auth.token }
-    )
-      .then((res) => setGifts((res as { data?: { items?: [] } }).data?.items ?? []))
-      .catch(() => undefined)
+      .then((page) => setRows(page?.items ?? []))
+      .catch((err: Error) => setError(err.message))
       .finally(() => setLoading(false))
+    fetchGiftRecords(auth)
+      .then(setGifts)
+      .catch((err: Error) => setError(err.message))
   }, [])
 
   return (

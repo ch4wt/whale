@@ -5,6 +5,23 @@
 import type { StoredAuth } from './auth.js'
 import { ApiError, request, requestRaw, responseError, type ApiEnvelope } from './http.js'
 
+export type GiftRecord = {
+  id: number
+  amount: number
+  created_at: number
+  expires_at: number
+  status: string
+  note: string
+}
+
+export const fetchGiftRecords = async (auth: StoredAuth): Promise<GiftRecord[]> => {
+  const page = await request<{ items?: GiftRecord[] }>(auth.server, '/api/user/gift/self', {
+    method: 'GET',
+    bearer: auth.token,
+  })
+  return page?.items ?? []
+}
+
 export type PayMethod = { name: string; type: string; min_topup?: string }
 
 export type TopupInfo = {

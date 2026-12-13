@@ -177,7 +177,7 @@ const Root = () => {
   }
 
   if ((route === '#usage' || route === '#billing') && auth) {
-    return <Usage />
+    return <Usage billingView={route === '#billing'} />
   }
 
   // 未登录看用量：先登录，登录后自动停在本页
