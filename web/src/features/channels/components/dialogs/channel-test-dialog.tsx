@@ -191,6 +191,22 @@ const endpointTypeOptions: Array<{ value: string; label: string }> = [
     label: 'Image Generation (/v1/images/generations)',
   },
   { value: 'embeddings', label: 'Embeddings (/v1/embeddings)' },
+  {
+    value: 'deepseek-tools-search',
+    label: 'DeepSeek Search (/v1/tools/search)',
+  },
+  {
+    value: 'deepseek-tools-fetch',
+    label: 'DeepSeek Fetch (/v1/tools/fetch)',
+  },
+  {
+    value: 'deepseek-tools-asr',
+    label: 'DeepSeek ASR (/v1/tools/asr)',
+  },
+  {
+    value: 'deepseek-tools-tts',
+    label: 'DeepSeek TTS (/v1/tools/tts)',
+  },
 ]
 
 const STREAM_INCOMPATIBLE_ENDPOINTS = new Set([
@@ -198,6 +214,10 @@ const STREAM_INCOMPATIBLE_ENDPOINTS = new Set([
   'image-generation',
   'jina-rerank',
   'openai-response-compact',
+  'deepseek-tools-search',
+  'deepseek-tools-fetch',
+  'deepseek-tools-asr',
+  'deepseek-tools-tts',
 ])
 
 const MODEL_PRICE_ERROR_CODE = 'model_price_error'

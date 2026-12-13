@@ -906,4 +906,9 @@ export const STATIC_I18N_KEYS = [
   'Channel priorities changed. Refresh and try again.',
   'Invalid channel priority move',
   'Channel priority is outside the sortable range',
+  // Channel test endpoint options for DeepSeek Tools.
+  'DeepSeek Search (/v1/tools/search)',
+  'DeepSeek Fetch (/v1/tools/fetch)',
+  'DeepSeek ASR (/v1/tools/asr)',
+  'DeepSeek TTS (/v1/tools/tts)',
 ] as const

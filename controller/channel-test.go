@@ -3,10 +3,12 @@ package controller
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -144,6 +146,18 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 			requestPath = "/v1/responses"
 		}
 
+		// DeepSeek Tools endpoints (/v1/tools/{search,fetch,asr,tts})
+		switch strings.ToLower(testModel) {
+		case constant.DeepSeekSearchModel:
+			requestPath = "/v1/tools/search"
+		case constant.DeepSeekFetchModel:
+			requestPath = "/v1/tools/fetch"
+		case constant.DeepSeekASRModel:
+			requestPath = "/v1/tools/asr"
+		case constant.DeepSeekTTSModel:
+			requestPath = "/v1/tools/tts"
+		}
+
 	}
 	// Gemini 原生流式通过 URL action（:streamGenerateContent）表达而非请求体字段，
 	// GeminiChatRequest.IsStream 依据请求 URL 判定，合成请求路径需与生产入口保持一致
@@ -199,6 +213,11 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 			relayFormat = types.RelayFormatOpenAIImage
 		case constant.EndpointTypeEmbeddings:
 			relayFormat = types.RelayFormatEmbedding
+		case constant.EndpointTypeDeepSeekToolsSearch,
+			constant.EndpointTypeDeepSeekToolsFetch,
+			constant.EndpointTypeDeepSeekToolsASR,
+			constant.EndpointTypeDeepSeekToolsTTS:
+			relayFormat = types.RelayFormatDeepSeekTools
 		default:
 			relayFormat = types.RelayFormatOpenAI
 		}
@@ -226,9 +245,28 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 		if strings.HasPrefix(c.Request.URL.Path, "/v1/responses/compact") {
 			relayFormat = types.RelayFormatOpenAIResponsesCompaction
 		}
+		if strings.HasPrefix(c.Request.URL.Path, "/v1/tools/") {
+			relayFormat = types.RelayFormatDeepSeekTools
+		}
 	}
 
 	request := buildTestRequest(testModel, endpointType, channel, isStream)
+	var asrMultipartBody []byte
+	if requestPath == "/v1/tools/asr" {
+		multipartBody, multipartContentType, wavSize, multipartErr := buildDeepSeekASRTestMultipart()
+		if multipartErr != nil {
+			return testResult{
+				context:     c,
+				localErr:    multipartErr,
+				newAPIError: types.NewError(multipartErr, types.ErrorCodeConvertRequestFailed),
+			}
+		}
+		asrMultipartBody = multipartBody
+		c.Request.Header.Set("Content-Type", multipartContentType)
+		if asrReq, ok := request.(*dto.DeepSeekToolsASRRequest); ok {
+			asrReq.FileSize = wavSize
+		}
+	}
 
 	info, err := relaycommon.GenRelayInfo(c, relayFormat, request, nil)
 
@@ -273,6 +311,14 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	request.SetModelName(testModel)
 
 	apiType, _ := common.ChannelType2APIType(channel.Type)
+	if info.RelayFormat == types.RelayFormatDeepSeekTools && !relay.SupportsDeepSeekToolsChannel(channel.Type) {
+		err := fmt.Errorf("channel does not support %s", requestPath)
+		return testResult{
+			context:     c,
+			localErr:    err,
+			newAPIError: types.NewError(err, types.ErrorCodeInvalidRequest),
+		}
+	}
 	if info.RelayMode == relayconstant.RelayModeResponsesCompact &&
 		!common.SupportsResponsesCompact(channel.Type, apiType) {
 		return testResult{
@@ -306,134 +352,152 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 
 	adaptor.Init(info)
 
-	var convertedRequest any
-	// 根据 RelayMode 选择正确的转换函数
-	switch info.RelayMode {
-	case relayconstant.RelayModeEmbeddings:
-		// Embedding 请求 - request 已经是正确的类型
-		if embeddingReq, ok := request.(*dto.EmbeddingRequest); ok {
-			convertedRequest, err = adaptor.ConvertEmbeddingRequest(c, info, *embeddingReq)
-		} else {
-			return testResult{
-				context:     c,
-				localErr:    errors.New("invalid embedding request type"),
-				newAPIError: types.NewError(errors.New("invalid embedding request type"), types.ErrorCodeConvertRequestFailed),
-			}
-		}
-	case relayconstant.RelayModeImagesGenerations:
-		// 图像生成请求 - request 已经是正确的类型
-		if imageReq, ok := request.(*dto.ImageRequest); ok {
-			convertedRequest, err = adaptor.ConvertImageRequest(c, info, *imageReq)
-		} else {
-			return testResult{
-				context:     c,
-				localErr:    errors.New("invalid image request type"),
-				newAPIError: types.NewError(errors.New("invalid image request type"), types.ErrorCodeConvertRequestFailed),
-			}
-		}
-	case relayconstant.RelayModeRerank:
-		// Rerank 请求 - request 已经是正确的类型
-		if rerankReq, ok := request.(*dto.RerankRequest); ok {
-			convertedRequest, err = adaptor.ConvertRerankRequest(c, info.RelayMode, *rerankReq)
-		} else {
-			return testResult{
-				context:     c,
-				localErr:    errors.New("invalid rerank request type"),
-				newAPIError: types.NewError(errors.New("invalid rerank request type"), types.ErrorCodeConvertRequestFailed),
-			}
-		}
-	case relayconstant.RelayModeResponses:
-		// Response 请求 - request 已经是正确的类型
-		if responseReq, ok := request.(*dto.OpenAIResponsesRequest); ok {
-			convertedRequest, err = adaptor.ConvertOpenAIResponsesRequest(c, info, *responseReq)
-		} else {
-			return testResult{
-				context:     c,
-				localErr:    errors.New("invalid response request type"),
-				newAPIError: types.NewError(errors.New("invalid response request type"), types.ErrorCodeConvertRequestFailed),
-			}
-		}
-	case relayconstant.RelayModeResponsesCompact:
-		// Response compaction request - convert to OpenAIResponsesRequest before adapting
-		switch req := request.(type) {
-		case *dto.OpenAIResponsesCompactionRequest:
-			convertedRequest, err = adaptor.ConvertOpenAIResponsesRequest(c, info, dto.OpenAIResponsesRequest{
-				Model:              req.Model,
-				Input:              req.Input,
-				Instructions:       req.Instructions,
-				PreviousResponseID: req.PreviousResponseID,
-			})
-		case *dto.OpenAIResponsesRequest:
-			convertedRequest, err = adaptor.ConvertOpenAIResponsesRequest(c, info, *req)
-		default:
-			return testResult{
-				context:     c,
-				localErr:    errors.New("invalid response compaction request type"),
-				newAPIError: types.NewError(errors.New("invalid response compaction request type"), types.ErrorCodeConvertRequestFailed),
-			}
-		}
-	default:
-		switch req := request.(type) {
-		case *dto.GeneralOpenAIRequest:
-			convertedRequest, err = adaptor.ConvertOpenAIRequest(c, info, req)
-		case *dto.ClaudeRequest:
-			convertedRequest, err = adaptor.ConvertClaudeRequest(c, info, req)
-		case *dto.GeminiChatRequest:
-			convertedRequest, err = adaptor.ConvertGeminiRequest(c, info, req)
-		default:
-			return testResult{
-				context:     c,
-				localErr:    errors.New("invalid chat request type"),
-				newAPIError: types.NewError(errors.New("invalid chat request type"), types.ErrorCodeConvertRequestFailed),
-			}
-		}
-	}
-
-	if err != nil {
-		return testResult{
-			context:     c,
-			localErr:    err,
-			newAPIError: types.NewError(err, types.ErrorCodeConvertRequestFailed),
-		}
-	}
-	jsonData, err := common.Marshal(convertedRequest)
-	if err != nil {
-		return testResult{
-			context:     c,
-			localErr:    err,
-			newAPIError: types.NewError(err, types.ErrorCodeJsonMarshalFailed),
-		}
-	}
-
-	//jsonData, err = relaycommon.RemoveDisabledFields(jsonData, info.ChannelOtherSettings)
-	//if err != nil {
-	//	return testResult{
-	//		context:     c,
-	//		localErr:    err,
-	//		newAPIError: types.NewError(err, types.ErrorCodeConvertRequestFailed),
-	//	}
-	//}
-
-	if len(info.ParamOverride) > 0 {
-		jsonData, err = relaycommon.ApplyParamOverrideWithRelayInfo(jsonData, info)
-		if err != nil {
-			if fixedErr, ok := relaycommon.AsParamOverrideReturnError(err); ok {
+	var requestBody io.Reader
+	if info.RelayMode == relayconstant.RelayModeToolsASR {
+		requestBody = bytes.NewReader(asrMultipartBody)
+		c.Request.Body = io.NopCloser(bytes.NewReader(asrMultipartBody))
+	} else {
+		var jsonData []byte
+		if info.RelayFormat == types.RelayFormatDeepSeekTools {
+			jsonData, err = extractDeepSeekToolsTestBody(request)
+			if err != nil {
 				return testResult{
 					context:     c,
-					localErr:    fixedErr,
-					newAPIError: relaycommon.NewAPIErrorFromParamOverride(fixedErr),
+					localErr:    err,
+					newAPIError: types.NewError(err, types.ErrorCodeConvertRequestFailed),
 				}
 			}
-			return testResult{
-				context:     c,
-				localErr:    err,
-				newAPIError: types.NewError(err, types.ErrorCodeChannelParamOverrideInvalid),
+		} else {
+			var convertedRequest any
+			// 根据 RelayMode 选择正确的转换函数
+			switch info.RelayMode {
+			case relayconstant.RelayModeEmbeddings:
+				// Embedding 请求 - request 已经是正确的类型
+				if embeddingReq, ok := request.(*dto.EmbeddingRequest); ok {
+					convertedRequest, err = adaptor.ConvertEmbeddingRequest(c, info, *embeddingReq)
+				} else {
+					return testResult{
+						context:     c,
+						localErr:    errors.New("invalid embedding request type"),
+						newAPIError: types.NewError(errors.New("invalid embedding request type"), types.ErrorCodeConvertRequestFailed),
+					}
+				}
+			case relayconstant.RelayModeImagesGenerations:
+				// 图像生成请求 - request 已经是正确的类型
+				if imageReq, ok := request.(*dto.ImageRequest); ok {
+					convertedRequest, err = adaptor.ConvertImageRequest(c, info, *imageReq)
+				} else {
+					return testResult{
+						context:     c,
+						localErr:    errors.New("invalid image request type"),
+						newAPIError: types.NewError(errors.New("invalid image request type"), types.ErrorCodeConvertRequestFailed),
+					}
+				}
+			case relayconstant.RelayModeRerank:
+				// Rerank 请求 - request 已经是正确的类型
+				if rerankReq, ok := request.(*dto.RerankRequest); ok {
+					convertedRequest, err = adaptor.ConvertRerankRequest(c, info.RelayMode, *rerankReq)
+				} else {
+					return testResult{
+						context:     c,
+						localErr:    errors.New("invalid rerank request type"),
+						newAPIError: types.NewError(errors.New("invalid rerank request type"), types.ErrorCodeConvertRequestFailed),
+					}
+				}
+			case relayconstant.RelayModeResponses:
+				// Response 请求 - request 已经是正确的类型
+				if responseReq, ok := request.(*dto.OpenAIResponsesRequest); ok {
+					convertedRequest, err = adaptor.ConvertOpenAIResponsesRequest(c, info, *responseReq)
+				} else {
+					return testResult{
+						context:     c,
+						localErr:    errors.New("invalid response request type"),
+						newAPIError: types.NewError(errors.New("invalid response request type"), types.ErrorCodeConvertRequestFailed),
+					}
+				}
+			case relayconstant.RelayModeResponsesCompact:
+				// Response compaction request - convert to OpenAIResponsesRequest before adapting
+				switch req := request.(type) {
+				case *dto.OpenAIResponsesCompactionRequest:
+					convertedRequest, err = adaptor.ConvertOpenAIResponsesRequest(c, info, dto.OpenAIResponsesRequest{
+						Model:              req.Model,
+						Input:              req.Input,
+						Instructions:       req.Instructions,
+						PreviousResponseID: req.PreviousResponseID,
+					})
+				case *dto.OpenAIResponsesRequest:
+					convertedRequest, err = adaptor.ConvertOpenAIResponsesRequest(c, info, *req)
+				default:
+					return testResult{
+						context:     c,
+						localErr:    errors.New("invalid response compaction request type"),
+						newAPIError: types.NewError(errors.New("invalid response compaction request type"), types.ErrorCodeConvertRequestFailed),
+					}
+				}
+			default:
+				switch req := request.(type) {
+				case *dto.GeneralOpenAIRequest:
+					convertedRequest, err = adaptor.ConvertOpenAIRequest(c, info, req)
+				case *dto.ClaudeRequest:
+					convertedRequest, err = adaptor.ConvertClaudeRequest(c, info, req)
+				case *dto.GeminiChatRequest:
+					convertedRequest, err = adaptor.ConvertGeminiRequest(c, info, req)
+				default:
+					return testResult{
+						context:     c,
+						localErr:    errors.New("invalid chat request type"),
+						newAPIError: types.NewError(errors.New("invalid chat request type"), types.ErrorCodeConvertRequestFailed),
+					}
+				}
+			}
+
+			if err != nil {
+				return testResult{
+					context:     c,
+					localErr:    err,
+					newAPIError: types.NewError(err, types.ErrorCodeConvertRequestFailed),
+				}
+			}
+			jsonData, err = common.Marshal(convertedRequest)
+			if err != nil {
+				return testResult{
+					context:     c,
+					localErr:    err,
+					newAPIError: types.NewError(err, types.ErrorCodeJsonMarshalFailed),
+				}
 			}
 		}
-	}
 
-	requestBody := bytes.NewBuffer(jsonData)
-	c.Request.Body = io.NopCloser(bytes.NewBuffer(jsonData))
+		//jsonData, err = relaycommon.RemoveDisabledFields(jsonData, info.ChannelOtherSettings)
+		//if err != nil {
+		//	return testResult{
+		//		context:     c,
+		//		localErr:    err,
+		//		newAPIError: types.NewError(err, types.ErrorCodeConvertRequestFailed),
+		//	}
+		//}
+
+		if len(info.ParamOverride) > 0 {
+			jsonData, err = relaycommon.ApplyParamOverrideWithRelayInfo(jsonData, info)
+			if err != nil {
+				if fixedErr, ok := relaycommon.AsParamOverrideReturnError(err); ok {
+					return testResult{
+						context:     c,
+						localErr:    fixedErr,
+						newAPIError: relaycommon.NewAPIErrorFromParamOverride(fixedErr),
+					}
+				}
+				return testResult{
+					context:     c,
+					localErr:    err,
+					newAPIError: types.NewError(err, types.ErrorCodeChannelParamOverrideInvalid),
+				}
+			}
+		}
+
+		requestBody = bytes.NewBuffer(jsonData)
+		c.Request.Body = io.NopCloser(bytes.NewBuffer(jsonData))
+	}
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
 		return testResult{
@@ -445,7 +509,7 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	var httpResp *http.Response
 	if resp != nil {
 		httpResp = resp.(*http.Response)
-		if httpResp.StatusCode != http.StatusOK {
+		if httpResp.StatusCode < http.StatusOK || httpResp.StatusCode >= http.StatusMultipleChoices {
 			err := service.RelayErrorHandler(c.Request.Context(), httpResp, true)
 			common.SysError(common.LogText(
 				"channel test bad response: channel_id=%d name=%s type=%d model=%s endpoint_type=%s status=%d err=%v",
@@ -464,41 +528,82 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 			}
 		}
 	}
-	usageA, respErr := adaptor.DoResponse(c, httpResp, info)
-	if respErr != nil {
-		return testResult{
-			context:     c,
-			localErr:    respErr,
-			newAPIError: respErr,
+	var (
+		usage    *dto.Usage
+		respBody []byte
+		billable = true
+	)
+	if info.RelayFormat == types.RelayFormatDeepSeekTools {
+		if httpResp == nil || httpResp.Body == nil {
+			err := errors.New("invalid http response")
+			return testResult{
+				context:     c,
+				localErr:    err,
+				newAPIError: types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError),
+			}
 		}
-	}
-	usage, usageErr := coerceTestUsage(usageA, isStream, info.GetEstimatePromptTokens())
-	if usageErr != nil {
-		return testResult{
-			context:     c,
-			localErr:    usageErr,
-			newAPIError: types.NewOpenAIError(usageErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError),
+		var readErr error
+		respBody, readErr = readTestResponseBody(httpResp.Body, false)
+		if readErr != nil {
+			return testResult{
+				context:     c,
+				localErr:    readErr,
+				newAPIError: types.NewOpenAIError(readErr, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError),
+			}
 		}
-	}
-	result := w.Result()
-	respBody, err := readTestResponseBody(result.Body, isStream)
-	if err != nil {
-		return testResult{
-			context:     c,
-			localErr:    err,
-			newAPIError: types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError),
+		var bodyErr error
+		usage, billable, bodyErr = validateDeepSeekToolsTestResponse(info, httpResp.Header.Get("Content-Type"), respBody, request)
+		if bodyErr != nil {
+			return testResult{
+				context:     c,
+				localErr:    bodyErr,
+				newAPIError: types.NewOpenAIError(bodyErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError),
+			}
 		}
-	}
-	if bodyErr := validateTestResponseBody(respBody, isStream); bodyErr != nil {
-		return testResult{
-			context:     c,
-			localErr:    bodyErr,
-			newAPIError: types.NewOpenAIError(bodyErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError),
+	} else {
+		usageA, respErr := adaptor.DoResponse(c, httpResp, info)
+		if respErr != nil {
+			return testResult{
+				context:     c,
+				localErr:    respErr,
+				newAPIError: respErr,
+			}
+		}
+		var usageErr error
+		usage, usageErr = coerceTestUsage(usageA, isStream, info.GetEstimatePromptTokens())
+		if usageErr != nil {
+			return testResult{
+				context:     c,
+				localErr:    usageErr,
+				newAPIError: types.NewOpenAIError(usageErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError),
+			}
+		}
+		result := w.Result()
+		respBody, err = readTestResponseBody(result.Body, isStream)
+		if err != nil {
+			return testResult{
+				context:     c,
+				localErr:    err,
+				newAPIError: types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError),
+			}
+		}
+		if bodyErr := validateTestResponseBody(respBody, isStream); bodyErr != nil {
+			return testResult{
+				context:     c,
+				localErr:    bodyErr,
+				newAPIError: types.NewOpenAIError(bodyErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError),
+			}
 		}
 	}
 	info.SetEstimatePromptTokens(usage.PromptTokens)
 
-	quota, tieredResult := settleTestQuota(info, priceData, usage)
+	var (
+		quota        int
+		tieredResult *billingexpr.TieredResult
+	)
+	if billable {
+		quota, tieredResult = settleTestQuota(info, priceData, usage)
+	}
 	tok := time.Now()
 	milliseconds := tok.Sub(tik).Milliseconds()
 	consumedTime := float64(milliseconds) / 1000.0
@@ -516,7 +621,11 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 		Group:            info.UsingGroup,
 		Other:            other,
 	})
-	common.SysLog(common.LogText("testing channel #%d, response: \n%s", channel.Id, string(respBody)))
+	loggedResp := string(respBody)
+	if info.RelayMode == relayconstant.RelayModeToolsTTS {
+		loggedResp = fmt.Sprintf("[audio bytes: %d]", len(respBody))
+	}
+	common.SysLog(common.LogText("testing channel #%d, response: \n%s", channel.Id, loggedResp))
 	return testResult{
 		context:     c,
 		localErr:    nil,
@@ -533,8 +642,123 @@ func attachTestBillingRequestInput(info *relaycommon.RelayInfo, request dto.Requ
 	if err != nil {
 		return err
 	}
+	switch req := request.(type) {
+	case *dto.DeepSeekToolsRequest:
+		if len(req.RawBody) > 0 {
+			input.Body = append([]byte(nil), req.RawBody...)
+		}
+	case *dto.DeepSeekToolsTTSRequest:
+		if len(req.RawBody) > 0 {
+			input.Body = append([]byte(nil), req.RawBody...)
+		}
+	}
 	info.BillingRequestInput = &input
 	return nil
+}
+
+const (
+	deepSeekASRTestSampleRate  uint32  = 16000
+	deepSeekASRTestDurationSec float64 = 0.5
+)
+
+func buildDeepSeekASRTestWAV(sampleRate uint32, durationSec float64) []byte {
+	numSamples := uint32(float64(sampleRate) * durationSec)
+	dataSize := numSamples * 2 // 16-bit mono PCM
+	buf := bytes.NewBuffer(make([]byte, 0, 44+dataSize))
+	buf.WriteString("RIFF")
+	_ = binary.Write(buf, binary.LittleEndian, uint32(36+dataSize))
+	buf.WriteString("WAVE")
+	buf.WriteString("fmt ")
+	_ = binary.Write(buf, binary.LittleEndian, uint32(16))
+	_ = binary.Write(buf, binary.LittleEndian, uint16(1)) // PCM
+	_ = binary.Write(buf, binary.LittleEndian, uint16(1)) // mono
+	_ = binary.Write(buf, binary.LittleEndian, sampleRate)
+	_ = binary.Write(buf, binary.LittleEndian, sampleRate*2) // byte rate
+	_ = binary.Write(buf, binary.LittleEndian, uint16(2))    // block align
+	_ = binary.Write(buf, binary.LittleEndian, uint16(16))   // bits per sample
+	buf.WriteString("data")
+	_ = binary.Write(buf, binary.LittleEndian, dataSize)
+	buf.Write(make([]byte, dataSize))
+	return buf.Bytes()
+}
+
+func buildDeepSeekASRTestMultipart() ([]byte, string, int64, error) {
+	wavBytes := buildDeepSeekASRTestWAV(deepSeekASRTestSampleRate, deepSeekASRTestDurationSec)
+	var buf bytes.Buffer
+	writer := multipart.NewWriter(&buf)
+	part, err := writer.CreateFormFile("file", "test.wav")
+	if err != nil {
+		return nil, "", 0, err
+	}
+	if _, err := part.Write(wavBytes); err != nil {
+		return nil, "", 0, err
+	}
+	if err := writer.Close(); err != nil {
+		return nil, "", 0, err
+	}
+	return buf.Bytes(), writer.FormDataContentType(), int64(len(wavBytes)), nil
+}
+
+func extractDeepSeekToolsTestBody(request dto.Request) ([]byte, error) {
+	switch req := request.(type) {
+	case *dto.DeepSeekToolsRequest:
+		if len(req.RawBody) == 0 {
+			return nil, errors.New("empty DeepSeek tools test request body")
+		}
+		return req.RawBody, nil
+	case *dto.DeepSeekToolsTTSRequest:
+		if len(req.RawBody) == 0 {
+			return nil, errors.New("empty DeepSeek TTS test request body")
+		}
+		return req.RawBody, nil
+	default:
+		return nil, fmt.Errorf("invalid DeepSeek tools request type: %T", request)
+	}
+}
+
+func validateDeepSeekToolsTestResponse(info *relaycommon.RelayInfo, contentType string, respBody []byte, request dto.Request) (*dto.Usage, bool, error) {
+	if info.RelayMode == relayconstant.RelayModeToolsTTS {
+		lowerType := strings.ToLower(contentType)
+		if strings.Contains(lowerType, "application/json") || strings.Contains(lowerType, "text/") {
+			if bodyErr := detectErrorFromTestResponseBody(respBody); bodyErr != nil {
+				return nil, false, bodyErr
+			}
+		}
+		if len(respBody) == 0 {
+			return nil, false, errors.New("upstream returned empty audio response")
+		}
+		ttsReq, _ := request.(*dto.DeepSeekToolsTTSRequest)
+		billedChars := 0
+		if ttsReq != nil {
+			billedChars = ttsReq.BilledChars
+		}
+		return &dto.Usage{
+			PromptTokens: billedChars,
+			TotalTokens:  billedChars,
+		}, billedChars > 0, nil
+	}
+
+	if bodyErr := detectErrorFromTestResponseBody(respBody); bodyErr != nil {
+		return nil, false, bodyErr
+	}
+	trimmed := bytes.TrimSpace(respBody)
+	if len(trimmed) == 0 || !ojson.ValidBytes(trimmed) {
+		return nil, false, errors.New("upstream returned invalid JSON response")
+	}
+
+	if info.RelayMode == relayconstant.RelayModeToolsASR {
+		fallbackSec := deepSeekASRTestDurationSec
+		if asrReq, ok := request.(*dto.DeepSeekToolsASRRequest); ok && asrReq.AudioDurationSec > 0 {
+			fallbackSec = asrReq.AudioDurationSec
+		}
+		billedSec := relay.ResolveDeepSeekASRBilledSeconds(trimmed, fallbackSec)
+		return &dto.Usage{
+			PromptTokens: billedSec,
+			TotalTokens:  billedSec,
+		}, billedSec > 0, nil
+	}
+
+	return &dto.Usage{}, relay.IsDeepSeekToolsJSONBillable(info.RelayMode, trimmed), nil
 }
 
 func settleTestQuota(info *relaycommon.RelayInfo, priceData hosttypes.PriceData, usage *dto.Usage) (int, *billingexpr.TieredResult) {
@@ -780,10 +1004,29 @@ func buildTestRequest(model string, endpointType string, channel *model.Channel,
 				req.StreamOptions = &dto.StreamOptions{IncludeUsage: true}
 			}
 			return req
+		case constant.EndpointTypeDeepSeekToolsSearch:
+			return buildDeepSeekToolsSearchTestRequest(model)
+		case constant.EndpointTypeDeepSeekToolsFetch:
+			return buildDeepSeekToolsFetchTestRequest(model)
+		case constant.EndpointTypeDeepSeekToolsASR:
+			return buildDeepSeekToolsASRTestRequest(model)
+		case constant.EndpointTypeDeepSeekToolsTTS:
+			return buildDeepSeekToolsTTSTestRequest(model)
 		}
 	}
 
 	// 自动检测逻辑（保持原有行为）
+	switch strings.ToLower(model) {
+	case constant.DeepSeekSearchModel:
+		return buildDeepSeekToolsSearchTestRequest(model)
+	case constant.DeepSeekFetchModel:
+		return buildDeepSeekToolsFetchTestRequest(model)
+	case constant.DeepSeekASRModel:
+		return buildDeepSeekToolsASRTestRequest(model)
+	case constant.DeepSeekTTSModel:
+		return buildDeepSeekToolsTTSTestRequest(model)
+	}
+
 	if strings.Contains(strings.ToLower(model), "rerank") {
 		return &dto.RerankRequest{
 			Model:     model,
@@ -841,6 +1084,39 @@ func buildTestRequest(model string, endpointType string, channel *model.Channel,
 	}
 
 	return testRequest
+}
+
+func buildDeepSeekToolsSearchTestRequest(model string) *dto.DeepSeekToolsRequest {
+	return &dto.DeepSeekToolsRequest{
+		Model:   model,
+		RawBody: json.RawMessage(`{"query":"deepseek","count":1}`),
+	}
+}
+
+func buildDeepSeekToolsFetchTestRequest(model string) *dto.DeepSeekToolsRequest {
+	return &dto.DeepSeekToolsRequest{
+		Model:   model,
+		RawBody: json.RawMessage(`{"url":"https://example.com/"}`),
+	}
+}
+
+func buildDeepSeekToolsASRTestRequest(model string) *dto.DeepSeekToolsASRRequest {
+	return &dto.DeepSeekToolsASRRequest{
+		Model:            model,
+		AudioDurationSec: deepSeekASRTestDurationSec,
+	}
+}
+
+func buildDeepSeekToolsTTSTestRequest(model string) *dto.DeepSeekToolsTTSRequest {
+	const text = "hi"
+	return &dto.DeepSeekToolsTTSRequest{
+		Model:       model,
+		Text:        text,
+		VoiceID:     "stella",
+		Format:      "pcm",
+		RawBody:     json.RawMessage(`{"text":"hi","voice_id":"stella","format":"pcm"}`),
+		BilledChars: helper.CountDeepSeekTTSBilledChars(text),
+	}
 }
 
 func TestChannel(c *gin.Context) {

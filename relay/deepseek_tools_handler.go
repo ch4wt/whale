@@ -27,15 +27,36 @@ import (
 // by clamped billed seconds (ceil(duration_ms/1000));
 // TTS forwards raw JSON, streams upstream audio bytes, and settles by
 // validated billed characters.
-func DeepSeekToolsHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
-	info.InitChannelMeta(c)
-
-	switch info.ChannelType {
+// SupportsDeepSeekToolsChannel reports whether channelType supports the
+// /v1/tools/{search,fetch,asr,tts} endpoints.
+func SupportsDeepSeekToolsChannel(channelType int) bool {
+	switch channelType {
 	case constant.ChannelTypeDeepSeek,
 		constant.ChannelTypeNewAPI,
 		constant.ChannelTypeSub2API,
 		constant.ChannelTypeAdvancedCustom:
+		return true
 	default:
+		return false
+	}
+}
+
+// IsDeepSeekToolsJSONBillable reports whether a 2xx /v1/tools/search or
+// /v1/tools/fetch response carries billable results or page content.
+func IsDeepSeekToolsJSONBillable(relayMode int, responseBody []byte) bool {
+	switch relayMode {
+	case relayconstant.RelayModeToolsFetch:
+		return ojson.GetBytes(responseBody, "content").String() != ""
+	default:
+		results := ojson.GetBytes(responseBody, "results")
+		return results.IsArray() && len(results.Array()) > 0
+	}
+}
+
+func DeepSeekToolsHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
+	info.InitChannelMeta(c)
+
+	if !SupportsDeepSeekToolsChannel(info.ChannelType) {
 		// Allow retry onto another channel that may support this endpoint.
 		return types.NewError(
 			fmt.Errorf("channel does not support %s", c.Request.URL.Path),
@@ -118,15 +139,7 @@ func DeepSeekToolsHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIErr
 	// non-empty results array for Search, page content for Fetch. A billable
 	// call settles at the routing name's request price; any other response
 	// releases the reservation.
-	var billable bool
-	switch info.RelayMode {
-	case relayconstant.RelayModeToolsFetch:
-		billable = ojson.GetBytes(responseBody, "content").String() != ""
-	default:
-		results := ojson.GetBytes(responseBody, "results")
-		billable = results.IsArray() && len(results.Array()) > 0
-	}
-	if !billable {
+	if !IsDeepSeekToolsJSONBillable(info.RelayMode, responseBody) {
 		if info.Billing != nil {
 			info.Billing.Refund(c)
 		}
@@ -188,7 +201,7 @@ func deepSeekToolsASRHelper(c *gin.Context, info *relaycommon.RelayInfo) *types.
 	}
 	service.IOCopyBytesGracefully(c, httpResp, responseBody)
 
-	billedSec := resolveDeepSeekASRBilledSeconds(responseBody, request.AudioDurationSec)
+	billedSec := ResolveDeepSeekASRBilledSeconds(responseBody, request.AudioDurationSec)
 	if billedSec <= 0 {
 		if info.Billing != nil {
 			info.Billing.Refund(c)
@@ -203,10 +216,10 @@ func deepSeekToolsASRHelper(c *gin.Context, info *relaycommon.RelayInfo) *types.
 	return nil
 }
 
-// resolveDeepSeekASRBilledSeconds derives billed seconds from DeepSeek's
+// ResolveDeepSeekASRBilledSeconds derives billed seconds from DeepSeek's
 // duration_ms response field, clamped to [0, DeepSeekASRMaxDurationMs],
 // falling back to the validated request duration when absent or non-numeric.
-func resolveDeepSeekASRBilledSeconds(responseBody []byte, fallbackSec float64) int {
+func ResolveDeepSeekASRBilledSeconds(responseBody []byte, fallbackSec float64) int {
 	res := ojson.GetBytes(responseBody, "duration_ms")
 	if res.Exists() && res.Type == ojson.Number {
 		ms := res.Float()

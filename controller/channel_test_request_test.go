@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
@@ -307,6 +310,211 @@ func TestCloudflareEmbeddingResponseCompatibility(t *testing.T) {
 			assert.Equal(t, http.StatusOK, w.Code)
 			assert.Equal(t, "application/json", w.Header().Get("Content-Type"))
 			assert.JSONEq(t, tt.body, w.Body.String())
+		})
+	}
+}
+
+func TestChannelTestDeepSeekToolsRequests(t *testing.T) {
+	for _, endpoint := range []string{"", string(constant.EndpointTypeDeepSeekToolsSearch)} {
+		req, ok := buildTestRequest(constant.DeepSeekSearchModel, endpoint, &model.Channel{}, false).(*dto.DeepSeekToolsRequest)
+		require.True(t, ok, "endpoint=%q", endpoint)
+		assert.JSONEq(t, `{"query":"deepseek","count":1}`, string(req.RawBody))
+	}
+	for _, endpoint := range []string{"", string(constant.EndpointTypeDeepSeekToolsFetch)} {
+		req, ok := buildTestRequest(constant.DeepSeekFetchModel, endpoint, &model.Channel{}, false).(*dto.DeepSeekToolsRequest)
+		require.True(t, ok, "endpoint=%q", endpoint)
+		assert.JSONEq(t, `{"url":"https://example.com/"}`, string(req.RawBody))
+	}
+	for _, endpoint := range []string{"", string(constant.EndpointTypeDeepSeekToolsASR)} {
+		req, ok := buildTestRequest(constant.DeepSeekASRModel, endpoint, &model.Channel{}, false).(*dto.DeepSeekToolsASRRequest)
+		require.True(t, ok, "endpoint=%q", endpoint)
+		assert.Equal(t, deepSeekASRTestDurationSec, req.AudioDurationSec)
+	}
+	for _, endpoint := range []string{"", string(constant.EndpointTypeDeepSeekToolsTTS)} {
+		req, ok := buildTestRequest(constant.DeepSeekTTSModel, endpoint, &model.Channel{}, true).(*dto.DeepSeekToolsTTSRequest)
+		require.True(t, ok, "endpoint=%q", endpoint)
+		assert.JSONEq(t, `{"text":"hi","voice_id":"stella","format":"pcm"}`, string(req.RawBody))
+		assert.Equal(t, 2, req.BilledChars)
+	}
+}
+
+func TestChannelTestDeepSeekToolsEndToEnd(t *testing.T) {
+	service.InitHttpClient()
+	db := setupModelListControllerTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Log{}))
+	originalLogConsume, originalDataExport := common.LogConsumeEnabled, common.DataExportEnabled
+	common.LogConsumeEnabled, common.DataExportEnabled = true, false
+	t.Cleanup(func() {
+		common.LogConsumeEnabled, common.DataExportEnabled = originalLogConsume, originalDataExport
+	})
+
+	user := &model.User{
+		Username:    "deepseek_test_user",
+		Password:    "test-password",
+		DisplayName: "Tester",
+		Group:       "default",
+		Status:      common.UserStatusEnabled,
+		Role:        common.RoleRootUser,
+	}
+	require.NoError(t, db.Create(user).Error)
+
+	// PCM payload beginning with '{' (0x7b) to prove binary audio is not misdetected as JSON error.
+	pcmPayload := []byte{'{', 0x01, 0x02, 0x03, 0x04}
+
+	tests := []struct {
+		name           string
+		channelType    int
+		model          string
+		endpointType   string
+		isStream       bool
+		respStatus     int
+		respType       string
+		respBody       []byte
+		wantPath       string
+		wantSubContent string
+		wantJSONBody   string
+		wantMultipart  bool
+		wantErrSubstr  string
+		wantQuota      int
+		wantPrompt     int
+	}{
+		{
+			name:         "search auto-detect settles 375 quota",
+			channelType:  constant.ChannelTypeDeepSeek,
+			model:        constant.DeepSeekSearchModel,
+			respStatus:   http.StatusOK,
+			respType:     "application/json",
+			respBody:     []byte(`{"results":[{"title":"DeepSeek","url":"https://deepseek.com/"}]}`),
+			wantPath:     "/v1/tools/search",
+			wantJSONBody: `{"query":"deepseek","count":1}`,
+			wantQuota:    375,
+		},
+		{
+			name:         "search empty results succeeds with 0 quota",
+			channelType:  constant.ChannelTypeDeepSeek,
+			model:        constant.DeepSeekSearchModel,
+			endpointType: string(constant.EndpointTypeDeepSeekToolsSearch),
+			respStatus:   http.StatusOK,
+			respType:     "application/json",
+			respBody:     []byte(`{"results":[]}`),
+			wantPath:     "/v1/tools/search",
+			wantJSONBody: `{"query":"deepseek","count":1}`,
+			wantQuota:    0,
+		},
+		{
+			name:         "fetch explicit endpoint settles 375 quota",
+			channelType:  constant.ChannelTypeNewAPI,
+			model:        constant.DeepSeekFetchModel,
+			endpointType: string(constant.EndpointTypeDeepSeekToolsFetch),
+			respStatus:   http.StatusOK,
+			respType:     "application/json",
+			respBody:     []byte(`{"title":"Example","content":"# Example"}`),
+			wantPath:     "/v1/tools/fetch",
+			wantJSONBody: `{"url":"https://example.com/"}`,
+			wantQuota:    375,
+		},
+		{
+			name:          "asr auto-detect uploads multipart wav and bills duration_ms",
+			channelType:   constant.ChannelTypeDeepSeek,
+			model:         constant.DeepSeekASRModel,
+			respStatus:    http.StatusOK,
+			respType:      "application/json",
+			respBody:      []byte(`{"request_id":"req_1","text":"","duration_ms":500}`),
+			wantPath:      "/v1/tools/asr",
+			wantMultipart: true,
+			wantQuota:     16,
+			wantPrompt:    1,
+		},
+		{
+			name:         "tts auto-detect handles binary pcm even with stream toggled on",
+			channelType:  constant.ChannelTypeDeepSeek,
+			model:        constant.DeepSeekTTSModel,
+			isStream:     true,
+			respStatus:   http.StatusOK,
+			respType:     "audio/pcm",
+			respBody:     pcmPayload,
+			wantPath:     "/v1/tools/tts",
+			wantJSONBody: `{"text":"hi","voice_id":"stella","format":"pcm"}`,
+			wantQuota:    45,
+			wantPrompt:   2,
+		},
+		{
+			name:          "tts upstream 400 returns error",
+			channelType:   constant.ChannelTypeDeepSeek,
+			model:         constant.DeepSeekTTSModel,
+			respStatus:    http.StatusBadRequest,
+			respType:      "application/json",
+			respBody:      []byte(`{"error":{"message":"invalid voice","type":"invalid_request_error"}}`),
+			wantPath:      "/v1/tools/tts",
+			wantJSONBody:  `{"text":"hi","voice_id":"stella","format":"pcm"}`,
+			wantErrSubstr: "invalid voice",
+		},
+		{
+			name:          "unsupported channel fails before upstream",
+			channelType:   constant.ChannelTypeOpenAI,
+			model:         constant.DeepSeekSearchModel,
+			wantErrSubstr: "channel does not support /v1/tools/search",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotPath, gotContentType string
+			var gotBody []byte
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotPath = r.URL.Path
+				gotContentType = r.Header.Get("Content-Type")
+				gotBody, _ = io.ReadAll(r.Body)
+				if tc.respType != "" {
+					w.Header().Set("Content-Type", tc.respType)
+				}
+				w.WriteHeader(tc.respStatus)
+				_, _ = w.Write(tc.respBody)
+			}))
+			t.Cleanup(upstream.Close)
+
+			baseURL := upstream.URL
+			channel := &model.Channel{
+				Id:      101,
+				Name:    "ds-test",
+				Type:    tc.channelType,
+				Key:     "sk-test",
+				BaseURL: &baseURL,
+				Models:  "deepseek-search,deepseek-fetch,deepseek-asr,deepseek-tts",
+				Group:   "default",
+				Status:  common.ChannelStatusEnabled,
+			}
+
+			res := testChannel(context.Background(), channel, user.Id, tc.model, tc.endpointType, tc.isStream)
+
+			if tc.wantErrSubstr != "" {
+				require.Error(t, res.localErr)
+				assert.Contains(t, res.localErr.Error(), tc.wantErrSubstr)
+				if tc.wantPath == "" {
+					assert.Empty(t, gotPath)
+				} else {
+					assert.Equal(t, tc.wantPath, gotPath)
+				}
+				return
+			}
+
+			require.NoError(t, res.localErr)
+			require.Nil(t, res.newAPIError)
+			assert.Equal(t, tc.wantPath, gotPath)
+			if tc.wantMultipart {
+				assert.True(t, strings.HasPrefix(gotContentType, "multipart/form-data; boundary="))
+				assert.True(t, bytes.Contains(gotBody, []byte(`name="file"; filename="test.wav"`)))
+				assert.True(t, bytes.Contains(gotBody, []byte("RIFF")))
+			} else {
+				assert.Equal(t, "application/json", gotContentType)
+				assert.JSONEq(t, tc.wantJSONBody, string(gotBody))
+			}
+
+			var latestLog model.Log
+			require.NoError(t, db.Order("id desc").First(&latestLog).Error)
+			assert.Equal(t, tc.model, latestLog.ModelName)
+			assert.Equal(t, tc.wantQuota, latestLog.Quota)
+			assert.Equal(t, tc.wantPrompt, latestLog.PromptTokens)
 		})
 	}
 }
