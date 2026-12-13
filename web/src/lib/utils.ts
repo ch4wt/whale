@@ -23,6 +23,21 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
 }
 
+// An API may return repeated entries without IDs. Count only identical
+// entries so inserting a different one does not change existing keys.
+export function withOccurrenceKeys<T>(
+  items: readonly T[],
+  identify: (item: T) => string
+) {
+  const counts = new Map<string, number>()
+  return items.map((item) => {
+    const id = identify(item)
+    const count = counts.get(id) ?? 0
+    counts.set(id, count + 1)
+    return { item, key: `${id}:${count}` }
+  })
+}
+
 export function sleep(ms: number = 1000) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
@@ -36,7 +51,7 @@ export function sleep(ms: number = 1000) {
 export function sanitizeCssVariableName(name: string): string {
   // 将点号、空格、斜杠替换为连字符
   // 移除其他不允许在 CSS 变量名中的特殊字符
-  return name.replace(/[.\s/]/g, '-').replace(/[^\w-]/g, '')
+  return name.replaceAll(/[.\s/]/g, '-').replaceAll(/[^\w-]/g, '')
 }
 
 /**

@@ -277,14 +277,18 @@ it('handles circular error causes and prioritizes translated stable error codes'
   expect(notify).toHaveBeenCalledTimes(1)
 })
 
-it.each([200, 401])(
-  'refreshes a 401 through the real auth client and only reports a terminal failure (refresh HTTP %i)',
-  async (refreshStatus) => {
+it.each([
+  { refreshStatus: 200, success: true, expired: true },
+  { refreshStatus: 401, success: false, expired: true },
+  { refreshStatus: 401, success: true, expired: false },
+])(
+  'refreshes once and respects HTTP $refreshStatus even with success=$success and expired=$expired',
+  async ({ refreshStatus, success, expired }) => {
     window.history.replaceState({}, '', '/sign-in')
     const original: AuthBundle = {
-      access_token: 'expired-access',
+      access_token: 'previous-access',
       token_type: 'Bearer',
-      access_expires_at: 1,
+      access_expires_at: expired ? 1 : Math.floor(Date.now() / 1000) + 600,
       user: { id: 1, username: 'test-user', role: 1 },
       session: {
         sid: 'test-session',
@@ -304,23 +308,23 @@ it.each([200, 401])(
       access_expires_at: 2_000_000_000,
     }
     const open = vi.spyOn(XMLHttpRequest.prototype, 'open')
-    vi.spyOn(XMLHttpRequest.prototype, 'send').mockImplementation(
-      function (this: XMLHttpRequest) {
-        Object.defineProperties(this, {
-          status: { value: refreshStatus, configurable: true },
-          statusText: { value: 'Refresh response', configurable: true },
-          responseText: {
-            value: JSON.stringify({
-              success: refreshStatus === 200,
-              data: fresh,
-            }),
-            configurable: true,
-          },
-          readyState: { value: 4, configurable: true },
-        })
-        this.onloadend?.(new ProgressEvent('loadend'))
-      }
-    )
+    vi.spyOn(XMLHttpRequest.prototype, 'send').mockImplementation(function (
+      this: XMLHttpRequest
+    ) {
+      Object.defineProperties(this, {
+        status: { value: refreshStatus, configurable: true },
+        statusText: { value: 'Refresh response', configurable: true },
+        responseText: {
+          value: JSON.stringify({
+            success,
+            data: fresh,
+          }),
+          configurable: true,
+        },
+        readyState: { value: 4, configurable: true },
+      })
+      this.onloadend?.(new ProgressEvent('loadend'))
+    })
     let requests = 0
     api.defaults.adapter = async (config) => {
       requests++

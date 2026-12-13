@@ -226,7 +226,7 @@ export function createRefreshRunner(
     const code =
       typeof responseData?.code === 'string' ? responseData.code : undefined
     const bundle = runtime.parseBundle(responseData?.data)
-    if (responseData?.success === true && bundle) {
+    if (response.status === 200 && responseData?.success === true && bundle) {
       runtime.acceptBundle(bundle)
       return { kind: 'authenticated', bundle }
     }
@@ -276,45 +276,25 @@ export function createRefreshRunner(
 async function requestRefresh(
   expectedSID?: string
 ): Promise<AuthRefreshHTTPResponse> {
-  const send = async () => {
-    try {
-      const response = await authClient.post(
-        '/api/user/auth/refresh',
-        undefined,
-        {
-          headers: expectedSID ? { 'X-Auth-Session': expectedSID } : undefined,
-        }
-      )
-      return { status: response.status, data: response.data } as AuthRefreshHTTPResponse
-    } catch (error: unknown) {
-      if (!axios.isAxiosError(error)) return { status: 0, error } as AuthRefreshHTTPResponse
-      return {
-        status: error.response?.status ?? 0,
-        data: error.response?.data,
-        error,
-      } as AuthRefreshHTTPResponse
+  // A rejected refresh ends the session. Only the explicit 409 conflicts
+  // handled by createRefreshRunner permit another refresh attempt.
+  try {
+    const response = await authClient.post(
+      '/api/user/auth/refresh',
+      undefined,
+      {
+        headers: expectedSID ? { 'X-Auth-Session': expectedSID } : undefined,
+      }
+    )
+    return { status: response.status, data: response.data }
+  } catch (error: unknown) {
+    if (!axios.isAxiosError(error)) return { status: 0, error }
+    return {
+      status: error.response?.status ?? 0,
+      data: error.response?.data,
+      error,
     }
   }
-
-  const first = await send()
-  if (first.status !== 401) return first
-
-  // 刷新令牌是一次性的：多标签或并发请求会让其中一次拿 401
-  await new Promise((resolve) => setTimeout(resolve, 400))
-  const second = await send()
-  if (second.status !== 401) return second
-
-  // 仍是 401：若当前访问令牌还没过期，当作临时失败，不把管理员踢下线
-  const auth = useAuthStore.getState().auth
-  const accessExpiresAt = (auth.session as { access_expires_at?: number } | undefined)
-    ?.access_expires_at
-  const stillValid =
-    Boolean(auth.accessToken) &&
-    (!accessExpiresAt || accessExpiresAt * 1000 > Date.now() + 30_000)
-  if (stillValid) {
-    return { status: 0 } as AuthRefreshHTTPResponse
-  }
-  return second
 }
 
 function runRefresh(refreshEpoch: number): Promise<RefreshOutcome> {
