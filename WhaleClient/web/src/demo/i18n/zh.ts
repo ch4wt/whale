@@ -10,7 +10,6 @@ export const zh = {
   sessionLoadFailed: '对话加载失败，请重试',
   sessionSaveFailed: '对话同步失败，请重试',
   sessionCreateFailed: '创建对话失败，请重试',
-  longInputStandardMode: '输入较长，本轮改用默认审核，暂停联网搜索和链接读取。',
   sessionRenameFailed: '重命名对话失败，请重试',
   sessionPinFailed: '置顶状态同步失败，请重试',
   sessionDeleteFailed: '删除对话失败，请重试',

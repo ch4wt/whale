@@ -432,7 +432,7 @@ test('sendMessage creates cloud conversation before streaming and sends SSE sync
 
 const extendedInputError = 'user input too long, 110509 tokens exceeds max 32768 tokens'
 
-test('a rejected EPUB turn retries with the same file and thinking, then restores web tools', async () => {
+test('a rejected EPUB turn retries silently with the same file and thinking, then restores web tools', async () => {
   saveAuth(AUTH_A)
   const { thinking, search } = useSettings.getState()
   const calls: { headers: Headers; body: Record<string, unknown> }[] = []
@@ -489,7 +489,7 @@ test('a rejected EPUB turn retries with the same file and thinking, then restore
     }
     const meta = JSON.parse(Buffer.from(retry.headers.get('X-Message-Meta')!, 'base64').toString())
     assert.equal(meta.search, false)
-    assert.deepEqual(useToast.getState().message, { key: 'longInputStandardMode' })
+    assert.equal(useToast.getState().message, null)
     setDraftText('book', '继续')
     assert.equal(sendMessage('book'), true)
     await waitForCondition(() => !useChatStore.getState().streaming.book)

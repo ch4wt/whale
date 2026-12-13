@@ -2161,7 +2161,6 @@ const streamReply = async (
         if (!standardMode && !receivedContent && isExtendedInputLimit(error)) {
           standardMode = true
           reply = { ...reply, search: false }
-          showToast({ key: 'longInputStandardMode' })
           continue
         }
         if (
