@@ -86,6 +86,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"DELETE /api/user/passkey":                     accessTokenScopeRule("account_security:write"),
 	"GET /api/user/aff":                            accessTokenScopeRule("wallet:read"),
 	"GET /api/user/topup/info":                     accessTokenScopeRule("wallet:read"),
+	"GET /api/user/gift/self":                      accessTokenScopeRule("wallet:read"),
 	"GET /api/user/topup/self":                     accessTokenScopeRule("wallet:read"),
 	"POST /api/user/topup":                         accessTokenScopeRule("wallet:write"),
 	"POST /api/user/pay":                           accessTokenScopeRule("wallet:write"),
@@ -110,6 +111,25 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"DELETE /api/user/oauth/bindings/:provider_id": accessTokenScopeRule("account_security:write"),
 
 	// router/api-router.go: /api/user (admin)
+	"GET /api/user/usage/detail": accessTokenScopeRule("log:read"),
+
+	// The existing PAT scopes do not grant direct balance adjustments,
+	// upstream credentials, conversation contents, or cross-resource reports.
+	// Keep these operations behind an administrator login, even for legacy PATs.
+	"GET /api/user/funds/overview":       accessTokenSessionRule,
+	"GET /api/user/upstream/balance":     accessTokenSessionRule,
+	"POST /api/user/quota/adjust":        accessTokenSessionRule,
+	"POST /api/user/quota/add":           accessTokenSessionRule,
+	"GET /api/user/platform/overview":    accessTokenSessionRule,
+	"GET /api/user/platform/keys":        accessTokenSessionRule,
+	"GET /api/user/platform/chat-logs":   accessTokenSessionRule,
+	"GET /api/user/platform/user/:id":    accessTokenSessionRule,
+	"GET /api/user/platform/payment":     accessTokenSessionRule,
+	"POST /api/user/platform/keys":       accessTokenSessionRule,
+	"DELETE /api/user/platform/keys/:id": accessTokenSessionRule,
+	"GET /api/user/platform/settings":    accessTokenSessionRule,
+	"PUT /api/user/platform/settings":    accessTokenSessionRule,
+
 	"GET /api/user/":                                   accessTokenScopeRule("user:read"),
 	"GET /api/user/topup":                              accessTokenScopeRule("billing:read"),
 	"POST /api/user/topup/complete":                    accessTokenScopeRule("billing:write"),

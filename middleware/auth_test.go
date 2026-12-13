@@ -399,6 +399,8 @@ func TestUserAuthAppliesAccessTokenRouteRules(t *testing.T) {
 	legacy := "middleware-legacy-token"
 	admin := createMiddlewarePATUser(t, "route-rule-admin", legacy)
 	require.NoError(t, model.DB.Model(admin).Update("role", common.RoleAdminUser).Error)
+	wallet, _ := createMiddlewareScopedToken(t, admin.Id, 0, "wallet:read")
+	logs, _ := createMiddlewareScopedToken(t, admin.Id, 0, "log:read")
 	profile, _ := createMiddlewareScopedToken(t, admin.Id, 0, "profile:read")
 	channel, _ := createMiddlewareScopedToken(t, admin.Id, time.Now().Unix()+3600, "channel:read")
 	expired, _ := createMiddlewareScopedToken(t, admin.Id, time.Now().Unix()-1, "profile:read")
@@ -407,6 +409,8 @@ func TestUserAuthAppliesAccessTokenRouteRules(t *testing.T) {
 	router := gin.New()
 	router.GET("/api/user/self", UserAuth(), ok)
 	router.GET("/api/user/access_tokens", UserAuth(), ok)
+	router.GET("/api/user/gift/self", UserAuth(), ok)
+	router.GET("/api/user/usage/detail", AdminAuth(), ok)
 	router.GET("/api/undeclared", UserAuth(), ok)
 	router.GET("/api/channel/", AdminAuth(), RequirePermission(authz.ChannelRead), ok)
 	router.GET("/api/pricing", TryUserAuth(), ok)
@@ -417,6 +421,10 @@ func TestUserAuthAppliesAccessTokenRouteRules(t *testing.T) {
 	}{
 		{name: "granted scope on a never expiring token", path: "/api/user/self", token: profile, status: http.StatusOK},
 		{name: "missing scope", path: "/api/user/self", token: channel, status: http.StatusForbidden, code: "ACCESS_TOKEN_SCOPE_DENIED", reason: "scope_denied"},
+		{name: "wallet scope reads gifts", path: "/api/user/gift/self", token: wallet, status: http.StatusOK},
+		{name: "profile cannot read gifts", path: "/api/user/gift/self", token: profile, status: http.StatusForbidden, code: "ACCESS_TOKEN_SCOPE_DENIED", reason: "scope_denied"},
+		{name: "admin logs scope reads usage", path: "/api/user/usage/detail", token: logs, status: http.StatusOK},
+		{name: "wallet cannot read admin usage", path: "/api/user/usage/detail", token: wallet, status: http.StatusForbidden, code: "ACCESS_TOKEN_SCOPE_DENIED", reason: "scope_denied"},
 		{name: "undeclared route", path: "/api/undeclared", token: profile, status: http.StatusForbidden, code: "ACCESS_TOKEN_ROUTE_UNDECLARED", reason: "route_undeclared"},
 		{name: "session route", path: "/api/user/access_tokens", token: profile, status: http.StatusForbidden, code: "AUTH_SESSION_REQUIRED", reason: "session_required"},
 		{name: "permission route with its scope", path: "/api/channel/", token: channel, status: http.StatusOK},
@@ -471,6 +479,59 @@ func TestUserAuthAppliesAccessTokenRouteRules(t *testing.T) {
 	assert.Equal(t, http.StatusOK, response.Code)
 	assert.JSONEq(t, `{"id":0}`, response.Body.String(), "optional authentication treats a retired token as anonymous")
 	assert.Equal(t, http.StatusOK, middlewareBearerRequest(router, "/api/user/self", profile).Code, "the deadline only retires legacy tokens")
+}
+
+func TestPlatformAdministrationRequiresAdminSession(t *testing.T) {
+	setupDashboardAuthMiddlewareTest(t)
+	gin.SetMode(gin.TestMode)
+	legacy := "platform-admin-legacy"
+	admin := createMiddlewarePATUser(t, "platform-admin", legacy)
+	require.NoError(t, model.DB.Model(admin).Update("role", common.RoleAdminUser).Error)
+	session, err := service.CreateLoginSession(admin.Id, "password", "127.0.0.1", "platform-test")
+	require.NoError(t, err)
+	member := createMiddlewarePATUser(t, "platform-member", "platform-member-legacy")
+	memberSession, err := service.CreateLoginSession(member.Id, "password", "127.0.0.1", "platform-test")
+	require.NoError(t, err)
+	scoped, _ := createMiddlewareScopedToken(t, admin.Id, 0, "user:write", "billing:write", "channel:write", "log:read")
+	router := gin.New()
+	for _, route := range []struct{ method, path string }{
+		{http.MethodGet, "/api/user/funds/overview"},
+		{http.MethodGet, "/api/user/upstream/balance"},
+		{http.MethodPost, "/api/user/quota/adjust"},
+		{http.MethodPost, "/api/user/quota/add"},
+		{http.MethodGet, "/api/user/platform/overview"},
+		{http.MethodGet, "/api/user/platform/chat-logs"},
+		{http.MethodGet, "/api/user/platform/user/:id"},
+		{http.MethodGet, "/api/user/platform/payment"},
+		{http.MethodGet, "/api/user/platform/keys"},
+		{http.MethodPost, "/api/user/platform/keys"},
+		{http.MethodDelete, "/api/user/platform/keys/:id"},
+		{http.MethodGet, "/api/user/platform/settings"},
+		{http.MethodPut, "/api/user/platform/settings"},
+	} {
+		router.Handle(route.method, route.path, AdminAuth(), func(c *gin.Context) { c.Status(http.StatusNoContent) })
+		t.Run(route.method+" "+route.path, func(t *testing.T) {
+			for _, credential := range []struct {
+				token  string
+				status int
+				code   string
+			}{
+				{session.AccessToken, http.StatusNoContent, ""},
+				{memberSession.AccessToken, http.StatusForbidden, "AUTH_INSUFFICIENT_PRIVILEGE"},
+				{scoped, http.StatusForbidden, "AUTH_SESSION_REQUIRED"},
+				{legacy, http.StatusForbidden, "AUTH_SESSION_REQUIRED"},
+			} {
+				request := httptest.NewRequest(route.method, strings.ReplaceAll(route.path, ":id", "42"), nil)
+				request.Header.Set("Authorization", "Bearer "+credential.token)
+				response := httptest.NewRecorder()
+				router.ServeHTTP(response, request)
+				assert.Equal(t, credential.status, response.Code, response.Body.String())
+				if credential.code != "" {
+					assert.Contains(t, response.Body.String(), credential.code)
+				}
+			}
+		})
+	}
 }
 
 func TestAccessTokenIdentityAndSingleLookup(t *testing.T) {
