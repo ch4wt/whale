@@ -1,6 +1,7 @@
 package model
 
 import (
+	"crypto/rand"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -90,6 +91,9 @@ type User struct {
 	GitHubId             string                     `json:"github_id" gorm:"column:github_id;index"`
 	DiscordId            string                     `json:"discord_id" gorm:"column:discord_id;index"`
 	OidcId               string                     `json:"oidc_id" gorm:"column:oidc_id;index"`
+	Phone                *string                    `json:"-" gorm:"type:varchar(32);uniqueIndex"`
+	WeChatUnionId        *string                    `json:"-" gorm:"column:wechat_unionid;type:varchar(64);index"`
+	AuthingId            *string                    `json:"-" gorm:"column:authing_id;type:varchar(128);uniqueIndex"`
 	WeChatId             string                     `json:"wechat_id" gorm:"column:wechat_id;index"`
 	TelegramId           string                     `json:"telegram_id" gorm:"column:telegram_id;index"`
 	VerificationCode     string                     `json:"verification_code" gorm:"-:all"`                         // this field is only for Email verification, don't save it to database!
@@ -535,7 +539,7 @@ func GetSelfUserById(id int) (*User, error) {
 		"group", "quota", "used_quota", "request_count", "aff_code", "aff_count",
 		"aff_quota", "aff_history", "inviter_id", "linux_do_id", "setting",
 		"stripe_customer", "auth_version",
-		"CASE WHEN password <> '' THEN 1 ELSE 0 END AS has_password",
+		"authing_id", hasPasswordSQL,
 	}).First(&profile, "id = ?", id).Error
 	profile.User.HasPassword = profile.HasPassword
 	return &profile.User, err
@@ -747,7 +751,12 @@ func (user *User) InsertWithTx(tx *gorm.DB, inviterId int) error {
 			return err
 		}
 		user.Quota = common.QuotaForNewUser
-		user.AffCode = common.GetRandomString(4)
+		if user.AuthingId != nil || user.Phone != nil {
+			user.Password = provisionedPasswordPrefix + user.Password
+			user.AffCode = rand.Text()[:16]
+		} else {
+			user.AffCode = common.GetRandomString(4)
+		}
 
 		// 初始化用户设置
 		if user.Setting == "" {
@@ -1076,7 +1085,7 @@ func (user *User) ValidateAndFill() (err error) {
 		}
 		return fmt.Errorf("%w: %v", ErrDatabase, err)
 	}
-	if user.Password == "" {
+	if !user.HasLocalPassword() {
 		return ErrInvalidCredentials
 	}
 	okay := common.ValidatePasswordAndHash(password, user.Password)

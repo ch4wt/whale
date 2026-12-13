@@ -35,6 +35,8 @@ var accessTokenExemptRoutes = []string{
 	"GET /api/user/groups",
 
 	// Anonymous account entry points.
+	"GET /api/auth/authing/config",
+	"POST /api/auth/authing/callback",
 	"GET /api/verification",
 	"GET /api/reset_password",
 	"POST /api/user/reset",

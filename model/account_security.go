@@ -31,7 +31,7 @@ func ChangeUserPassword(identity AuthSessionIdentity, update *User, firstPasswor
 		if err := tx.First(&current, identity.UserID).Error; err != nil {
 			return err
 		}
-		if firstPassword != (current.Password == "") {
+		if firstPassword == current.HasLocalPassword() {
 			return ErrAccountPasswordState
 		}
 		if !firstPassword && !common.ValidatePasswordAndHash(update.OriginalPassword, current.Password) {
@@ -83,7 +83,7 @@ func UnbindUserOAuthForSession(identity AuthSessionIdentity, providerID int, ena
 			}
 			return err
 		}
-		hasLogin := enabled.Password && current.Password != "" || enabled.WeChat && current.WeChatId != ""
+		hasLogin := enabled.Password && current.HasLocalPassword() || enabled.WeChat && current.WeChatId != ""
 		columns := map[string]string{
 			"github_id": current.GitHubId, "discord_id": current.DiscordId,
 			"oidc_id": current.OidcId, "linux_do_id": current.LinuxDOId, "telegram_id": current.TelegramId,

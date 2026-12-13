@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/oauth"
+	"github.com/QuantumNous/new-api/service/auth"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"gorm.io/gorm"
 )
@@ -180,6 +181,10 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 		case "email":
 			context.Email = model.NormalizeEmail(context.Email)
 			if len(fields) != 2 || common.Validate.Var(context.Email, "required,email") != nil || context.Code != "" {
+				return VerificationBinding{}, ErrVerificationContextInvalid
+			}
+		case "authing":
+			if len(fields) != 1 || (!auth.Enabled() && oauth.GetProvider(context.Provider) == nil) {
 				return VerificationBinding{}, ErrVerificationContextInvalid
 			}
 		case "wechat":
@@ -458,8 +463,11 @@ func verificationOAuthProviders(user *model.User) ([]VerificationOAuthProvider, 
 		}
 	}
 	providers := []VerificationOAuthProvider{}
+	if auth.Enabled() && user.AuthingId != nil {
+		providers = append(providers, VerificationOAuthProvider{Slug: "authing", Name: "Authing", UserID: *user.AuthingId})
+	}
 	for slug, provider := range oauth.GetAllProviders() {
-		if !provider.IsEnabled() {
+		if (slug == "authing" && auth.Enabled()) || !provider.IsEnabled() {
 			continue
 		}
 		var userID string

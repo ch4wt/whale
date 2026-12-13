@@ -5,6 +5,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service/auth"
 	"gorm.io/gorm"
 )
 
@@ -27,8 +28,9 @@ type LegacyGitHubMigration struct {
 
 // loginFlowPayload stays comparable; completion compares it with the bound copy.
 type loginFlowPayload struct {
-	AuthVersion int64  `json:"auth_version"`
-	LoginMethod string `json:"login_method"`
+	AuthVersion int64                 `json:"auth_version"`
+	LoginMethod string                `json:"login_method"`
+	Identity    auth.VerifiedIdentity `json:"identity,omitzero"`
 	// The GitHub binding rewrite waiting for this verification, if any.
 	PendingGitHubID       string `json:"pending_github_id,omitempty"`
 	PendingGitHubLegacyID string `json:"pending_github_legacy_id,omitempty"`
@@ -43,6 +45,15 @@ type LoginVerification struct {
 }
 
 func StartLoginVerification(user *model.User, loginMethod string, migration *LegacyGitHubMigration) (*LoginChallenge, error) {
+	return startLoginVerification(user, loginMethod, migration, auth.VerifiedIdentity{})
+}
+
+func StartIdentityVerification(user *model.User, identity auth.VerifiedIdentity) (*LoginChallenge, error) {
+	identity.Nickname, identity.Avatar = "", ""
+	return startLoginVerification(user, "oauth:"+identity.Provider, nil, identity)
+}
+
+func startLoginVerification(user *model.User, loginMethod string, migration *LegacyGitHubMigration, identity auth.VerifiedIdentity) (*LoginChallenge, error) {
 	if user == nil || user.Id <= 0 || user.AuthVersion <= 0 || loginMethod == "" {
 		return nil, model.ErrAuthFlowInvalid
 	}
@@ -55,6 +66,9 @@ func StartLoginVerification(user *model.User, loginMethod string, migration *Leg
 	}
 	methods, err := securityVerificationPolicy(VerificationScopeLogin, *state)
 	if err != nil || len(methods) == 0 {
+		if err == nil && identity.Provider != "" {
+			err = model.DB.Transaction(func(tx *gorm.DB) error { return auth.SyncLoginWithTx(tx, identity, user.Id, user.AuthVersion) })
+		}
 		if err == nil && migration != nil {
 			// The rewrite is written only after a verification, so a login that
 			// no longer requires one cannot carry it.
@@ -69,7 +83,7 @@ func StartLoginVerification(user *model.User, loginMethod string, migration *Leg
 	if !available {
 		return nil, ErrVerificationUnavailable
 	}
-	payload := loginFlowPayload{AuthVersion: state.AuthVersion, LoginMethod: loginMethod}
+	payload := loginFlowPayload{Identity: identity, AuthVersion: state.AuthVersion, LoginMethod: loginMethod}
 	if migration != nil {
 		payload.PendingGitHubID, payload.PendingGitHubLegacyID = migration.GitHubID, migration.LegacyID
 	}
@@ -163,6 +177,12 @@ func CompleteLoginVerification(token string, verification *LoginVerification, me
 		}
 		if err := requireLoginVerificationMethod(state, method); err != nil {
 			return err
+		}
+		if payload.Identity.Provider != "" {
+			if payload.Identity.Provider == "authing" && !auth.Enabled() {
+				return ErrVerificationUnavailable
+			}
+			return auth.SyncLoginWithTx(tx, payload.Identity, state.UserID, state.AuthVersion)
 		}
 		if payload.PendingGitHubID == "" {
 			return nil

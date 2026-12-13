@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/auth"
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -96,6 +97,10 @@ func Login(c *gin.Context) {
 		return
 	}
 
+	if auth.AdminPasswordOnly() && user.Role < common.RoleAdminUser {
+		common.ApiErrorT(c, "Username or password is incorrect, or user has been banned")
+		return
+	}
 	setupLogin(&user, nil, c)
 }
 
@@ -219,7 +224,7 @@ func Register(c *gin.Context) {
 		common.ApiErrorT(c, "New user registration has been disabled by administrator")
 		return
 	}
-	if !common.PasswordRegisterEnabled {
+	if !common.PasswordRegisterEnabled || auth.AdminPasswordOnly() {
 		common.ApiErrorT(c, "Password registration has been disabled by administrator, please use third-party account verification")
 		return
 	}
@@ -501,6 +506,7 @@ func buildSelfUserData(user *model.User) map[string]any {
 		"display_name":      user.DisplayName,
 		"avatar":            user.Avatar,
 		"has_password":      user.HasPassword,
+		"authing_bound":     user.AuthingId != nil,
 		"role":              user.Role,
 		"status":            user.Status,
 		"email":             user.Email,
@@ -883,7 +889,7 @@ func UpdateSelf(c *gin.Context) {
 			writeSecurityOperationError(c, err)
 			return
 		}
-		firstPassword := current.Password == ""
+		firstPassword := !current.HasLocalPassword()
 		scope := service.VerificationScopePasswordChange
 		if firstPassword {
 			scope = service.VerificationScopePasswordSet
