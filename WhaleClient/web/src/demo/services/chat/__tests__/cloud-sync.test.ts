@@ -6,14 +6,15 @@ import type { ConversationDTO, MessageDTO } from '../../../../gate/api/conversat
 
 ;(globalThis as { __API_ORIGIN__?: string }).__API_ORIGIN__ ??= 'https://api.example.com'
 
-const { buildSyncHeaders, encodeUtf8Base64 } = await import('../../api/client.js')
+const { ApiError, buildSyncHeaders, encodeUtf8Base64 } = await import('../../api/client.js')
+const { isExtendedInputLimit } = await import('../../api/errors.js')
 const { useToast } = await import('../../../components/base/toastState.js')
-const { setApiKey } = await import('../../settings.js')
+const { setApiKey, useSettings } = await import('../../settings.js')
 const { useUploads } = await import('../../attachments.js')
 const { getMemoryFileCount, loadFile, saveFiles } = await import('../db.js')
 const { clearHistory } = await import('../backup.js')
 const { getVisibleMessages } = await import('../branches.js')
-const { getDraft, setDraftText, useDrafts } = await import('../drafts.js')
+const { addDraftFiles, getDraft, setDraftText, useDrafts } = await import('../drafts.js')
 const { groupSessions } = await import('../sessionGroups.js')
 const { translate } = await import('../../../i18n/index.js')
 const {
@@ -427,6 +428,110 @@ test('sendMessage creates cloud conversation before streaming and sends SSE sync
   const patchCall = calls.find((c) => c.method === 'PATCH' && c.url.endsWith(`/api/conversations/${activeId}`))
   assert.ok(patchCall)
   assert.deepEqual(JSON.parse(patchCall.body ?? '{}'), { title: '问候对话' })
+})
+
+const extendedInputError = 'user input too long, 110509 tokens exceeds max 32768 tokens'
+
+test('a rejected EPUB turn retries with the same file and thinking, then restores web tools', async () => {
+  saveAuth(AUTH_A)
+  const { thinking, search } = useSettings.getState()
+  const calls: { headers: Headers; body: Record<string, unknown> }[] = []
+  const uploads: FormData[] = []
+  Object.defineProperty(globalThis, 'fetch', {
+    configurable: true,
+    value: async (input: string, init: RequestInit) => {
+      if (input.endsWith('/v1/files')) {
+        uploads.push(init.body as FormData)
+        return Response.json({ id: 'file-api-book' })
+      }
+      if (!input.endsWith('/v1/messages')) throw new Error(input)
+      const headers = new Headers(init.headers)
+      calls.push({ headers, body: JSON.parse(String(init.body)) })
+      if (calls.length === 1) {
+        const message = extendedInputError + ' (request_id: upstream-1) (request id: gateway-1)'
+        return Response.json({ error: { message } }, { status: 400 })
+      }
+      return sseResponse([
+        { event: 'content_block_start', data: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: 'OK' } } },
+        { event: 'message_stop', data: { type: 'message_stop' } },
+      ])
+    },
+  })
+  const session = { id: 'book', title: 'Book', messages: [], rootMessageId: null, createdAt: 1, updatedAt: 1 }
+  useChatStore.setState({ ready: true, activeId: 'book', sessionCache: { book: session } })
+  useSettings.setState({ thinking: true, search: true })
+  try {
+    setDraftText('book', '总结全书')
+    assert.equal(addDraftFiles('book', [new File(['book'], 'book.epub')], 'test'), null)
+    await waitForCondition(() => Object.values(useUploads.getState().tasks)[0]?.status === 'done')
+    assert.equal(sendMessage('book'), true)
+    await waitForCondition(() => !useChatStore.getState().streaming.book)
+    assert.equal(uploads.length, 1)
+    assert.equal(uploads[0].get('purpose'), 'user_data')
+    assert.equal(calls.length, 2)
+    const [first, retry] = calls
+    assert.deepEqual(first.body.safety_check, { level: 'high' })
+    assert.deepEqual(retry.body.messages, [{
+      role: 'user',
+      content: [
+        { type: 'document', source: { type: 'file', file_id: 'file-api-book' } },
+        { type: 'text', text: '总结全书' },
+      ],
+    }])
+    assert.equal(retry.body.model, 'deepseek-flash')
+    assert.deepEqual(retry.body.thinking, { type: 'enabled' })
+    assert.deepEqual(retry.body.tools, [])
+    assert.equal(retry.body.safety_check, undefined)
+    assert.equal(retry.body.max_tokens, undefined)
+    for (const name of ['X-User-Message-Id', 'X-Assistant-Message-Id', 'anthropic-beta']) {
+      assert.ok(first.headers.get(name))
+      assert.equal(retry.headers.get(name), first.headers.get(name))
+    }
+    const meta = JSON.parse(Buffer.from(retry.headers.get('X-Message-Meta')!, 'base64').toString())
+    assert.equal(meta.search, false)
+    assert.deepEqual(useToast.getState().message, { key: 'longInputStandardMode' })
+    setDraftText('book', '继续')
+    assert.equal(sendMessage('book'), true)
+    await waitForCondition(() => !useChatStore.getState().streaming.book)
+    assert.equal(calls.length, 3)
+    assert.deepEqual(calls[2].body.tools, first.body.tools)
+    assert.deepEqual(calls[2].body.safety_check, { level: 'high' })
+  } finally {
+    useSettings.setState({ thinking, search })
+  }
+})
+
+test('a repeated 32K rejection stops after one retry and preserves the full pasted text', async () => {
+  const calls: Record<string, unknown>[] = []
+  Object.defineProperty(globalThis, 'fetch', {
+    configurable: true,
+    value: async (_input: string, init: RequestInit) => {
+      calls.push(JSON.parse(String(init.body)))
+      return Response.json({ error: { message: extendedInputError } }, { status: 400 })
+    },
+  })
+  await initChat()
+  const text = 'blue '.repeat(110508) + 'end'
+  setDraftText(null, text)
+  assert.equal(sendMessage(null), true)
+  await waitForCondition(() => Object.keys(useChatStore.getState().streaming).length === 0)
+  assert.equal(calls.length, 2)
+  assert.deepEqual(calls[0].title, { enabled: true })
+  assert.equal(calls[1].title, undefined)
+  assert.deepEqual(calls[1].messages, [{ role: 'user', content: text }])
+  const state = useChatStore.getState()
+  const reply = state.sessionCache[state.activeId!].messages.at(-1)
+  assert.ok(reply?.role === 'assistant')
+  assert.equal(reply.error?.message, extendedInputError)
+})
+
+test('only a pre-stream 400 for the DeepSeek extended input limit matches', () => {
+  assert.equal(isExtendedInputLimit(new ApiError('http', extendedInputError, 400)), true)
+  assert.equal(isExtendedInputLimit(new ApiError('stream', extendedInputError)), false)
+  assert.equal(isExtendedInputLimit(new ApiError('http', extendedInputError, 429)), false)
+  assert.equal(isExtendedInputLimit(new ApiError('http', 'Content Exists Risk', 400)), false)
+  assert.equal(isExtendedInputLimit(new ApiError('http', 'max_tokens exceeds max 32768 tokens', 400)), false)
+  assert.equal(isExtendedInputLimit(new ApiError('http', 'user input too long, 1100509 tokens exceeds max 1048576 tokens', 400)), false)
 })
 
 test('sendMessage rolls back optimistic session, restores draft, and shows toast when POST /api/conversations fails', async () => {

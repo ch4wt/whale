@@ -26,7 +26,12 @@ import type {
   StopDetails,
   StopReason,
 } from '../api/types.js'
-import { extractFileIds, getFileErrorCode, isRetryableApiError } from '../api/errors.js'
+import {
+  extractFileIds,
+  getFileErrorCode,
+  isExtendedInputLimit,
+  isRetryableApiError,
+} from '../api/errors.js'
 import {
   cancelUpload,
   describeUploadError,
@@ -82,7 +87,7 @@ const MODEL: ChatModel = 'deepseek-flash'
 const SYSTEM_PROMPT = '该助手为DeepSeek，由深度求索公司创造。'
 /** 保留最近打开的详情；当前会话、生成中会话不淘汰。 */
 const SESSION_CACHE_LIMIT = 5
-/** 安全审核固定开启，所有请求都走扩展模式 */
+/** 正常请求使用增强审核，长输入回退到标准模式时使用上游默认审核。 */
 const SAFETY_CHECK = { level: 'high' } as const
 /** 服务端判定 file_id 失效后，重新补传并重发的最多次数（不含首次请求） */
 const FILE_RETRY_LIMIT = 2
@@ -327,7 +332,7 @@ export const hydrateSessionFromCloud = (
   }
 }
 
-/** 阅读链接始终开启，智能搜索开关控制是否另行声明搜索工具（含边想边搜）。 */
+/** 扩展模式下开启阅读链接，智能搜索开关控制是否另行声明搜索工具（含边想边搜）。 */
 const serverTools = (search: boolean): CreateMessageRequest['tools'] => {
   const tools: CreateMessageRequest['tools'] = [
     { type: 'deepseek_read_url', name: 'deepseek_read_url' },
@@ -2042,7 +2047,9 @@ const streamReply = async (
       }
     }
 
-    for (let attempt = 0; ; attempt += 1) {
+    let standardMode = false
+    let fileRetries = 0
+    for (;;) {
       /** 附件补齐前出错属于上传失败，请求还没有发出 */
       let preparing = true
       let receivedContent = false
@@ -2074,7 +2081,7 @@ const streamReply = async (
               meta: {
                 model: initial.model ?? MODEL,
                 thinking: initial.thinking ?? false,
-                search: initial.search ?? false,
+                search: reply.search ?? false,
                 latestReminder,
               },
             }
@@ -2086,9 +2093,9 @@ const streamReply = async (
             system: latestReminder ? `${SYSTEM_PROMPT}\n${latestReminder}` : SYSTEM_PROMPT,
             messages,
             thinking: { type: initial.thinking ? 'enabled' : 'disabled' },
-            safety_check: SAFETY_CHECK,
-            tools: serverTools(initial.search ?? false),
-            ...(titleRequests.has(controller) ? { title: { enabled: true } } : {}),
+            tools: standardMode ? [] : serverTools(initial.search ?? false),
+            ...(!standardMode && { safety_check: SAFETY_CHECK }),
+            ...(!standardMode && titleRequests.has(controller) && { title: { enabled: true } }),
           },
           controller.signal,
           syncContext
@@ -2150,12 +2157,20 @@ const streamReply = async (
           })
           break
         }
+        // 文件在上游展开后才知道实际长度。仅本轮重试，保留全文、文件引用、思考和同步 ID。
+        if (!standardMode && !receivedContent && isExtendedInputLimit(error)) {
+          standardMode = true
+          reply = { ...reply, search: false }
+          showToast({ key: 'longInputStandardMode' })
+          continue
+        }
         if (
-          attempt < FILE_RETRY_LIMIT &&
+          fileRetries < FILE_RETRY_LIMIT &&
           !receivedContent &&
           reuploadInvalidatedFiles(sessionId, request, error)
         ) {
-          await waitForRetry(attempt, controller.signal)
+          await waitForRetry(fileRetries, controller.signal)
+          fileRetries += 1
           if (epoch !== historyEpoch) {
             return
           }

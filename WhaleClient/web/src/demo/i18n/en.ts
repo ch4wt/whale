@@ -12,6 +12,7 @@ export const en = {
   sessionLoadFailed: 'Unable to load this chat. Please try again.',
   sessionSaveFailed: 'Unable to sync chats. Please try again.',
   sessionCreateFailed: 'Unable to create chat. Please try again.',
+  longInputStandardMode: 'Long input. This reply uses default safety checks without web search or link reading.',
   sessionRenameFailed: 'Unable to rename this chat. Please try again.',
   sessionPinFailed: 'Unable to update pin status. Please try again.',
   sessionDeleteFailed: 'Unable to delete this chat. Please try again.',

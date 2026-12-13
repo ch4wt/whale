@@ -54,6 +54,15 @@ export const isRetryableApiError = (error: unknown): boolean => {
   )
 }
 
+/** 只匹配扩展模式的单轮输入限制。上游与网关可能各自追加请求 ID。 */
+export const isExtendedInputLimit = (error: unknown): boolean =>
+  error instanceof ApiError &&
+  error.kind === 'http' &&
+  error.status === 400 &&
+  /^user input too long, \d+ tokens exceeds max 32768 tokens(?: \(request[ _]id: [^)]+\))*$/i.test(
+    error.message.trim()
+  )
+
 /** 服务端判定附件失效的情况：本地有原件时重新上传即可自愈 */
 export type FileErrorCode = 'fileIdMissing' | 'fileDataMissing' | 'invalidFileId'
 
