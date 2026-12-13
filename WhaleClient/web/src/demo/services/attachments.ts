@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import type { LinkedMessage, TranslationMessage } from '../i18n/index.js'
 import { getAbortReason } from '../utils/abort.js'
 import { resizeUploadImage } from '../utils/resizeUploadImage.js'
-import { uploadFile } from './api/client.js'
+import { ApiError, uploadFile } from './api/client.js'
 import { classifyApiError, getUploadErrorInfo, isRetryableApiError } from './api/errors.js'
 import type { FilePurpose } from './api/types.js'
 import { ACCEPT_FILE_EXTS } from './uploadExts.js'
@@ -67,11 +67,21 @@ export const validateFiles = (files: File[], currentCount: number): TranslationM
  * 服务端原文多为英文且较长，不直接展示。
  */
 export const describeUploadError = (error: unknown): TranslationMessage => {
-  if (classifyApiError(error) === 'serverBusy') {
-    return { key: 'uploadServerBusy' }
+  if (error instanceof ApiError) {
+    if (error.localMessage) return error.localMessage
+    if (error.status === 408 || error.status === 504) return { key: 'uploadTimeout' }
+    if (error.kind === 'protocol') return { key: 'uploadInvalidResponse' }
   }
-  if (getUploadErrorInfo(error)?.code === 'parseFailed') {
-    return { key: 'uploadParseFailed' }
+  const reason = getUploadErrorInfo(error)?.code
+  if (reason === 'textLimit') return { key: 'uploadTextLimit' }
+  if (reason === 'parseFailed') return { key: 'uploadParseFailed' }
+  switch (classifyApiError(error)) {
+    case 'serverBusy': return { key: 'uploadServerBusy' }
+    case 'tooLarge': return { key: 'uploadTooLarge' }
+    case 'network': return { key: 'uploadNetworkError' }
+    case 'rateLimited': return { key: 'uploadRateLimited' }
+    case 'unauthorized': return { key: 'replyInvalidApiKey' }
+    case 'insufficientBalance': return { key: 'replyInsufficientBalance' }
   }
   return { key: 'uploadFileStatusFailed' }
 }
@@ -247,7 +257,7 @@ const enqueueUpload = (
 export type UploadTask =
   | { status: 'uploading' }
   | { status: 'done'; serverId: string }
-  | { status: 'error'; error: TranslationMessage; retryable: boolean }
+  | { status: 'error'; error: TranslationMessage; retryable: boolean; requestId?: string; httpStatus?: number }
 
 type UploadState = { tasks: Record<string, UploadTask> }
 
@@ -292,6 +302,7 @@ export const uploadAttachment = (
             status: 'error',
             error: describeUploadError(error),
             retryable: isRetryableApiError(error),
+            ...(error instanceof ApiError && { requestId: error.requestId, httpStatus: error.status }),
           })
           const notice = describeUploadQuota(error)
           if (notice) {

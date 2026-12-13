@@ -54,6 +54,11 @@ const AttachmentItem = ({
   // 过大、格式不支持等重试无效的失败只提示原因，需删除后再发送
   const retry = task.status === 'error' && task.retryable ? onRetry : undefined
   const failed = status === 'error'
+  const details = []
+  if (task.status === 'error') {
+    if (task.httpStatus) details.push('HTTP ' + task.httpStatus)
+    if (task.requestId) details.push(t('uploadRequestId', { id: task.requestId }))
+  }
   const retryLabel = t('uploadRetry', { message: error ?? t('uploadFileStatusFailed') })
   // 「上传失败」只显示重试图标，其余原因写在图片上：可重试时在图标下方，不可重试时贴底
   const showReason = failed && error !== undefined && error !== t('uploadFileStatusFailed')
@@ -92,6 +97,7 @@ const AttachmentItem = ({
       size={item.file.size}
       status={status}
       error={error}
+      details={details.join(' · ')}
       onRetry={retry}
       onRemove={onRemove}
     />

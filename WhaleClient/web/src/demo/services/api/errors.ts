@@ -48,6 +48,7 @@ export const isRetryableApiError = (error: unknown): boolean => {
   const condition = classifyApiError(error)
   return (
     !(error instanceof ApiError) ||
+    error.status === 408 ||
     condition === 'network' ||
     condition === 'rateLimited' ||
     condition === 'serverBusy'
@@ -90,7 +91,7 @@ export const extractFileIds = (message: string): string[] => [
 ]
 
 /** 上传失败里能识别出具体原因的情况；其余统一按「上传失败」处理 */
-export type UploadErrorCode = 'fileCountLimit' | 'storageLimit' | 'parseFailed'
+export type UploadErrorCode = 'fileCountLimit' | 'storageLimit' | 'parseFailed' | 'textLimit'
 
 export type UploadErrorInfo = { code: UploadErrorCode; limit?: string }
 
@@ -103,13 +104,19 @@ const PARSE_FAILED_PATTERNS = [
 ]
 
 /**
- * 识别 Files API 上传的 400。配额类文案带上限数值，单个 Key 与账号合计（across all sub keys）共用同一提示。
+ * 识别 Files API 上传的 400 和 413。配额类文案带上限数值，单个 Key 与账号合计（across all sub keys）共用同一提示。
  */
 export const getUploadErrorInfo = (error: unknown): UploadErrorInfo | null => {
-  if (!(error instanceof ApiError) || error.status !== 400) {
+  if (!(error instanceof ApiError) || (error.status !== 400 && error.status !== 413)) {
     return null
   }
   const { message } = error
+  if (
+    /(?:8\s*Mi?B|8388608)\b/i.test(message) &&
+    /\b(?:text|document)\b/i.test(message)
+  ) {
+    return { code: 'textLimit' }
+  }
   const count = /User file count limit exceeded.*?limit (\d+)/i.exec(message)
   if (count) {
     return { code: 'fileCountLimit', limit: count[1] }

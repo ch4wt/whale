@@ -16,6 +16,7 @@ export const FileCard = ({
   size,
   status = 'done',
   error,
+  details,
   onRetry,
   onRemove,
   onOpen,
@@ -24,6 +25,7 @@ export const FileCard = ({
   size: number
   status?: 'uploading' | 'done' | 'error'
   error?: string
+  details?: string
   onRetry?: () => void
   onRemove?: () => void
   onOpen?: () => void
@@ -43,6 +45,11 @@ export const FileCard = ({
     description = error ?? t('uploadFileStatusFailed')
   }
   const onClick = status === 'error' ? onRetry : status === 'done' ? onOpen : undefined
+  let title = name
+  if (status === 'error') {
+    title = onRetry ? t('uploadRetry', { message: description }) : description
+    if (details) title += '\n' + details
+  }
   return (
     <div
       className={clsx(
@@ -51,13 +58,7 @@ export const FileCard = ({
         status === 'error' && (onRemove || onRetry) && styles.failed,
         onClick && styles.clickable
       )}
-      title={
-        status === 'error'
-          ? onRetry
-            ? t('uploadRetry', { message: description })
-            : description
-          : name
-      }
+      title={title}
       onClick={onClick}
     >
       <div className={clsx(styles.icon, status === 'error' && onRetry && styles.retry)}>{icon}</div>

@@ -36,7 +36,8 @@ export class ApiError extends Error {
   constructor(
     readonly kind: ApiErrorKind,
     message: string | TranslationMessage,
-    readonly status?: number
+    readonly status?: number,
+    readonly requestId?: string
   ) {
     super(typeof message === 'string' ? message : translate(message.key, message.params))
     this.name = 'ApiError'
@@ -73,7 +74,11 @@ const readErrorResponse = async (
   } catch {
     // 非 JSON 响应体直接展示原文
   }
-  return new ApiError(kind, message, response.status)
+  const id = response.headers.get('x-oneapi-request-id') ??
+    response.headers.get('x-ds-request-id') ??
+    response.headers.get('x-request-id') ??
+    /\(request[ _]id: ([\w-]+)\)/i.exec(message)?.[1]
+  return new ApiError(kind, message, response.status, id && /^[\w-]{1,128}$/.test(id) ? id : undefined)
 }
 
 export const request = async (url: string, init: RequestInit): Promise<Response> => {

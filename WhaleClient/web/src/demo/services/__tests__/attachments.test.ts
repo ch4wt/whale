@@ -489,3 +489,30 @@ test('deleteFile sends x-api-key, Authorization Bearer, and anthropic-beta heade
   assert.equal(capturedHeaders['Authorization'], 'Bearer sk-del')
   assert.equal(capturedHeaders['anthropic-beta'], 'files-api-2025-04-14')
 })
+
+test('upload errors distinguish content limits, request size, timeouts and network failures', () => {
+  for (const [error, key] of [
+    [new ApiError('http', 'File text content exceeds the limit of 8 MiB', 400), 'uploadTextLimit'],
+    [new ApiError('http', 'Payload Too Large', 413), 'uploadTooLarge'],
+    [new ApiError('http', 'Request Timeout', 408), 'uploadTimeout'],
+    [new ApiError('http', 'Gateway Timeout', 504), 'uploadTimeout'],
+    [new ApiError('network', 'Failed to fetch'), 'uploadNetworkError'],
+  ] as const) {
+    assert.equal(describeUploadError(error).key, key)
+  }
+})
+
+test('a failed upload keeps a diagnostic request ID without displaying the raw response', async () => {
+  Object.defineProperty(globalThis, 'fetch', {
+    configurable: true,
+    value: async () => Response.json({ error: { message: 'private upstream message' } }, {
+      status: 413, headers: { 'X-Oneapi-Request-Id': 'request-123' },
+    }),
+  })
+  await assert.rejects(uploadAttachment('key', 'doc', new Blob(['a']), 'a.txt', false))
+  const task = useUploads.getState().tasks.doc
+  assert.ok(task.status === 'error')
+  assert.equal(task.error.key, 'uploadTooLarge')
+  assert.equal(task.requestId, 'request-123')
+  assert.equal(task.retryable, false)
+})
