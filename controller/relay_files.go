@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/common"
@@ -16,6 +18,11 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relay/helper"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 )
@@ -33,6 +40,7 @@ var deepSeekFilesCapableChannelTypes = []int{
 }
 
 var deepSeekFilesCandidateModels = []string{
+	constant.DeepSeekFilesOCRModel,
 	"deepseek-flash",
 	"deepseek-v4-flash",
 	"deepseek-v4-pro",
@@ -40,11 +48,28 @@ var deepSeekFilesCandidateModels = []string{
 }
 
 // RelayUploadFile proxies POST /v1/files multipart uploads to an enabled
-// DeepSeek-capable channel in the token's group and records file_id affinity.
+// DeepSeek-capable channel in the token's group, performs local page-based
+// pre-consume/settlement for OCR uploads, and records file_id affinity.
 func RelayUploadFile(c *gin.Context) {
 	userID := c.GetInt("id")
 	if userID <= 0 {
 		writeFilesError(c, http.StatusUnauthorized, "authentication_error", "authentication required")
+		return
+	}
+
+	storage, err := common.GetBodyStorage(c)
+	if err != nil {
+		status := http.StatusBadRequest
+		if common.IsRequestBodyTooLargeError(err) || errors.Is(err, common.ErrRequestBodyTooLarge) {
+			status = http.StatusRequestEntityTooLarge
+		}
+		writeFilesError(c, status, "invalid_request_error", err.Error())
+		return
+	}
+
+	inspection, err := inspectFilesUpload(c)
+	if err != nil {
+		writeFilesError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
 	}
 
@@ -60,15 +85,20 @@ func RelayUploadFile(c *gin.Context) {
 		return
 	}
 
-	storage, err := common.GetBodyStorage(c)
-	if err != nil {
-		status := http.StatusBadRequest
-		if common.IsRequestBodyTooLargeError(err) || errors.Is(err, common.ErrRequestBodyTooLarge) {
-			status = http.StatusRequestEntityTooLarge
+	var ocrInfo *relaycommon.RelayInfo
+	if inspection.RequiresOCR {
+		ocrInfo, apiErr = prepareFilesOCRBilling(c, ch, keyIndex, inspection.Pages)
+		if apiErr != nil {
+			writeFilesError(c, apiErr.StatusCode, filesErrorTypeFromAPIError(apiErr), apiErr.Error())
+			return
 		}
-		writeFilesError(c, status, "invalid_request_error", err.Error())
-		return
+		defer func() {
+			if ocrInfo != nil && ocrInfo.Billing != nil {
+				ocrInfo.Billing.Refund(c)
+			}
+		}()
 	}
+
 	body := common.NewReplayableBodyReader(storage)
 
 	upstreamURL := buildFilesUpstreamURL(ch, c, "", false)
@@ -95,6 +125,14 @@ func RelayUploadFile(c *gin.Context) {
 				TokenId:   c.GetInt("token_id"),
 			})
 		}
+		if ocrInfo != nil {
+			billedPages := resolveFilesOCRBilledPages(respBody, inspection.Pages)
+			ocrInfo.FirstResponseTime = time.Now()
+			service.PostTextConsumeQuota(c, ocrInfo, &dto.Usage{
+				PromptTokens: billedPages,
+				TotalTokens:  billedPages,
+			}, nil)
+		}
 	}
 
 	copyFilesResponseHeaders(c, resp, false)
@@ -103,6 +141,100 @@ func RelayUploadFile(c *gin.Context) {
 		contentType = "application/json; charset=utf-8"
 	}
 	c.Data(resp.StatusCode, contentType, respBody)
+}
+
+func inspectFilesUpload(c *gin.Context) (common.FileOCRInspection, error) {
+	if c == nil || c.Request == nil || !strings.Contains(strings.ToLower(c.Request.Header.Get("Content-Type")), "multipart/form-data") {
+		return common.FileOCRInspection{}, nil
+	}
+	form, err := common.ParseMultipartFormReusable(c)
+	if err != nil {
+		return common.FileOCRInspection{}, fmt.Errorf("failed to parse multipart form: %w", err)
+	}
+	defer func() {
+		_ = form.RemoveAll()
+	}()
+
+	var purpose string
+	if purposes := form.Value["purpose"]; len(purposes) > 0 {
+		purpose = purposes[0]
+	}
+	fileHeaders := form.File["file"]
+	if len(fileHeaders) == 0 || fileHeaders[0] == nil {
+		return common.FileOCRInspection{}, nil
+	}
+	fileHeader := fileHeaders[0]
+	file, err := fileHeader.Open()
+	if err != nil {
+		return common.FileOCRInspection{}, fmt.Errorf("failed to open uploaded file: %w", err)
+	}
+	defer file.Close()
+
+	return common.InspectFilesUploadForOCR(purpose, fileHeader.Filename, fileHeader.Header.Get("Content-Type"), fileHeader.Size, file)
+}
+
+func prepareFilesOCRBilling(c *gin.Context, ch *model.Channel, keyIndex int, pages int) (*relaycommon.RelayInfo, *types.NewAPIError) {
+	info, err := relaycommon.GenRelayInfo(c, types.RelayFormatDeepSeekTools, nil, nil)
+	if err != nil {
+		return nil, types.NewError(err, types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
+	}
+	info.OriginModelName = constant.DeepSeekFilesOCRModel
+	info.RelayMode = relayconstant.RelayModeUnknown
+	if info.UsingGroup == "" {
+		info.UsingGroup = "default"
+	}
+	if ch != nil {
+		info.ChannelMeta = &relaycommon.ChannelMeta{
+			ChannelType:          ch.Type,
+			ChannelId:            ch.Id,
+			ChannelIsMultiKey:    ch.ChannelInfo.IsMultiKey,
+			ChannelMultiKeyIndex: keyIndex,
+			ChannelBaseUrl:       ch.GetBaseURL(),
+			UpstreamModelName:    constant.DeepSeekFilesOCRModel,
+		}
+	}
+	info.SetEstimatePromptTokens(pages)
+
+	priceData, err := helper.ModelPriceHelper(c, info, pages, &types.TokenCountMeta{
+		TokenType: types.TokenTypeTextNumber,
+	})
+	if err != nil {
+		return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeModelPriceError, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
+	if priceData.FreeModel {
+		return info, nil
+	}
+	if apiErr := service.PreConsumeBilling(c, priceData.QuotaToPreConsume, info); apiErr != nil {
+		return nil, apiErr
+	}
+	return info, nil
+}
+
+func resolveFilesOCRBilledPages(respBody []byte, localPages int) int {
+	res := ojson.GetBytes(respBody, "page_count")
+	if res.Exists() && res.Type == ojson.Number {
+		val := res.Float()
+		if val >= 1 && val <= common.MaxDocumentOCRPages && val == math.Trunc(val) {
+			return int(val)
+		}
+	}
+	return localPages
+}
+
+func filesErrorTypeFromAPIError(apiErr *types.NewAPIError) string {
+	if apiErr == nil {
+		return "api_error"
+	}
+	switch apiErr.StatusCode {
+	case http.StatusUnauthorized:
+		return "authentication_error"
+	case http.StatusForbidden:
+		return "permission_error"
+	case http.StatusBadRequest:
+		return "invalid_request_error"
+	default:
+		return "api_error"
+	}
 }
 
 // RelayListFiles proxies GET /v1/files to an enabled DeepSeek-capable channel
@@ -292,6 +424,9 @@ func selectFilesChannel(c *gin.Context) (*model.Channel, error) {
 		for _, candidateModel := range deepSeekFilesCandidateModels {
 			ch, err := model.GetRandomSatisfiedChannel(group, candidateModel, 0, nil)
 			if err == nil && ch != nil && ch.Status == common.ChannelStatusEnabled && slices.Contains(deepSeekFilesCapableChannelTypes, ch.Type) {
+				if usingGroup == "auto" {
+					c.Set("auto_group", group)
+				}
 				return ch, nil
 			}
 		}
@@ -302,6 +437,9 @@ func selectFilesChannel(c *gin.Context) (*model.Channel, error) {
 			query = model.ApplyChannelGroupFilter(query, group)
 			err := query.Order("COALESCE(priority, 0) DESC, weight DESC, id ASC").First(&ch).Error
 			if err == nil && ch.Id > 0 {
+				if usingGroup == "auto" {
+					c.Set("auto_group", group)
+				}
 				return &ch, nil
 			}
 		}

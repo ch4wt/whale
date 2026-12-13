@@ -42,7 +42,7 @@ const deepSeekChannel = channelSchema.parse({
   type: 43,
   key: 'sk-test',
   models:
-    'deepseek-v4-flash,deepseek-search,deepseek-fetch,deepseek-asr,deepseek-tts',
+    'deepseek-v4-flash,deepseek-search,deepseek-fetch,deepseek-asr,deepseek-tts,deepseek-files-ocr',
   group: 'default',
   status: 1,
   created_time: 0,
@@ -102,6 +102,11 @@ it.each([
     optionLabel: 'DeepSeek TTS (/v1/tools/tts)',
     endpointType: 'deepseek-tools-tts',
     model: 'deepseek-tts',
+  },
+  {
+    optionLabel: 'DeepSeek Files OCR (/v1/files)',
+    endpointType: 'deepseek-files-ocr',
+    model: 'deepseek-files-ocr',
   },
 ])(
   'selects $endpointType, disables stream mode, and sends endpoint_type',

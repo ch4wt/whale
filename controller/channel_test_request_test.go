@@ -370,7 +370,10 @@ func TestChannelTestDeepSeekToolsEndToEnd(t *testing.T) {
 		respStatus     int
 		respType       string
 		respBody       []byte
+		wantMethod     string
 		wantPath       string
+		wantQuery      string
+		wantBeta       string
 		wantSubContent string
 		wantJSONBody   string
 		wantMultipart  bool
@@ -455,14 +458,62 @@ func TestChannelTestDeepSeekToolsEndToEnd(t *testing.T) {
 			model:         constant.DeepSeekSearchModel,
 			wantErrSubstr: "channel does not support /v1/tools/search",
 		},
+		{
+			name:        "files ocr auto-detect queries /anthropic/v1/files with zero quota",
+			channelType: constant.ChannelTypeDeepSeek,
+			model:       constant.DeepSeekFilesOCRModel,
+			respStatus:  http.StatusOK,
+			respType:    "application/json",
+			respBody:    []byte(`{"data":[],"has_more":false}`),
+			wantMethod:  http.MethodGet,
+			wantPath:    "/anthropic/v1/files",
+			wantQuery:   "limit=1",
+			wantBeta:    "files-api-2025-04-14",
+			wantQuota:   0,
+		},
+		{
+			name:         "files ocr explicit endpoint queries NewAPI /v1/files",
+			channelType:  constant.ChannelTypeNewAPI,
+			model:        constant.DeepSeekFilesOCRModel,
+			endpointType: string(constant.EndpointTypeDeepSeekFilesOCR),
+			respStatus:   http.StatusOK,
+			respType:     "application/json",
+			respBody:     []byte(`{"data":[{"id":"file-1"}]}`),
+			wantMethod:   http.MethodGet,
+			wantPath:     "/v1/files",
+			wantQuery:    "limit=1",
+			wantBeta:     "files-api-2025-04-14",
+			wantQuota:    0,
+		},
+		{
+			name:          "files ocr upstream 400 returns error",
+			channelType:   constant.ChannelTypeDeepSeek,
+			model:         constant.DeepSeekFilesOCRModel,
+			respStatus:    http.StatusBadRequest,
+			respType:      "application/json",
+			respBody:      []byte(`{"error":{"message":"bad beta header","type":"invalid_request_error"}}`),
+			wantMethod:    http.MethodGet,
+			wantPath:      "/anthropic/v1/files",
+			wantQuery:     "limit=1",
+			wantErrSubstr: "bad beta header",
+		},
+		{
+			name:          "files ocr unsupported channel fails before upstream",
+			channelType:   constant.ChannelTypeOpenAI,
+			model:         constant.DeepSeekFilesOCRModel,
+			wantErrSubstr: "channel does not support /v1/files",
+		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			var gotPath, gotContentType string
+			var gotMethod, gotPath, gotQuery, gotBeta, gotContentType string
 			var gotBody []byte
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotMethod = r.Method
 				gotPath = r.URL.Path
+				gotQuery = r.URL.RawQuery
+				gotBeta = r.Header.Get("anthropic-beta")
 				gotContentType = r.Header.Get("Content-Type")
 				gotBody, _ = io.ReadAll(r.Body)
 				if tc.respType != "" {
@@ -480,7 +531,7 @@ func TestChannelTestDeepSeekToolsEndToEnd(t *testing.T) {
 				Type:    tc.channelType,
 				Key:     "sk-test",
 				BaseURL: &baseURL,
-				Models:  "deepseek-search,deepseek-fetch,deepseek-asr,deepseek-tts",
+				Models:  "deepseek-search,deepseek-fetch,deepseek-asr,deepseek-tts,deepseek-files-ocr",
 				Group:   "default",
 				Status:  common.ChannelStatusEnabled,
 			}
@@ -500,11 +551,22 @@ func TestChannelTestDeepSeekToolsEndToEnd(t *testing.T) {
 
 			require.NoError(t, res.localErr)
 			require.Nil(t, res.newAPIError)
+			expectedMethod := tc.wantMethod
+			if expectedMethod == "" {
+				expectedMethod = http.MethodPost
+			}
+			assert.Equal(t, expectedMethod, gotMethod)
 			assert.Equal(t, tc.wantPath, gotPath)
+			assert.Equal(t, tc.wantQuery, gotQuery)
+			if tc.wantBeta != "" {
+				assert.Equal(t, tc.wantBeta, gotBeta)
+			}
 			if tc.wantMultipart {
 				assert.True(t, strings.HasPrefix(gotContentType, "multipart/form-data; boundary="))
 				assert.True(t, bytes.Contains(gotBody, []byte(`name="file"; filename="test.wav"`)))
 				assert.True(t, bytes.Contains(gotBody, []byte("RIFF")))
+			} else if expectedMethod == http.MethodGet {
+				assert.Empty(t, gotBody)
 			} else {
 				assert.Equal(t, "application/json", gotContentType)
 				assert.JSONEq(t, tc.wantJSONBody, string(gotBody))

@@ -11,6 +11,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -156,6 +157,8 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 			requestPath = "/v1/tools/asr"
 		case constant.DeepSeekTTSModel:
 			requestPath = "/v1/tools/tts"
+		case constant.DeepSeekFilesOCRModel:
+			requestPath = "/v1/files"
 		}
 
 	}
@@ -164,7 +167,14 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	if isStream && constant.EndpointType(endpointType) == constant.EndpointTypeGemini {
 		requestPath = strings.Replace(requestPath, ":generateContent", ":streamGenerateContent", 1)
 	}
-	c.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, requestPath, nil)
+	isDeepSeekFilesTest := constant.EndpointType(endpointType) == constant.EndpointTypeDeepSeekFilesOCR || requestPath == "/v1/files"
+	reqMethod := http.MethodPost
+	reqTarget := requestPath
+	if isDeepSeekFilesTest {
+		reqMethod = http.MethodGet
+		reqTarget = "/v1/files?limit=1"
+	}
+	c.Request = httptest.NewRequestWithContext(ctx, reqMethod, reqTarget, nil)
 
 	cache, err := model.GetUserCache(testUserID)
 	if err != nil {
@@ -177,7 +187,9 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	c.Set("id", testUserID)
 
 	//c.Request.Header.Set("Authorization", "Bearer "+channel.Key)
-	c.Request.Header.Set("Content-Type", "application/json")
+	if !isDeepSeekFilesTest {
+		c.Request.Header.Set("Content-Type", "application/json")
+	}
 	c.Set("channel", channel.Type)
 	c.Set("base_url", channel.GetBaseURL())
 	group, _ := model.GetUserGroup(testUserID, false)
@@ -190,6 +202,9 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 			localErr:    newAPIError,
 			newAPIError: newAPIError,
 		}
+	}
+	if isDeepSeekFilesTest {
+		return testDeepSeekFilesChannel(c, channel, testUserID, testModel, endpointType, tik)
 	}
 
 	// Determine relay format based on endpoint type or request path
@@ -630,6 +645,138 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 		context:     c,
 		localErr:    nil,
 		newAPIError: nil,
+	}
+}
+
+func testDeepSeekFilesChannel(c *gin.Context, channel *model.Channel, testUserID int, testModel string, endpointType string, tik time.Time) testResult {
+	if !slices.Contains(deepSeekFilesCapableChannelTypes, channel.Type) {
+		err := errors.New("channel does not support /v1/files")
+		return testResult{
+			context:     c,
+			localErr:    err,
+			newAPIError: types.NewError(err, types.ErrorCodeInvalidRequest),
+		}
+	}
+
+	c.Request.Header.Set("Accept", "application/json")
+	c.Request.Header.Set("anthropic-beta", "files-api-2025-04-14")
+
+	info, err := relaycommon.GenRelayInfo(c, types.RelayFormatDeepSeekTools, nil, nil)
+	if err != nil {
+		return testResult{
+			context:     c,
+			localErr:    err,
+			newAPIError: types.NewError(err, types.ErrorCodeGenRelayInfoFailed),
+		}
+	}
+	info.OriginModelName = testModel
+	info.IsChannelTest = true
+	info.InitChannelMeta(c)
+
+	if err := helper.ModelMappedHelper(c, info, nil); err != nil {
+		return testResult{
+			context:     c,
+			localErr:    err,
+			newAPIError: types.NewError(err, types.ErrorCodeChannelModelMappedError),
+		}
+	}
+
+	common.SysLog(common.LogText("testing channel %d with model %s , info %+v ", channel.Id, info.UpstreamModelName, info.ToString()))
+
+	priceData, err := helper.ModelPriceHelper(c, info, 0, nil)
+	if err != nil {
+		return testResult{
+			context:     c,
+			localErr:    err,
+			newAPIError: types.NewError(err, types.ErrorCodeModelPriceError, types.ErrOptionWithStatusCode(http.StatusBadRequest)),
+		}
+	}
+
+	apiKey := common.GetContextKeyString(c, constant.ContextKeyChannelKey)
+	if apiKey == "" {
+		var apiErr *types.NewAPIError
+		apiKey, _, apiErr = channel.GetNextEnabledKey()
+		if apiErr != nil {
+			return testResult{
+				context:     c,
+				localErr:    apiErr,
+				newAPIError: apiErr,
+			}
+		}
+	}
+
+	upstreamURL := buildFilesUpstreamURL(channel, c, "", false)
+	resp, err := doFilesUpstreamRequest(c, channel, apiKey, http.MethodGet, upstreamURL, nil)
+	if err != nil {
+		return testResult{
+			context:     c,
+			localErr:    err,
+			newAPIError: types.NewOpenAIError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError),
+		}
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		err := service.RelayErrorHandler(c.Request.Context(), resp, true)
+		common.SysError(common.LogText(
+			"channel test bad response: channel_id=%d name=%s type=%d model=%s endpoint_type=%s status=%d err=%v",
+			channel.Id,
+			channel.Name,
+			channel.Type,
+			info.UpstreamModelName,
+			endpointType,
+			resp.StatusCode,
+			err,
+		))
+		return testResult{
+			context:     c,
+			localErr:    err,
+			newAPIError: types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError),
+		}
+	}
+
+	respBody, err := readBoundedFilesMetadata(resp.Body)
+	if err != nil {
+		return testResult{
+			context:     c,
+			localErr:    err,
+			newAPIError: types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError),
+		}
+	}
+	if bodyErr := detectErrorFromTestResponseBody(respBody); bodyErr != nil {
+		return testResult{
+			context:     c,
+			localErr:    bodyErr,
+			newAPIError: types.NewOpenAIError(bodyErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError),
+		}
+	}
+	trimmed := bytes.TrimSpace(respBody)
+	if len(trimmed) == 0 || !ojson.ValidBytes(trimmed) || !ojson.GetBytes(trimmed, "data").IsArray() {
+		bodyErr := errors.New("upstream returned invalid files list response")
+		return testResult{
+			context:     c,
+			localErr:    bodyErr,
+			newAPIError: types.NewOpenAIError(bodyErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError),
+		}
+	}
+
+	tok := time.Now()
+	consumedTime := float64(tok.Sub(tik).Milliseconds()) / 1000.0
+	emptyUsage := &dto.Usage{}
+	other := buildTestLogOther(c, info, priceData, emptyUsage, nil)
+	model.RecordConsumeLog(c, testUserID, model.RecordConsumeLogParams{
+		ChannelId:      channel.Id,
+		ModelName:      info.OriginModelName,
+		TokenName:      "Model test",
+		Quota:          0,
+		Content:        []*common.Message{common.NewMessage("Model test")},
+		UseTimeSeconds: int(consumedTime),
+		Group:          info.UsingGroup,
+		Other:          other,
+	})
+	common.SysLog(common.LogText("testing channel #%d, response: \n%s", channel.Id, string(respBody)))
+	return testResult{
+		context: c,
 	}
 }
 

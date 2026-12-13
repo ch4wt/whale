@@ -1816,6 +1816,7 @@
     "DeepSeek": "DeepSeek",
     "DeepSeek ASR (/v1/tools/asr)": "Распознавание речи DeepSeek (/v1/tools/asr)",
     "DeepSeek Fetch (/v1/tools/fetch)": "Загрузка страниц DeepSeek (/v1/tools/fetch)",
+    "DeepSeek Files OCR (/v1/files)": "OCR и файлы DeepSeek (/v1/files)",
     "DeepSeek Search (/v1/tools/search)": "Поиск DeepSeek (/v1/tools/search)",
     "DeepSeek TTS (/v1/tools/tts)": "Синтез речи DeepSeek (/v1/tools/tts)",
     "default": "по умолчанию",

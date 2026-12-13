@@ -1816,6 +1816,7 @@
     "DeepSeek": "DeepSeek",
     "DeepSeek ASR (/v1/tools/asr)": "DeepSeek 语音识别 (/v1/tools/asr)",
     "DeepSeek Fetch (/v1/tools/fetch)": "DeepSeek 网页抓取 (/v1/tools/fetch)",
+    "DeepSeek Files OCR (/v1/files)": "DeepSeek 文件解析与 OCR (/v1/files)",
     "DeepSeek Search (/v1/tools/search)": "DeepSeek 搜索 (/v1/tools/search)",
     "DeepSeek TTS (/v1/tools/tts)": "DeepSeek 语音合成 (/v1/tools/tts)",
     "default": "默认",

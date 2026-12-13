@@ -237,4 +237,18 @@ func TestDeepSeekBuiltinBilling(t *testing.T) {
 		result := quota(ttsExpr, &dto.Usage{PromptTokens: tc.chars, TotalTokens: tc.chars})
 		assert.Equal(t, tc.quota, result.ActualQuotaAfterGroup, "chars=%d", tc.chars)
 	}
+	filesOCRExpr, ok := billing_setting.GetBillingExpr("deepseek-files-ocr")
+	require.True(t, ok)
+	for _, tc := range []struct {
+		pages int
+		quota int
+	}{
+		{1, 113},
+		{2, 225},
+		{100, 11250},
+		{1000, 112500},
+	} {
+		result := quota(filesOCRExpr, &dto.Usage{PromptTokens: tc.pages, TotalTokens: tc.pages})
+		assert.Equal(t, tc.quota, result.ActualQuotaAfterGroup, "pages=%d", tc.pages)
+	}
 }

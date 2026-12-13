@@ -1816,6 +1816,7 @@
     "DeepSeek": "DeepSeek",
     "DeepSeek ASR (/v1/tools/asr)": "DeepSeek 音声認識 (/v1/tools/asr)",
     "DeepSeek Fetch (/v1/tools/fetch)": "DeepSeek 取得 (/v1/tools/fetch)",
+    "DeepSeek Files OCR (/v1/files)": "DeepSeek ファイル解析・OCR (/v1/files)",
     "DeepSeek Search (/v1/tools/search)": "DeepSeek 検索 (/v1/tools/search)",
     "DeepSeek TTS (/v1/tools/tts)": "DeepSeek 音声合成 (/v1/tools/tts)",
     "default": "デフォルト",

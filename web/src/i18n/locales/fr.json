@@ -1816,6 +1816,7 @@
     "DeepSeek": "DeepSeek",
     "DeepSeek ASR (/v1/tools/asr)": "Reconnaissance vocale DeepSeek (/v1/tools/asr)",
     "DeepSeek Fetch (/v1/tools/fetch)": "Extraction DeepSeek (/v1/tools/fetch)",
+    "DeepSeek Files OCR (/v1/files)": "OCR et fichiers DeepSeek (/v1/files)",
     "DeepSeek Search (/v1/tools/search)": "Recherche DeepSeek (/v1/tools/search)",
     "DeepSeek TTS (/v1/tools/tts)": "Synthèse vocale DeepSeek (/v1/tools/tts)",
     "default": "par défaut",

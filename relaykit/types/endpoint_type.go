@@ -14,6 +14,7 @@ const (
 	EndpointTypeDeepSeekToolsFetch    EndpointType = "deepseek-tools-fetch"
 	EndpointTypeDeepSeekToolsASR      EndpointType = "deepseek-tools-asr"
 	EndpointTypeDeepSeekToolsTTS      EndpointType = "deepseek-tools-tts"
+	EndpointTypeDeepSeekFilesOCR      EndpointType = "deepseek-files-ocr"
 	EndpointTypeAnthropic             EndpointType = "anthropic"
 	EndpointTypeGemini                EndpointType = "gemini"
 	EndpointTypeJinaRerank            EndpointType = "jina-rerank"

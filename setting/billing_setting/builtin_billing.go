@@ -42,4 +42,7 @@ var builtinBillingExpr = map[string]string{
 	// The Tools TTS routing name: $0.45 per 10,000 billed characters
 	// ($0.45 / 10,000 * 1,000,000 = $45 per 1M billed characters).
 	constant.DeepSeekTTSModel: `tier("base", p * 45)`,
+	// The Files API OCR routing name: $0.225 (1.5 CNY) per 1,000 billed pages
+	// ($0.225 / 1,000 * 1,000,000 = $225 per 1M billed pages).
+	constant.DeepSeekFilesOCRModel: `tier("base", p * 225)`,
 }

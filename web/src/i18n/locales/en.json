@@ -1816,6 +1816,7 @@
     "DeepSeek": "DeepSeek",
     "DeepSeek ASR (/v1/tools/asr)": "DeepSeek ASR (/v1/tools/asr)",
     "DeepSeek Fetch (/v1/tools/fetch)": "DeepSeek Fetch (/v1/tools/fetch)",
+    "DeepSeek Files OCR (/v1/files)": "DeepSeek Files OCR (/v1/files)",
     "DeepSeek Search (/v1/tools/search)": "DeepSeek Search (/v1/tools/search)",
     "DeepSeek TTS (/v1/tools/tts)": "DeepSeek TTS (/v1/tools/tts)",
     "default": "default",

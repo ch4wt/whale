@@ -485,6 +485,7 @@ func SavePlatformKey(c *gin.Context) {
 		constant.DeepSeekFetchModel,
 		constant.DeepSeekASRModel,
 		constant.DeepSeekTTSModel,
+		constant.DeepSeekFilesOCRModel,
 	}
 	channel := model.Channel{
 		Id:          req.Id,

@@ -1816,6 +1816,7 @@
     "DeepSeek": "DeepSeek",
     "DeepSeek ASR (/v1/tools/asr)": "DeepSeek 語音辨識 (/v1/tools/asr)",
     "DeepSeek Fetch (/v1/tools/fetch)": "DeepSeek 網頁擷取 (/v1/tools/fetch)",
+    "DeepSeek Files OCR (/v1/files)": "DeepSeek 檔案解析與 OCR (/v1/files)",
     "DeepSeek Search (/v1/tools/search)": "DeepSeek 搜尋 (/v1/tools/search)",
     "DeepSeek TTS (/v1/tools/tts)": "DeepSeek 語音合成 (/v1/tools/tts)",
     "default": "預設",

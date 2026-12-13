@@ -1,16 +1,21 @@
 package controller
 
 import (
+	"archive/zip"
 	"bytes"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
@@ -22,6 +27,7 @@ import (
 func setupRelayFilesTestDB(t *testing.T) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
+	require.NoError(t, i18n.Init())
 	service.InitHttpClient()
 
 	previousDB, previousLogDB := model.DB, model.LOG_DB
@@ -44,7 +50,17 @@ func setupRelayFilesTestDB(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
 	model.LOG_DB = model.DB
 	common.SetLogDatabaseType(common.MainDatabaseType())
-	require.NoError(t, model.DB.AutoMigrate(&model.Option{}, &model.User{}, &model.Token{}, &model.Channel{}, &model.Ability{}))
+	require.NoError(t, model.DB.AutoMigrate(
+		&model.Option{},
+		&model.User{},
+		&model.Token{},
+		&model.Channel{},
+		&model.Ability{},
+		&model.Log{},
+		&model.UserSubscription{},
+		&model.SubscriptionPlan{},
+		&model.QuotaData{},
+	))
 }
 
 func buildFilesMultipart(t *testing.T, purpose, filename string, data []byte) ([]byte, string) {
@@ -302,5 +318,249 @@ func TestRelayFilesEndToEnd(t *testing.T) {
 		zeroW := httptest.NewRecorder()
 		router.ServeHTTP(zeroW, zeroReq)
 		assert.Equal(t, http.StatusForbidden, zeroW.Code)
+	})
+}
+
+func buildTestOfficeZip(t *testing.T, files map[string][]byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, content := range files {
+		w, err := zw.Create(name)
+		require.NoError(t, err)
+		_, err = w.Write(content)
+		require.NoError(t, err)
+	}
+	require.NoError(t, zw.Close())
+	return buf.Bytes()
+}
+
+func buildTestPDF(pages int) []byte {
+	var sb strings.Builder
+	sb.WriteString("%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+	fmt.Fprintf(&sb, "2 0 obj\n<< /Type /Pages /Count %d >>\nendobj\n", pages)
+	for i := range pages {
+		fmt.Fprintf(&sb, "%d 0 obj\n<< /Type /Page /Parent 2 0 R >>\nendobj\n", i+3)
+	}
+	return []byte(sb.String())
+}
+
+func TestRelayFilesOCRBillingEndToEnd(t *testing.T) {
+	setupRelayFilesTestDB(t)
+
+	prevLogConsume := common.LogConsumeEnabled
+	common.LogConsumeEnabled = true
+	t.Cleanup(func() { common.LogConsumeEnabled = prevLogConsume })
+
+	var upstreamCalls int
+	var nextStatus int
+	var nextRespBody []byte
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalls++
+		_, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		if nextStatus == 0 {
+			w.WriteHeader(http.StatusOK)
+		} else {
+			w.WriteHeader(nextStatus)
+		}
+		_, _ = w.Write(nextRespBody)
+	}))
+	t.Cleanup(upstream.Close)
+
+	baseURL := upstream.URL
+	ch := &model.Channel{
+		Name:    "deepseek-files-billing",
+		Type:    constant.ChannelTypeDeepSeek,
+		Key:     "sk-ds-billing-key",
+		BaseURL: &baseURL,
+		Status:  common.ChannelStatusEnabled,
+		Models:  constant.DeepSeekFilesOCRModel + ",deepseek-flash",
+		Group:   "default",
+	}
+	require.NoError(t, ch.Insert())
+
+	userA := &model.User{Username: "ocr-user-a", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default", Quota: 50000, AffCode: "ocr-a"}
+	require.NoError(t, model.DB.Create(userA).Error)
+	userB := &model.User{Username: "ocr-user-b", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default", Quota: 50000, AffCode: "ocr-b"}
+	require.NoError(t, model.DB.Create(userB).Error)
+	poorUser := &model.User{Username: "ocr-user-poor", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default", Quota: 100, AffCode: "ocr-poor"}
+	require.NoError(t, model.DB.Create(poorUser).Error)
+
+	tokenA := &model.Token{
+		UserId:         userA.Id,
+		Key:            "ocra1234567890abcdefghij",
+		Status:         common.TokenStatusEnabled,
+		Name:           "token-a",
+		UnlimitedQuota: false,
+		RemainQuota:    10000,
+		ExpiredTime:    -1,
+	}
+	require.NoError(t, model.DB.Create(tokenA).Error)
+	tokenB := &model.Token{
+		UserId:         userB.Id,
+		Key:            "ocrb1234567890abcdefghij",
+		Status:         common.TokenStatusEnabled,
+		Name:           "token-b",
+		UnlimitedQuota: true,
+		ExpiredTime:    -1,
+	}
+	require.NoError(t, model.DB.Create(tokenB).Error)
+	poorToken := &model.Token{
+		UserId:         poorUser.Id,
+		Key:            "ocrp1234567890abcdefghij",
+		Status:         common.TokenStatusEnabled,
+		Name:           "token-poor",
+		UnlimitedQuota: true,
+		ExpiredTime:    -1,
+	}
+	require.NoError(t, model.DB.Create(poorToken).Error)
+
+	router := gin.New()
+	router.Use(middleware.BodyStorageCleanup())
+	filesGroup := router.Group("/v1/files")
+	filesGroup.Use(middleware.TokenAuth())
+	{
+		filesGroup.POST("", RelayUploadFile)
+	}
+
+	uploadReq := func(tokenKey, purpose, filename string, data []byte) *httptest.ResponseRecorder {
+		bodyBytes, contentType := buildFilesMultipart(t, purpose, filename, data)
+		req := httptest.NewRequest(http.MethodPost, "/v1/files", bytes.NewReader(bodyBytes))
+		req.Header.Set("x-api-key", "sk-"+tokenKey)
+		req.Header.Set("anthropic-beta", "files-api-2025-04-14")
+		req.Header.Set("Content-Type", contentType)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		return w
+	}
+
+	t.Run("PDF, DOCX, PPTX, and explicit-OCR images settle per page per user", func(t *testing.T) {
+		nextStatus = http.StatusOK
+		nextRespBody = []byte(`{"id":"file-ocr-pdf-4","type":"file","filename":"doc.pdf","size_bytes":256}`)
+		t.Cleanup(func() { service.DeleteFileChannelBinding("file-ocr-pdf-4") })
+
+		// 4 pages * $225/1M * 500,000 = 450 quota
+		w := uploadReq(tokenA.Key, "rich_layout_recognition", "doc.pdf", buildTestPDF(4))
+		require.Equal(t, http.StatusOK, w.Code)
+
+		var gotUserA model.User
+		require.NoError(t, model.DB.First(&gotUserA, userA.Id).Error)
+		assert.Equal(t, 50000-450, gotUserA.Quota)
+		assert.Equal(t, 450, gotUserA.UsedQuota)
+		assert.Equal(t, 1, gotUserA.RequestCount)
+
+		var gotTokenA model.Token
+		require.NoError(t, model.DB.First(&gotTokenA, tokenA.Id).Error)
+		assert.Equal(t, 10000-450, gotTokenA.RemainQuota)
+
+		var logs []model.Log
+		require.NoError(t, model.DB.Where("user_id = ? AND type = ?", userA.Id, model.LogTypeConsume).Find(&logs).Error)
+		require.Len(t, logs, 1)
+		assert.Equal(t, constant.DeepSeekFilesOCRModel, logs[0].ModelName)
+		assert.Equal(t, 4, logs[0].PromptTokens)
+		assert.Equal(t, 450, logs[0].Quota)
+
+		// User B uploads 7-page DOCX (7 * 112.5 -> 788 quota) and 3-slide PPTX (3 * 112.5 -> 338 quota).
+		docx := buildTestOfficeZip(t, map[string][]byte{
+			"docProps/app.xml":  []byte(`<?xml version="1.0"?><Properties><Pages>7</Pages></Properties>`),
+			"word/document.xml": []byte(`<w:document/>`),
+		})
+		nextRespBody = []byte(`{"id":"file-ocr-docx-7","type":"file","filename":"contract.docx","size_bytes":512}`)
+		t.Cleanup(func() { service.DeleteFileChannelBinding("file-ocr-docx-7") })
+		w = uploadReq(tokenB.Key, "text_recognition", "contract.docx", docx)
+		require.Equal(t, http.StatusOK, w.Code)
+
+		pptx := buildTestOfficeZip(t, map[string][]byte{
+			"ppt/presentation.xml":  []byte(`<p:presentation/>`),
+			"ppt/slides/slide1.xml": []byte(`<p:sld/>`),
+			"ppt/slides/slide2.xml": []byte(`<p:sld/>`),
+			"ppt/slides/slide3.xml": []byte(`<p:sld/>`),
+		})
+		nextRespBody = []byte(`{"id":"file-ocr-pptx-3","type":"file","filename":"slides.pptx","size_bytes":512}`)
+		t.Cleanup(func() { service.DeleteFileChannelBinding("file-ocr-pptx-3") })
+		w = uploadReq(tokenB.Key, "rich_layout_recognition", "slides.pptx", pptx)
+		require.Equal(t, http.StatusOK, w.Code)
+
+		// Explicit OCR on image bills 1 page (113 quota).
+		pngMagic := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 0}
+		nextRespBody = []byte(`{"id":"file-ocr-img-1","type":"file","filename":"scan.png","size_bytes":12}`)
+		t.Cleanup(func() { service.DeleteFileChannelBinding("file-ocr-img-1") })
+		w = uploadReq(tokenB.Key, "text_recognition", "scan.png", pngMagic)
+		require.Equal(t, http.StatusOK, w.Code)
+
+		// Omitted purpose on image & user_data text file do NOT bill OCR pages.
+		nextRespBody = []byte(`{"id":"file-vision-img","type":"file","filename":"photo.png","size_bytes":12}`)
+		t.Cleanup(func() { service.DeleteFileChannelBinding("file-vision-img") })
+		w = uploadReq(tokenB.Key, "", "photo.png", pngMagic)
+		require.Equal(t, http.StatusOK, w.Code)
+
+		nextRespBody = []byte(`{"id":"file-user-data-txt","type":"file","filename":"notes.txt","size_bytes":12}`)
+		t.Cleanup(func() { service.DeleteFileChannelBinding("file-user-data-txt") })
+		w = uploadReq(tokenB.Key, "user_data", "notes.txt", []byte("hello world!"))
+		require.Equal(t, http.StatusOK, w.Code)
+
+		var gotUserB model.User
+		require.NoError(t, model.DB.First(&gotUserB, userB.Id).Error)
+		expectedB := 788 + 338 + 113
+		assert.Equal(t, 50000-expectedB, gotUserB.Quota)
+		assert.Equal(t, expectedB, gotUserB.UsedQuota)
+		assert.Equal(t, 3, gotUserB.RequestCount)
+	})
+
+	t.Run("insufficient quota rejects before hitting upstream", func(t *testing.T) {
+		beforeCalls := upstreamCalls
+		w := uploadReq(poorToken.Key, "rich_layout_recognition", "doc.pdf", buildTestPDF(4))
+		assert.Equal(t, http.StatusForbidden, w.Code)
+		assert.Equal(t, beforeCalls, upstreamCalls)
+
+		var gotPoor model.User
+		require.NoError(t, model.DB.First(&gotPoor, poorUser.Id).Error)
+		assert.Equal(t, 100, gotPoor.Quota)
+	})
+
+	t.Run("upstream failure refunds pre-consumed quota and records no consume log", func(t *testing.T) {
+		var beforeUser model.User
+		require.NoError(t, model.DB.First(&beforeUser, userA.Id).Error)
+		var beforeToken model.Token
+		require.NoError(t, model.DB.First(&beforeToken, tokenA.Id).Error)
+
+		nextStatus = http.StatusInternalServerError
+		nextRespBody = []byte(`{"type":"error","error":{"type":"api_error","message":"upstream error"}}`)
+		w := uploadReq(tokenA.Key, "rich_layout_recognition", "fail.pdf", buildTestPDF(4))
+		require.Equal(t, http.StatusInternalServerError, w.Code)
+
+		require.Eventually(t, func() bool {
+			var u model.User
+			var tk model.Token
+			_ = model.DB.First(&u, userA.Id).Error
+			_ = model.DB.First(&tk, tokenA.Id).Error
+			return u.Quota == beforeUser.Quota && tk.RemainQuota == beforeToken.RemainQuota
+		}, 3*time.Second, 20*time.Millisecond)
+	})
+
+	t.Run("upstream page_count settles delta cleanly and oversized metadata returns 400", func(t *testing.T) {
+		var beforeUser model.User
+		require.NoError(t, model.DB.First(&beforeUser, userA.Id).Error)
+
+		nextStatus = http.StatusOK
+		nextRespBody = []byte(`{"id":"file-ocr-override","type":"file","filename":"override.pdf","size_bytes":128,"page_count":10}`)
+		t.Cleanup(func() { service.DeleteFileChannelBinding("file-ocr-override") })
+
+		w := uploadReq(tokenA.Key, "rich_layout_recognition", "override.pdf", buildTestPDF(2))
+		require.Equal(t, http.StatusOK, w.Code)
+
+		// Settled at 10 pages = 1125 quota despite 2-page pre-consume.
+		var afterUser model.User
+		require.NoError(t, model.DB.First(&afterUser, userA.Id).Error)
+		assert.Equal(t, beforeUser.Quota-1125, afterUser.Quota)
+
+		// Oversized forged page count fails validation with 400 without calling upstream.
+		beforeCalls := upstreamCalls
+		forgedPDF := []byte("%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Count 999999 >>\nendobj\n")
+		w = uploadReq(tokenA.Key, "rich_layout_recognition", "forged.pdf", forgedPDF)
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+		assert.Equal(t, beforeCalls, upstreamCalls)
 	})
 }

@@ -911,4 +911,5 @@ export const STATIC_I18N_KEYS = [
   'DeepSeek Fetch (/v1/tools/fetch)',
   'DeepSeek ASR (/v1/tools/asr)',
   'DeepSeek TTS (/v1/tools/tts)',
+  'DeepSeek Files OCR (/v1/files)',
 ] as const

@@ -1816,6 +1816,7 @@
     "DeepSeek": "DeepSeek",
     "DeepSeek ASR (/v1/tools/asr)": "Nhận dạng giọng nói DeepSeek (/v1/tools/asr)",
     "DeepSeek Fetch (/v1/tools/fetch)": "Trích xuất trang DeepSeek (/v1/tools/fetch)",
+    "DeepSeek Files OCR (/v1/files)": "OCR và tệp DeepSeek (/v1/files)",
     "DeepSeek Search (/v1/tools/search)": "Tìm kiếm DeepSeek (/v1/tools/search)",
     "DeepSeek TTS (/v1/tools/tts)": "Tổng hợp giọng nói DeepSeek (/v1/tools/tts)",
     "default": "mặc định",

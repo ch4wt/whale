@@ -207,6 +207,10 @@ const endpointTypeOptions: Array<{ value: string; label: string }> = [
     value: 'deepseek-tools-tts',
     label: 'DeepSeek TTS (/v1/tools/tts)',
   },
+  {
+    value: 'deepseek-files-ocr',
+    label: 'DeepSeek Files OCR (/v1/files)',
+  },
 ]
 
 const STREAM_INCOMPATIBLE_ENDPOINTS = new Set([
@@ -218,6 +222,7 @@ const STREAM_INCOMPATIBLE_ENDPOINTS = new Set([
   'deepseek-tools-fetch',
   'deepseek-tools-asr',
   'deepseek-tools-tts',
+  'deepseek-files-ocr',
 ])
 
 const MODEL_PRICE_ERROR_CODE = 'model_price_error'
