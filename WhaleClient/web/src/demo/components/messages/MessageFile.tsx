@@ -142,6 +142,7 @@ export const MessageFile = ({
     <FileCard
       name={file.name}
       size={file.size}
+      caption={file.summaryBytes ? t('batchSummary') : undefined}
       status={uploading ? 'uploading' : failed ? 'error' : 'done'}
       error={errorText}
       onRetry={retry ?? undefined}

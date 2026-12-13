@@ -20,20 +20,34 @@ export const DraftAttachments = memo(function DraftAttachments({
   onRetry: (id: string) => void
   onRemove: (id: string) => void
 }) {
+  const t = useTranslate()
+  const batchCount = useUploads((state) =>
+    items.reduce((count, item) => {
+      const task = state.tasks[item.id]
+      return task?.status === 'staged' ? count + task.parts.length : count
+    }, 0)
+  )
   if (items.length === 0) {
     return null
   }
   return (
-    <div className={styles.attachments}>
-      {items.map((item) => (
-        <AttachmentItem
-          key={item.id}
-          item={item}
-          onRetry={() => onRetry(item.id)}
-          onRemove={() => onRemove(item.id)}
-        />
-      ))}
-    </div>
+    <>
+      <div className={styles.attachments}>
+        {items.map((item) => (
+          <AttachmentItem
+            key={item.id}
+            item={item}
+            onRetry={() => onRetry(item.id)}
+            onRemove={() => onRemove(item.id)}
+          />
+        ))}
+      </div>
+      {batchCount > 0 && (
+        <div role="status" className={styles.batchNotice}>
+          {t('batchNotice', { count: batchCount })}
+        </div>
+      )}
+    </>
   )
 })
 
@@ -95,7 +109,8 @@ const AttachmentItem = ({
     <FileCard
       name={item.file.name}
       size={item.file.size}
-      status={status}
+      status={status === 'staged' ? 'done' : status}
+      caption={task.status === 'staged' ? t('batchReady', { count: task.parts.length }) : undefined}
       error={error}
       details={details.join(' · ')}
       onRetry={retry}

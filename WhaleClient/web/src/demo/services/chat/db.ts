@@ -7,15 +7,23 @@ export type StoredFile = {
   blob: Blob
 }
 
-const memoryFiles = new Map<string, Blob>()
+const memoryFiles = new Map<string, { blob: Blob; summary?: File }>()
 
 export const saveFiles = async (files: StoredFile[]): Promise<void> => {
   for (const file of files) {
-    memoryFiles.set(file.id, file.blob)
+    memoryFiles.set(file.id, { blob: file.blob })
   }
 }
 
-export const loadFile = async (id: string): Promise<Blob | undefined> => memoryFiles.get(id)
+export const loadFile = async (id: string): Promise<Blob | undefined> => memoryFiles.get(id)?.blob
+
+/** 摘要失效时只补传摘要，不重新调用模型。下载和预览仍使用原件。 */
+export const saveSummary = (id: string, summary: File): void => {
+  const file = memoryFiles.get(id)
+  if (file) file.summary = summary
+}
+
+export const loadSummary = (id: string): File | undefined => memoryFiles.get(id)?.summary
 
 export const deleteMemoryFiles = (ids: Iterable<string>): void => {
   for (const id of ids) {

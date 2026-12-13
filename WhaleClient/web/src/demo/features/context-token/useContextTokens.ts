@@ -3,6 +3,8 @@ import { getVisibleMessages } from '../../services/chat/branches.js'
 import { EMPTY_DRAFT, useDrafts, type DraftAttachment } from '../../services/chat/drafts.js'
 import { createLatestReminder } from '../../services/chat/latestReminder.js'
 import { useChatStore } from '../../services/chat/store.js'
+import { useUploads } from '../../services/attachments.js'
+import { BATCH_OUTPUT_TOKENS, needsTextBatches } from '../../services/textBatches.js'
 import { useSettings } from '../../services/settings.js'
 import {
   computeContextTokenBreakdown,
@@ -64,6 +66,7 @@ const sumDraftAttachmentTokens = (attachments: DraftAttachment[]): number => {
   let total = 0
   for (const attachment of attachments) {
     const { file, isImage } = attachment
+    if (!isImage && needsTextBatches(file.name, file.type, file.size)) continue
     const cached = !isImage ? parsedFileTokens.get(file) : undefined
     if (cached !== undefined) {
       total += cached
@@ -133,6 +136,7 @@ export const useContextTokens = (sessionId: string | null): TokenBreakdown => {
     const unread = draft.attachments.filter(
       (item) =>
         !item.isImage &&
+        !needsTextBatches(item.file.name, item.file.type, item.file.size) &&
         isPlainTextFile(item.file.name, item.file.type) &&
         !parsedFileTokens.has(item.file)
     )
@@ -150,10 +154,7 @@ export const useContextTokens = (sessionId: string | null): TokenBreakdown => {
     }
   }, [draft.attachments])
 
-  const visibleMessages = useMemo(
-    () => (session ? getVisibleMessages(session) : []),
-    [session]
-  )
+  const visibleMessages = useMemo(() => (session ? getVisibleMessages(session) : []), [session])
 
   // 对话完成收到 API usage 后，将真实总 Token 与当前分支指纹持久化作为该会话校准基准。
   useEffect(() => {
@@ -178,16 +179,23 @@ export const useContextTokens = (sessionId: string | null): TokenBreakdown => {
 
   // 切换会话的瞬间直接以当前 sessionId 的草稿为准，绝不串用上一个会话的防抖值。
   const draftTextTokens =
-    debouncedDraft.sessionId === sessionId
-      ? debouncedDraft.tokens
-      : estimateTextTokens(draft.text)
+    debouncedDraft.sessionId === sessionId ? debouncedDraft.tokens : estimateTextTokens(draft.text)
 
-  const draftAttachmentTokens = useMemo(
-    () => sumDraftAttachmentTokens(draft.attachments),
-    // attachmentTick 驱动异步文本附件解析完成后的重算
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [draft.attachments, attachmentTick]
+  // 最终对话只引用摘要，分段阅读的输入不占同一个上下文窗口。
+  const summaryTokens = useUploads((state) =>
+    draft.attachments.reduce((total, { id }) => {
+      const task = state.tasks[id]
+      return task?.status === 'staged' ? total + task.parts.length * BATCH_OUTPUT_TOKENS : total
+    }, 0)
   )
+  const draftAttachmentTokens =
+    summaryTokens +
+    useMemo(
+      () => sumDraftAttachmentTokens(draft.attachments),
+      // attachmentTick 驱动异步文本附件解析完成后的重算
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      [draft.attachments, attachmentTick]
+    )
 
   return useMemo(() => {
     const cachedCalibration = sessionId ? readSessionUsageCalibration(sessionId) : null

@@ -17,6 +17,7 @@ export const FileCard = ({
   status = 'done',
   error,
   details,
+  caption,
   onRetry,
   onRemove,
   onOpen,
@@ -26,6 +27,7 @@ export const FileCard = ({
   status?: 'uploading' | 'done' | 'error'
   error?: string
   details?: string
+  caption?: string
   onRetry?: () => void
   onRemove?: () => void
   onOpen?: () => void
@@ -33,7 +35,7 @@ export const FileCard = ({
   const t = useTranslate()
   const ext = getExtension(name)
   let icon: ReactNode = <FileIcon ext={ext} />
-  let description = [ext, formatSize(size)].filter(Boolean).join(' ')
+  let description = caption ?? [ext, formatSize(size)].filter(Boolean).join(' ')
   if (status === 'uploading') {
     icon = <span className={styles.spinner} />
     description = t('uploadFileStatusUploading')

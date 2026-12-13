@@ -74,11 +74,17 @@ const readErrorResponse = async (
   } catch {
     // 非 JSON 响应体直接展示原文
   }
-  const id = response.headers.get('x-oneapi-request-id') ??
+  const id =
+    response.headers.get('x-oneapi-request-id') ??
     response.headers.get('x-ds-request-id') ??
     response.headers.get('x-request-id') ??
     /\(request[ _]id: ([\w-]+)\)/i.exec(message)?.[1]
-  return new ApiError(kind, message, response.status, id && /^[\w-]{1,128}$/.test(id) ? id : undefined)
+  return new ApiError(
+    kind,
+    message,
+    response.status,
+    id && /^[\w-]{1,128}$/.test(id) ? id : undefined
+  )
 }
 
 export const request = async (url: string, init: RequestInit): Promise<Response> => {
@@ -157,9 +163,14 @@ export const uploadFile = async (
 }
 
 /** DELETE /anthropic/v1/files/{file_id} */
-export const deleteFile = async (apiKey: string, fileId: string): Promise<void> => {
+export const deleteFile = async (
+  apiKey: string,
+  fileId: string,
+  signal?: AbortSignal
+): Promise<void> => {
   await request(`${ANTHROPIC_BASE_URL}/files/${encodeURIComponent(fileId)}`, {
     method: 'DELETE',
+    signal,
     headers: {
       ...anthropicHeaders(apiKey, true),
       Authorization: `Bearer ${apiKey}`,

@@ -38,9 +38,11 @@ import {
   isServerIdResized,
   markServerIdResized,
   resetUploads,
+  setUploadTask,
   uploadAttachment,
   useUploads,
 } from '../attachments.js'
+import { summarizeText, needsTextBatches, validateDocumentBudget } from '../textBatches.js'
 import { useSettings } from '../settings.js'
 import {
   appendBranch,
@@ -133,6 +135,8 @@ const sanitizeAttachments = (raw: unknown): FileAttachment[] => {
       serverId: typeof item.serverId === 'string' && item.serverId ? item.serverId : null,
       name: item.name,
       size: typeof item.size === 'number' && Number.isFinite(item.size) ? item.size : 0,
+      ...(typeof item.summaryBytes === 'number' && Number.isSafeInteger(item.summaryBytes) &&
+        item.summaryBytes > 0 && { summaryBytes: item.summaryBytes }),
       isImage: Boolean(item.isImage),
       mimeType: typeof item.mimeType === 'string' ? item.mimeType : '',
     })
@@ -1294,6 +1298,9 @@ const cleanupSessionMemoryFiles = (removed: Session | undefined) => {
     }
   }
   if (toDelete.length > 0) {
+    for (const id of toDelete) {
+      if (useUploads.getState().tasks[id]?.status === 'staged') cancelUpload(id)
+    }
     db.deleteMemoryFiles(toDelete)
   }
 }
@@ -1689,7 +1696,9 @@ const saveServerIds = (sessionId: string, serverIds: Map<string, string>) => {
         ? {
             ...message,
             files: message.files.map((file) =>
-              serverIds.has(file.id) ? { ...file, serverId: serverIds.get(file.id) ?? null } : file
+              serverIds.has(file.id)
+                ? { ...file, serverId: serverIds.get(file.id) ?? null, summaryBytes: db.loadSummary(file.id)?.size }
+                : file
             ),
           }
         : message
@@ -1724,8 +1733,14 @@ const ensureServerId = async (apiKey: string, file: FileAttachment): Promise<str
     return uploadAttachment(apiKey, file.id, blob, file.name, file.isImage)
   }
   const task = useUploads.getState().tasks[file.id]
+  if (task?.status === 'staged') return null
   if (task?.status === 'done') {
     return task.serverId
+  }
+  if (file.summaryBytes) {
+    const summary = db.loadSummary(file.id)
+    if (!summary) throw new ApiError('protocol', { key: 'batchMissingOriginal' })
+    return uploadAttachment(apiKey, file.id, summary, summary.name, false)
   }
   const blob = await db.loadFile(file.id)
   if (!blob) {
@@ -1799,8 +1814,9 @@ const prepareFiles = async (sessionId: string, request: Request, signal: AbortSi
         serverIds.set(file.id, serverId)
         saveServerIds(sessionId, new Map([[file.id, serverId]]))
       }
-    } catch {
+    } catch (error) {
       throwIfAborted(signal)
+      if (file.summaryBytes) throw error
     }
   }
 
@@ -2054,11 +2070,42 @@ const streamReply = async (
       let preparing = true
       let receivedContent = false
       try {
-        const prepared = await prepareFiles(sessionId, request, controller.signal)
+        let prepared: Request = await prepareFiles(sessionId, request, controller.signal)
         if (epoch !== historyEpoch) {
           return
         }
         preparing = false
+        const historyFiles = getContextRounds(prepared.history).flatMap(([user]) => user.files)
+        const staged = prepared.question.files.filter(
+          (file) => !file.serverId && !file.isImage && needsTextBatches(file.name, file.mimeType, file.size)
+        )
+        validateDocumentBudget([...historyFiles, ...prepared.question.files], staged.length)
+        for (const [index, file] of staged.entries()) {
+          const task = useUploads.getState().tasks[file.id]
+          if (task?.status !== 'staged') {
+            throw new ApiError('protocol', { key: 'batchMissingOriginal' })
+          }
+          const { serverId, digest } = await summarizeText(
+            useSettings.getState().apiKey ?? '',
+            initial.model ?? MODEL,
+            task.parts,
+            prepared.question.content,
+            controller.signal,
+            (batchProgress) => {
+              reply = { ...reply, batchProgress }
+              flush()
+            }
+          )
+          throwIfAborted(controller.signal)
+          if (epoch !== historyEpoch) return
+          db.saveSummary(file.id, digest)
+          setUploadTask(file.id, { status: 'done', serverId })
+          saveServerIds(sessionId, new Map([[file.id, serverId]]))
+          prepared = refreshRequest(sessionId, prepared)
+          validateDocumentBudget([...historyFiles, ...prepared.question.files], staged.length - index - 1)
+          reply = { ...reply, batchProgress: undefined }
+          flush()
+        }
         // 附件就绪后获取本轮信息；续写沿用原回答快照，重新生成的快照独立保存。
         const latestReminder = prepared.prefix
           ? prepared.prefix.latestReminder
@@ -2144,8 +2191,20 @@ const streamReply = async (
         if (epoch !== historyEpoch) {
           return
         }
+        const inBatch = Boolean(reply.batchProgress)
+        if (inBatch) reply = { ...reply, batchProgress: undefined }
         if (controller.signal.aborted) {
           reply = settleReply(reply, 'stopped', Date.now())
+          break
+        }
+        if (inBatch) {
+          const reason = describeUploadError(error)
+          reply = settleReply(reply, 'error', Date.now(), {
+            kind: error instanceof ApiError ? error.kind : 'protocol',
+            message: '',
+            status: error instanceof ApiError ? error.status : undefined,
+            localMessage: reason.key === 'uploadFileStatusFailed' ? { key: 'batchFailed' } : reason,
+          })
           break
         }
         if (preparing) {

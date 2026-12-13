@@ -1057,3 +1057,126 @@ test('initChat hydrates is_pinned from cloud and pinSessions syncs via PATCH wit
   assert.equal(afterUnpin.get('c1'), false)
   assert.equal(afterUnpin.get('c3'), false)
 })
+
+test('a large TXT stays one attachment and only the final digest enters the synced conversation', async () => {
+  saveAuth(AUTH_A)
+  const session = { id: 'long', title: 'Long', messages: [], rootMessageId: null, createdAt: 1, updatedAt: 1 }
+  useChatStore.setState({ ready: true, activeId: 'long', sessionCache: { long: session } })
+  const original = '中😀\n'.repeat(1024 * 1024) + '末尾'
+  const files: File[] = []
+  const deleted: string[] = []
+  const batches: string[] = []
+  const final: { headers: Headers; body: string }[] = []
+  Object.defineProperty(globalThis, 'fetch', {
+    configurable: true,
+    value: async (url: string, init: RequestInit) => {
+      if (init.method === 'DELETE') {
+        deleted.push(url.split('/').at(-1)!)
+        return Response.json({})
+      }
+      if (url.endsWith('/v1/files')) {
+        const form = init.body as FormData
+        assert.equal(form.get('purpose'), 'user_data')
+        files.push(form.get('file') as File)
+        return Response.json({ id: 'file-api-' + files.length })
+      }
+      const headers = new Headers(init.headers)
+      const body = String(init.body)
+      if (headers.has('X-Conversation-Id')) {
+        final.push({ headers, body })
+        if (final.length === 2) {
+          return Response.json({ error: { message: 'file data not found for file_id file-api-' + files.length } }, { status: 400 })
+        }
+      } else {
+        batches.push(body)
+      }
+      return sseResponse([
+        { event: 'content_block_start', data: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: 'note-' + batches.length + '.' } } },
+        { event: 'message_delta', data: { type: 'message_delta', delta: { stop_reason: 'end_turn' } } },
+        { event: 'message_stop', data: { type: 'message_stop' } },
+      ])
+    },
+  })
+  setDraftText('long', '提取重点')
+  assert.equal(addDraftFiles('long', [new File([original], 'large.txt')], 'key'), null)
+  const [draft] = getDraft('long').attachments
+  await waitForCondition(() => useUploads.getState().tasks[draft.id]?.status !== 'uploading')
+  assert.equal(files.length, 0)
+  assert.equal(sendMessage('long'), true)
+  await waitForCondition(() => !useChatStore.getState().streaming.long)
+  assert.ok(batches.length > 1)
+  assert.equal(files.length, batches.length + 1)
+  assert.equal((await Promise.all(files.slice(0, -1).map((file) => file.text()))).join(''), original)
+  const digest = await files.at(-1)!.text()
+  for (const [index, body] of batches.entries()) {
+    assert.ok(files[index].size <= 8 * 1024 * 1024)
+    assert.ok(body.includes('提取重点'))
+    assert.equal(body.match(/"file_id"/g)?.length, 1)
+    assert.equal(JSON.parse(body).messages[0].content[0].source.file_id, 'file-api-' + (index + 1))
+    assert.ok(digest.includes('note-' + (index + 1) + '.'))
+  }
+  assert.deepEqual(deleted, batches.map((_, index) => 'file-api-' + (index + 1)))
+  assert.equal(final.length, 1)
+  const attachments = JSON.parse(Buffer.from(final[0].headers.get('X-Message-Attachments')!, 'base64').toString())
+  assert.equal(attachments.length, 1)
+  assert.equal(attachments[0].name, 'large.txt')
+  assert.equal(attachments[0].summaryBytes, files.at(-1)!.size)
+  assert.equal(await (await loadFile(draft.id))!.text(), original)
+  assert.equal(attachments[0].serverId, 'file-api-' + files.length)
+  assert.equal(JSON.parse(final[0].body).messages[0].content[0].source.file_id, attachments[0].serverId)
+  assert.equal(final[0].body.includes('note-'), false)
+  setDraftText('long', '继续')
+  assert.equal(sendMessage('long'), true)
+  await waitForCondition(() => !useChatStore.getState().streaming.long, 5000)
+  assert.equal(files.length, batches.length + 2)
+  assert.equal(final.length, 3)
+  assert.ok(final[1].body.includes(attachments[0].serverId))
+  assert.ok(final[2].body.includes('file-api-' + files.length))
+  assert.equal(await files.at(-1)!.text(), digest)
+})
+
+test('stopping a batch removes its temporary file and retries resume without accepting partial notes', async () => {
+  const { summarizeText } = await import('../../textBatches.js')
+  const parts = [new Blob(['one']), new Blob(['two'])]
+  const uploads: string[] = []
+  const deleted: string[] = []
+  let calls = 0
+  const controller = new AbortController()
+  Object.defineProperty(globalThis, 'fetch', {
+    configurable: true,
+    value: async (url: string, init: RequestInit) => {
+      if (init.method === 'DELETE') {
+        deleted.push(url.split('/').at(-1)!)
+        return Response.json({})
+      }
+      if (url.endsWith('/v1/files')) {
+        uploads.push(await ((init.body as FormData).get('file') as File).text())
+        return Response.json({ id: 'file-api-' + uploads.length })
+      }
+      calls++
+      if (calls === 2) {
+        controller.abort()
+        throw controller.signal.reason
+      }
+      return sseResponse([
+        { event: 'content_block_delta', data: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'n' + calls } } },
+        { event: 'message_delta', data: { type: 'message_delta', delta: { stop_reason: calls === 3 ? 'max_tokens' : 'end_turn' } } },
+        { event: 'message_stop', data: { type: 'message_stop' } },
+      ])
+    },
+  })
+  const progress: number[] = []
+  const run = (signal: AbortSignal) => summarizeText('key', 'deepseek-flash', parts, 'Q', signal,
+    ({ current }) => progress.push(current))
+  await assert.rejects(run(controller.signal), { name: 'AbortError' })
+  assert.deepEqual(deleted, ['file-api-1', 'file-api-2'])
+  await assert.rejects(run(new AbortController().signal),
+    (error: unknown) => error instanceof ApiError && error.localMessage?.key === 'batchIncomplete')
+  assert.deepEqual(uploads, ['one', 'two', 'two'])
+  const { digest } = await run(new AbortController().signal)
+  assert.deepEqual(progress, [1, 2, 2, 2])
+  assert.deepEqual(deleted, ['file-api-1', 'file-api-2', 'file-api-3', 'file-api-4'])
+  assert.deepEqual(uploads.slice(0, -1), ['one', 'two', 'two', 'two'])
+  assert.match(await digest.text(), /n1[\s\S]*n4/)
+  assert.ok(!uploads.at(-1)!.includes('n3'))
+})

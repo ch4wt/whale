@@ -58,14 +58,16 @@ export const AssistantMessage = memo(function AssistantMessage({
     .filter(Boolean)
     .join('\n\n')
   const copyText = responseText || notice?.text
-  const waiting = streaming && view.steps.length === 0 && !view.answer && !message.thinking
+  const progress = streaming && message.batchProgress
+  const waiting = !progress && streaming && view.steps.length === 0 && !view.answer && !message.thinking
   const summaryEntry = `${message.id}-summary`
   return (
     <div
       data-message-id={message.id}
       className={clsx(styles.message, highlighted && styles.searchHighlight)}
     >
-      {refused ? null : (
+      {progress && <div role="status">{t('batchProgress', progress)}</div>}
+      {refused || progress ? null : (
         <ReplyArea
           message={message}
           view={view}

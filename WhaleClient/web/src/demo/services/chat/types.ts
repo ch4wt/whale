@@ -1,4 +1,5 @@
 import type { TranslationMessage } from '../../i18n/index.js'
+import type { BatchProgress } from '../textBatches.js'
 import type { ApiErrorKind } from '../api/client.js'
 import type {
   ChatModel,
@@ -19,6 +20,8 @@ export type FileAttachment = {
   serverId: string | null
   name: string
   size: number
+  /** 分段处理后，serverId 指向摘要，size 仍为原件大小。 */
+  summaryBytes?: number
   /** 附件类别；导入时沿用归档的 is_image，不由 MIME 识别结果决定。 */
   isImage: boolean
   /** 具体 MIME；导入时没有原件或无法识别的为空字符串，不影响图片身份。 */
@@ -86,6 +89,7 @@ export type AssistantMessage = MessageBranch & {
   /** 是否允许作为续写前缀；仍需满足回复状态与内容限制。 */
   prefix: boolean
   status: ReplyStatus
+  batchProgress?: BatchProgress
   /** 可识别的内容块按接收顺序排列；续写产生的块追加在已有块之后 */
   blocks: ReplyBlock[]
   stopReason?: StopReason

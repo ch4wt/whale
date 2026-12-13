@@ -5,6 +5,7 @@ import { resizeUploadImage } from '../utils/resizeUploadImage.js'
 import { ApiError, uploadFile } from './api/client.js'
 import { classifyApiError, getUploadErrorInfo, isRetryableApiError } from './api/errors.js'
 import type { FilePurpose } from './api/types.js'
+import { needsTextBatches, splitText } from './textBatches.js'
 import { ACCEPT_FILE_EXTS } from './uploadExts.js'
 
 /** 允许上传的扩展名，按扩展名白名单过滤，清单见 uploadExts.ts */
@@ -76,12 +77,18 @@ export const describeUploadError = (error: unknown): TranslationMessage => {
   if (reason === 'textLimit') return { key: 'uploadTextLimit' }
   if (reason === 'parseFailed') return { key: 'uploadParseFailed' }
   switch (classifyApiError(error)) {
-    case 'serverBusy': return { key: 'uploadServerBusy' }
-    case 'tooLarge': return { key: 'uploadTooLarge' }
-    case 'network': return { key: 'uploadNetworkError' }
-    case 'rateLimited': return { key: 'uploadRateLimited' }
-    case 'unauthorized': return { key: 'replyInvalidApiKey' }
-    case 'insufficientBalance': return { key: 'replyInsufficientBalance' }
+    case 'serverBusy':
+      return { key: 'uploadServerBusy' }
+    case 'tooLarge':
+      return { key: 'uploadTooLarge' }
+    case 'network':
+      return { key: 'uploadNetworkError' }
+    case 'rateLimited':
+      return { key: 'uploadRateLimited' }
+    case 'unauthorized':
+      return { key: 'replyInvalidApiKey' }
+    case 'insufficientBalance':
+      return { key: 'replyInsufficientBalance' }
   }
   return { key: 'uploadFileStatusFailed' }
 }
@@ -198,7 +205,7 @@ const enqueueUpload = (
   image: boolean,
   signal: AbortSignal
 ) =>
-  new Promise<string>((resolve, reject) => {
+  new Promise<string | Blob[]>((resolve, reject) => {
     if (signal.aborted) {
       reject(getAbortReason(signal))
       return
@@ -228,6 +235,16 @@ const enqueueUpload = (
             // 浏览器无法解码的图片格式（如 TIFF）或无 DOM 环境时，回退上传原件
           }
         }
+        if (!image && needsTextBatches(name, mimeType, body.size)) {
+          if (body.size > MAX_USER_DATA_SIZE_MB * 1024 * 1024) {
+            throw new ApiError('protocol', {
+              key: 'uploadMaxMBSize',
+              params: { size: MAX_USER_DATA_SIZE_MB },
+            })
+          }
+          resolve(await splitText(body, signal))
+          return
+        }
         const uploaded = await uploadFile(apiKey, body, getUploadPurpose(body.name, image), signal)
         if (image) {
           markServerIdResized(uploaded.id)
@@ -256,53 +273,64 @@ const enqueueUpload = (
  */
 export type UploadTask =
   | { status: 'uploading' }
+  | { status: 'staged'; parts: Blob[] }
   | { status: 'done'; serverId: string }
-  | { status: 'error'; error: TranslationMessage; retryable: boolean; requestId?: string; httpStatus?: number }
+  | {
+      status: 'error'
+      error: TranslationMessage
+      retryable: boolean
+      requestId?: string
+      httpStatus?: number
+    }
 
 type UploadState = { tasks: Record<string, UploadTask> }
 
 export const useUploads = create<UploadState>(() => ({ tasks: {} }))
 
-const setTask = (id: string, task: UploadTask | null) =>
+export const setUploadTask = (id: string, task: UploadTask | null) =>
   useUploads.setState((state) => ({
     tasks: task
       ? { ...state.tasks, [id]: task }
       : Object.fromEntries(Object.entries(state.tasks).filter(([key]) => key !== id)),
   }))
 
-const pending = new Map<string, { promise: Promise<string>; controller: AbortController }>()
+const pending = new Map<string, { promise: Promise<string | null>; controller: AbortController }>()
 
-/** 开始（或复用进行中的）上传，返回服务端 file_id；失败时任务记为 error 并抛出原错误 */
+/** 普通文件返回 file_id，大文本就绪后返回 null，等发送时再分批处理 */
 export const uploadAttachment = (
   apiKey: string,
   id: string,
   blob: Blob,
   name: string,
   image: boolean
-): Promise<string> => {
+): Promise<string | null> => {
   const current = pending.get(id)
   if (current) {
     return current.promise
   }
   const controller = new AbortController()
-  setTask(id, { status: 'uploading' })
+  setUploadTask(id, { status: 'uploading' })
   const promise = enqueueUpload(apiKey, blob, name, image, controller.signal)
-    .then((serverId) => {
+    .then((result) => {
       if (pending.get(id)?.controller === controller) {
-        setTask(id, { status: 'done', serverId })
+        if (typeof result === 'string') setUploadTask(id, { status: 'done', serverId: result })
+        else setUploadTask(id, { status: 'staged', parts: result })
       }
-      return serverId
+      return typeof result === 'string' ? result : null
     })
     .catch((error: unknown) => {
       if (pending.get(id)?.controller === controller) {
         if (controller.signal.aborted) {
-          setTask(id, null)
+          setUploadTask(id, null)
         } else {
-          setTask(id, {
+          setUploadTask(id, {
             status: 'error',
             error: describeUploadError(error),
             retryable: isRetryableApiError(error),
-            ...(error instanceof ApiError && { requestId: error.requestId, httpStatus: error.status }),
+            ...(error instanceof ApiError && {
+              requestId: error.requestId,
+              httpStatus: error.status,
+            }),
           })
           const notice = describeUploadQuota(error)
           if (notice) {
@@ -327,7 +355,7 @@ export const cancelUpload = (id: string) => {
   const current = pending.get(id)
   pending.delete(id)
   current?.controller.abort()
-  setTask(id, null)
+  setUploadTask(id, null)
 }
 
 /** 切换账号或退出登录时中止所有进行中与排队中的附件上传并清空任务表。 */

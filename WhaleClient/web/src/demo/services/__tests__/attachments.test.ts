@@ -516,3 +516,50 @@ test('a failed upload keeps a diagnostic request ID without displaying the raw r
   assert.equal(task.requestId, 'request-123')
   assert.equal(task.retryable, false)
 })
+
+test('the 8 MiB boundary and binary containers keep normal uploads, oversized invalid UTF-8 stays local', async () => {
+  const calls: string[] = []
+  Object.defineProperty(globalThis, 'fetch', {
+    configurable: true,
+    value: async (_url: string, init: RequestInit) => {
+      calls.push(((init.body as FormData).get('file') as File).name)
+      return Response.json({ id: 'file-api-' + calls.length })
+    },
+  })
+  const limit = 8 * 1024 * 1024
+  const text = new Blob(['x'.repeat(limit)])
+  await uploadAttachment('key', 'exact', text, 'exact.txt', false)
+  await uploadAttachment('key', 'sheet', new Blob([text, 'x']), 'sheet.xlsx', false)
+  await assert.rejects(uploadAttachment('key', 'bad', new Blob([text, new Uint8Array([255])]), 'bad.txt', false))
+  const task = useUploads.getState().tasks.bad
+  assert.ok(task.status === 'error')
+  assert.equal(task.error.key, 'uploadInvalidEncoding')
+  const large = new Blob([text, 'x'])
+  const pending = uploadAttachment('key', 'large', large, 'large.txt', false)
+  cancelUpload('large')
+  await assert.rejects(pending)
+  assert.equal(useUploads.getState().tasks.large, undefined)
+  assert.deepEqual(calls, ['exact.txt', 'sheet.xlsx'])
+})
+
+test('document budgets count summaries and repeated references but exclude images and missing files', async () => {
+  const { validateDocumentBudget } = await import('../textBatches.js')
+  const file = { id: '1', serverId: 'file-api-a', name: 'book.txt', mimeType: 'text/plain', size: 30 * 1024 * 1024, isImage: false }
+  const summary = { ...file, summaryBytes: 4 * 1024 * 1024 }
+  validateDocumentBudget([summary, summary, { ...file, serverId: null }, { ...file, isImage: true }])
+  assert.throws(() => validateDocumentBudget([summary, summary, { ...file, size: 1 }]), ApiError)
+  const pdf = { ...file, name: 'report.pdf', mimeType: 'application/pdf' }
+  validateDocumentBudget(Array(20).fill(pdf))
+  assert.throws(() => validateDocumentBudget(Array(20).fill(pdf), 1), ApiError)
+  assert.throws(() => validateDocumentBudget(Array(21).fill(pdf)), ApiError)
+})
+
+test('a long line splits only at UTF-8 boundaries and preserves the original BOM and final byte', async () => {
+  const { splitText } = await import('../textBatches.js')
+  const text = '\uFEFF' + '😀'.repeat(200000) + '末'
+  const parts = await splitText(new Blob([text]), new AbortController().signal)
+  assert.ok(parts.length > 1)
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+  const pieces = await Promise.all(parts.map(async (part) => decoder.decode(await part.arrayBuffer())))
+  assert.equal(pieces.join(''), text)
+})
