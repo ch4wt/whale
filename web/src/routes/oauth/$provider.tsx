@@ -27,6 +27,7 @@ import i18next from 'i18next'
 import { useEffect, useRef } from 'react'
 import { toast } from 'sonner'
 
+import { finishAuthing } from '@/features/auth/api'
 import { OAuthCallbackScreen } from '@/features/auth/components/oauth-callback-screen'
 import {
   OAUTH_POPUP_CALLBACK_MESSAGE,
@@ -102,6 +103,13 @@ function OAuthCallback() {
   useEffect(() => {
     if (typeof window === 'undefined') return
 
+    if (provider === 'authing') {
+      window.history.replaceState(
+        window.history.state,
+        '',
+        window.location.pathname
+      )
+    }
     const code = search.code ?? ''
     const state = callbackState
     const telegramCallback =
@@ -221,7 +229,14 @@ function OAuthCallback() {
         if (loginExchange.current?.key !== loginKey) {
           loginExchange.current = {
             key: loginKey,
-            request: api.get<LoginResponse>(`/api/oauth/${provider}`, config),
+            request:
+              provider === 'authing' && state.startsWith('authing.')
+                ? finishAuthing<LoginResponse>('login', {
+                    state,
+                    code,
+                    error: search.error,
+                  })
+                : api.get<LoginResponse>(`/api/oauth/${provider}`, config),
           }
         }
         const response = await loginExchange.current.request

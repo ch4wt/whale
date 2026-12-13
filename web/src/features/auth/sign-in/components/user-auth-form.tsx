@@ -88,6 +88,8 @@ export function UserAuthForm({
     status?.passkey_login ?? status?.data?.passkey_login
   )
   const passwordLoginEnabled =
+    (!status?.authing_admin_password_only ||
+      new URLSearchParams(window.location.search).get('admin') === '1') &&
     (status?.password_login_enabled ??
       status?.data?.password_login_enabled ??
       true) !== false
@@ -113,6 +115,7 @@ export function UserAuthForm({
     (requiresLegalConsent && !agreedToLegal)
   const hasWeChatLogin = Boolean(status?.wechat_login)
   const hasOAuthLogin = Boolean(
+    status?.authing_enabled ||
     status?.github_oauth ||
     status?.discord_oauth ||
     status?.oidc_enabled ||

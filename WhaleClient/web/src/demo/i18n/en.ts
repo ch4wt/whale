@@ -1,6 +1,12 @@
 import type { zh } from './zh.js'
 
 export const en = {
+  authingLogin: 'Sign in or register with WeChat or SMS',
+  authingPopup: 'Allow pop-ups and try again',
+  authingFailed: 'Sign-in cancelled or expired. Try again.',
+  authingVerify: 'Verify with Authing again to authorize this device',
+  authingLink: 'Link WeChat or phone in the console',
+  authingExisting: 'Already have an account? Sign in as usual and link it in account settings to keep your balance and chats.',
   welcomeMessageChat250808: 'How can I help you?',
   contentCaveat: 'AI-generated, for reference only',
   expandSiderbarButton: 'Open sidebar',

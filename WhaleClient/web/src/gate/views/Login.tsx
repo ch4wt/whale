@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import {
+  authingLogin,
   fetchStatus,
   login,
   registerAccount,
@@ -11,6 +12,7 @@ import {
   type StepUpMethod,
   type StoredAuth,
 } from '../api/auth.js'
+import { useTranslate } from '../../demo/i18n/index.js'
 import { ApiError } from '../api/http.js'
 import { Turnstile } from './Turnstile.js'
 
@@ -29,11 +31,13 @@ type Notice = { tone: 'info' | 'success'; text: string }
 
 /** 创建长期令牌前的再次验证：2FA 要等验证器刷新，微信要在公众号重新获取 */
 const STEP_UP_NOTICE: Record<StepUpMethod, string> = {
+  authing: '',
   '2fa': '为了授权此设备，请等验证器刷新后输入新的验证码',
   wechat: '为了授权此设备，请在公众号再回复一次「验证码」，输入新收到的验证码',
 }
 
 const STEP_UP_LABEL: Record<StepUpMethod, string> = {
+  authing: '',
   '2fa': '授权此设备：两步验证码',
   wechat: '授权此设备：微信验证码',
 }
@@ -58,7 +62,8 @@ class InputError extends Error {
 }
 
 export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
-  const [server, setServer] = useState(() => localStorage.getItem(LAST_SERVER) ?? DEFAULT_SERVER)
+  const t = useTranslate()
+  const [server] = useState(() => localStorage.getItem(LAST_SERVER) ?? DEFAULT_SERVER)
   const [mode, setMode] = useState<Mode>('login')
   const [status, setStatus] = useState<ServerStatus | null>(null)
   const [username, setUsername] = useState('')
@@ -88,6 +93,8 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
     }
   }, [server])
 
+  const showPassword = !status?.authing_admin_password_only || new URLSearchParams(location.search).get('admin') === '1'
+  const authingProof = step?.kind === 'stepUpCode' && step.method === 'authing'
   const canRegister = status?.register_enabled !== false && status?.password_register_enabled !== false
   const canWechat = Boolean(status?.wechat_login)
   // 与主站一致：开关和 site key 都有才算开启。微信登录、两步验证接口不校验 Turnstile
@@ -107,7 +114,12 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
     }
     setStep(next)
     setCode('')
-    setNotice(next.kind === 'stepUpCode' ? { tone: 'info', text: STEP_UP_NOTICE[next.method] } : null)
+    if (next.kind === 'stepUpCode') {
+      const text = next.method === 'authing' ? t('authingVerify') : STEP_UP_NOTICE[next.method]
+      setNotice({ tone: 'info', text })
+    } else {
+      setNotice(null)
+    }
     setBusy(false)
   }
 
@@ -203,7 +215,21 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
           <div className="brand-name">小虎鲸</div>
         </div>
 
-        {step ? null : (
+        {status?.authing_enabled && !step && <>
+          <button type="button" className="primary" disabled={busy} onClick={async () => {
+            clearMessages()
+            setBusy(true)
+            setViaWechat(true)
+            try {
+              advance(await authingLogin(server))
+            } catch (err) {
+              setError((err as Error).message)
+              setBusy(false)
+            }
+          }}>{t('authingLogin')}</button>
+          {showPassword && <p className="wechat-hint">{t('authingExisting')}</p>}
+        </>}
+        {step || !showPassword ? null : (
           <div className="tabs">
             <button className={mode === 'login' ? 'tab active' : 'tab'} onClick={() => switchMode('login')}>
               登录
@@ -227,7 +253,7 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
           <Alert tone="error">该服务器未开放注册</Alert>
         ) : null}
 
-        {step ? (
+        {!authingProof && (showPassword || step) && (step ? (
           <label className="field">
             <span>{step.kind === 'stepUpCode' ? STEP_UP_LABEL[step.method] : '两步验证码'}</span>
             <input
@@ -339,9 +365,9 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
               </>
             ) : null}
           </>
-        )}
+        ))}
 
-        {showTurnstile ? (
+        {showPassword && showTurnstile ? (
           <Turnstile
             key={turnstileKey}
             siteKey={turnstileSiteKey}
@@ -354,9 +380,9 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
         {error ? <Alert tone="error">{error}</Alert> : null}
         {notice ? <Alert tone={notice.tone}>{notice.text}</Alert> : null}
 
-        <button className="primary" disabled={busy || (mode === 'register' && !canRegister)} onClick={submit}>
+        {(step || showPassword) && <button className="primary" disabled={busy || (!step && mode === 'register' && !canRegister)} onClick={submit}>
           {busy ? '处理中…' : step ? '验证' : title}
-        </button>
+        </button>}
         {step ? (
           <button
             className="link-button"

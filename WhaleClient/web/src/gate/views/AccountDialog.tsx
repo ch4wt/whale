@@ -10,11 +10,15 @@ import {
   updateUsername,
   uploadAvatar,
 } from '../api/auth.js'
+import { useTranslate } from '../../demo/i18n/index.js'
+import { request } from '../api/http.js'
 import { readSession, rememberUser } from '../session.js'
 import { AvatarViewer } from './AvatarViewer.js'
 
 /** 账号管理：头像、用户名、密码 */
 export const AccountDialog = ({ onClose }: { onClose: () => void }) => {
+  const t = useTranslate()
+  const [securityUrl, setSecurityUrl] = useState('')
   const [auth] = useState(loadAuth)
   const [profile, setProfile] = useState<{ username?: string; email?: string } | null>(null)
   const [nameDraft, setNameDraft] = useState('')
@@ -31,6 +35,11 @@ export const AccountDialog = ({ onClose }: { onClose: () => void }) => {
   useEffect(() => {
     if (!auth) return
     let alive = true
+    request<{ securityUrl?: string }>(auth.server, '/api/auth/authing/config')
+      .then((config) => {
+        if (alive && config.securityUrl?.startsWith('https://')) setSecurityUrl(config.securityUrl)
+      })
+      .catch(() => undefined)
     fetchSelf(auth)
       .then((value) => {
         if (!alive) return
@@ -57,7 +66,7 @@ export const AccountDialog = ({ onClose }: { onClose: () => void }) => {
       const nextName = nameDraft.trim()
       rememberUser(nextName)
       updateAuthUser({ username: nextName })
-      setProfile((prev) => ({ ...(prev ?? {}), username: nextName }))
+      setProfile((prev) => ({ ...prev, username: nextName }))
       window.dispatchEvent(new Event('whaleclient:user'))
       setMessage('用户名已更新')
       setNameDraft('')
@@ -169,6 +178,13 @@ export const AccountDialog = ({ onClose }: { onClose: () => void }) => {
           </div>
         </div>
 
+        {securityUrl && (
+          <div className='acc-field'>
+            <a href={securityUrl} target='_blank' rel='noopener noreferrer'>
+              {t('authingLink')}
+            </a>
+          </div>
+        )}
         {error ? <div className='acc-error'>{error}</div> : null}
         {message ? <div className='acc-ok'>{message}</div> : null}
       </div>

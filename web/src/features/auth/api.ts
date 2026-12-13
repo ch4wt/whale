@@ -199,6 +199,16 @@ export async function createOAuthAuthorization(
   if (res.data?.success) {
     if (typeof res.data.data === 'string') return { state: res.data.data }
     if (typeof res.data.data?.flow_token === 'string') {
+      if (
+        provider === 'authing' &&
+        res.data.data.flow_token.startsWith('authing.')
+      ) {
+        const secret = res.data.data.browser_secret
+        if (!secret || !res.data.data.authorization_url) {
+          throw new AuthOperationError('Failed to initialize OAuth')
+        }
+        sessionStorage.setItem(`authing:${res.data.data.flow_token}`, secret)
+      }
       return {
         state: res.data.data.flow_token,
         authorizationUrl: res.data.data.authorization_url,
@@ -210,6 +220,36 @@ export async function createOAuthAuthorization(
       getServerMessage(res.data) ||
       'Failed to initialize OAuth',
     res.data?.code
+  )
+}
+
+export function finishAuthing<T>(
+  intent: 'login' | 'bind' | 'verify',
+  callback: { state: string; code?: string; error?: string },
+  signal?: AbortSignal
+) {
+  const key = `authing:${callback.state}`
+  const secret = sessionStorage.getItem(key)
+  sessionStorage.removeItem(key)
+  if (!secret || callback.error || !callback.code) {
+    throw new AuthOperationError('OAuth failed')
+  }
+  const paths = {
+    login: '/api/auth/authing/callback',
+    bind: '/api/user/bind/sync',
+    verify: '/api/auth/authing/verify',
+  }
+  return api.post<T>(
+    paths[intent],
+    { code: callback.code, state: callback.state },
+    {
+      headers: { 'X-Authing-Flow': secret },
+      signal,
+      singleUseAuthorization: true,
+      skipAuthRefresh: intent === 'login',
+      skipBusinessError: true,
+      skipErrorHandler: true,
+    }
   )
 }
 

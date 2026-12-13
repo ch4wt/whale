@@ -2,6 +2,7 @@
  * 登录与个人访问令牌（PAT）。
  * 密码或微信登录 → 安全验证 → 建 PAT → 注销临时会话。
  */
+import { authorizeAuthing } from './authing.js'
 import { ensureApiKey, forgetApiKey } from './chat.js'
 import { ApiError, normalizeServer, request } from './http.js'
 
@@ -188,7 +189,12 @@ export const submitLoginCode = async (
   return afterLogin(server, result, password)
 }
 
-export type StepUpMethod = '2fa' | 'wechat'
+export const authingLogin = async (rawServer: string): Promise<LoginStep> => {
+  const server = normalizeServer(rawServer)
+  return afterLogin(server, await authorizeAuthing<LoginResponse>(server), null)
+}
+
+export type StepUpMethod = '2fa' | 'wechat' | 'authing'
 
 export const submitStepUpCode = async (
   pending: PendingSession,
@@ -218,11 +224,10 @@ const afterLogin = async (server: string, result: LoginResponse, password: strin
  * 退而用临时会话直接取 API Key，只能聊天，不能看用量。
  */
 const exchangeSession = async (pending: PendingSession, password: string | null): Promise<LoginStep> => {
-  const requirements = await request<{ methods: { method: string; available: boolean }[] }>(
-    pending.server,
-    '/api/verify/methods?scope=access_token.generate',
-    { method: 'GET', bearer: pending.sessionToken }
-  )
+  const requirements = await request<{
+    methods: { method: string; available: boolean }[]
+    oauth_providers?: { slug: string }[]
+  }>(pending.server, '/api/verify/methods?scope=access_token.generate', { method: 'GET', bearer: pending.sessionToken })
   const available = new Set((requirements.methods ?? []).filter((m) => m.available).map((m) => m.method))
   if (password !== null && available.has('password')) {
     const passwordBody = await encryptPassword(pending.server, password)
@@ -230,6 +235,9 @@ const exchangeSession = async (pending: PendingSession, password: string | null)
   }
   if (available.has('2fa')) {
     return { kind: 'stepUpCode', pending, method: '2fa' }
+  }
+  if (available.has('oauth') && requirements.oauth_providers?.some((p) => p.slug === 'authing')) {
+    return { kind: 'stepUpCode', pending, method: 'authing' }
   }
   // 纯微信账号（没有密码、2FA、Passkey）用新的公众号验证码授权
   if (available.has('wechat')) {
@@ -250,18 +258,28 @@ const resolvePendingUser = async (pending: PendingSession): Promise<AuthUser | u
   return pickAuthUser({ ...pending.user, ...fetched })
 }
 
-const createAccessToken = async (pending: PendingSession, verification: Record<string, unknown>): Promise<StoredAuth> => {
+const createAccessToken = async (
+  pending: PendingSession,
+  verification: Record<string, unknown>
+): Promise<StoredAuth> => {
   const { server, sessionToken } = pending
   // 安全证明绑定了这组 scopes 和过期时间，两个请求必须一致
   const scopes = [...PAT_SCOPES].sort()
   const expiresAt = Math.floor(Date.now() / 1000) + PAT_LIFETIME_SECONDS
   const context = { scopes, expires_at: expiresAt }
 
-  const proof = await request<{ proof_token: string }>(server, '/api/verify', {
-    method: 'POST',
-    bearer: sessionToken,
-    json: { scope: 'access_token.generate', context, ...verification },
-  })
+  const proof =
+    verification.method === 'authing'
+      ? await authorizeAuthing<{ proof_token: string }>(server, {
+          bearer: sessionToken,
+          scope: 'access_token.generate',
+          context,
+        })
+      : await request<{ proof_token: string }>(server, '/api/verify', {
+          method: 'POST',
+          bearer: sessionToken,
+          json: { scope: 'access_token.generate', context, ...verification },
+        })
 
   // 先清掉本客户端之前建的令牌，避免撞到每用户令牌上限
   await pruneOldTokens(server, sessionToken).catch(() => undefined)
@@ -311,6 +329,8 @@ export const fetchSelf = async (auth: StoredAuth): Promise<StoredAuth['user']> =
 }
 
 export type ServerStatus = {
+  authing_enabled?: boolean
+  authing_admin_password_only?: boolean
   register_enabled?: boolean
   password_register_enabled?: boolean
   email_verification?: boolean

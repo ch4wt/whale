@@ -1,4 +1,10 @@
 export const zh = {
+  authingLogin: '微信扫码或手机验证码登录 / 注册',
+  authingPopup: '请允许弹出窗口后重试',
+  authingFailed: '登录已取消或已过期，请重试',
+  authingVerify: '请再次通过 Authing 验证以授权此设备',
+  authingLink: '前往控制台绑定微信或手机号',
+  authingExisting: '已有账号？请先用原方式登录，在账号管理中绑定，以保留余额和对话。',
   welcomeMessageChat250808: '今天有什么可以帮到你？',
   contentCaveat: '内容由 AI 生成，请仔细甄别',
   expandSiderbarButton: '打开边栏',

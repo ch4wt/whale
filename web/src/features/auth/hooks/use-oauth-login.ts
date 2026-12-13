@@ -170,6 +170,23 @@ export function useOAuthLogin(
     }
   }
 
+  const handleAuthingLogin = async () => {
+    setIsLoading(true)
+    try {
+      await resetSession()
+      const authorization = await createOAuthAuthorization('authing', 'login')
+      if (!authorization.authorizationUrl) {
+        throw new AuthOperationError('Failed to initialize OAuth')
+      }
+      rememberOAuthLoginRedirect(authorization.state, redirectTo)
+      window.location.assign(authorization.authorizationUrl)
+    } catch (error) {
+      handleServerError(AuthOperationError.from(error))
+    } finally {
+      setIsLoading(false)
+    }
+  }
+
   const handleTelegramLogin = async () => {
     if (!status?.telegram_oauth_configured) {
       toast.error(
@@ -235,6 +252,7 @@ export function useOAuthLogin(
     handleDiscordLogin,
     handleOIDCLogin,
     handleLinuxDOLogin,
+    handleAuthingLogin,
     handleTelegramLogin,
     handleCustomOAuthLogin,
   }

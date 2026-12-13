@@ -30,7 +30,7 @@ import {
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
-import { createOAuthAuthorization } from '@/features/auth/api'
+import { createOAuthAuthorization, finishAuthing } from '@/features/auth/api'
 import {
   openOAuthPopup,
   type OAuthPopupExchange,
@@ -186,18 +186,25 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
         })
         const callback = exchange.callback
         const outcome = await authResult<AccountSecurityResult>(
-          api.get(`/api/oauth/${prepared.provider}`, {
-            ...authRequestOptions,
-            singleUseAuthorization: true,
-            disableDuplicate: true,
-            signal: exchange.signal,
-            params: {
-              state: callback.state,
-              code: callback.code,
-              error: callback.error,
-              error_description: callback.errorDescription,
-            },
-          })
+          prepared.provider === 'authing' &&
+            callback.state.startsWith('authing.')
+            ? finishAuthing<{ success: boolean; data?: AccountSecurityResult }>(
+                'bind',
+                callback,
+                exchange.signal
+              )
+            : api.get(`/api/oauth/${prepared.provider}`, {
+                ...authRequestOptions,
+                singleUseAuthorization: true,
+                disableDuplicate: true,
+                signal: exchange.signal,
+                params: {
+                  state: callback.state,
+                  code: callback.code,
+                  error: callback.error,
+                  error_description: callback.errorDescription,
+                },
+              })
         )
         exchange.signal.throwIfAborted()
         exchange.finish({ success: true })
@@ -231,6 +238,15 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
 
   const bindings: BindingItem[] = [
     {
+      id: 'authing',
+      label: 'Authing',
+      icon: Shield,
+      value: t('WeChat QR code or SMS code'),
+      isBound: Boolean(profile.authing_bound),
+      isEnabled: Boolean(status.authing_enabled),
+      onBind: () => void startOAuthBinding('authing'),
+    },
+    {
       id: 'email',
       label: t('Email'),
       icon: Mail,
@@ -247,7 +263,7 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
       isBound: Boolean(
         (profile as unknown as Record<string, unknown>).wechat_id
       ),
-      isEnabled: status?.wechat_login || false,
+      isEnabled: Boolean(status.wechat_login && !status.authing_enabled),
       onBind: () => dialogs.open('wechat'),
     },
     {
@@ -323,7 +339,9 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
       >
         {bindings.map((binding) => {
           let actionLabel = t('Bind')
-          if (binding.isBound && binding.id === 'email') {
+          if (binding.isBound && binding.id === 'authing') {
+            actionLabel = t('Sync')
+          } else if (binding.isBound && binding.id === 'email') {
             actionLabel = t('Change')
           } else if (binding.isBound) {
             actionLabel = t('Bound')
@@ -365,7 +383,10 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
                 className='h-7 shrink-0 px-2.5 text-xs'
                 onClick={binding.onBind}
                 disabled={
-                  bindingsLocked || (binding.isBound && binding.id !== 'email')
+                  bindingsLocked ||
+                  (binding.isBound &&
+                    binding.id !== 'email' &&
+                    binding.id !== 'authing')
                 }
               >
                 {actionLabel}

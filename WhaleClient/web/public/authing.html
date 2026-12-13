@@ -1,0 +1,13 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<title>Authing</title>
+<script>
+  const params = new URLSearchParams(location.search)
+  history.replaceState(null, '', location.pathname)
+  window.opener?.postMessage({
+    type: 'whale-authing',
+    state: params.get('state'),
+    code: params.has('error') ? null : params.get('code')
+  }, location.origin)
+</script>

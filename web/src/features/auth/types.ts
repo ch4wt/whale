@@ -155,6 +155,8 @@ export interface SystemStatus {
   telegram_oauth_configured?: boolean
   telegram_bot_name?: string
   passkey_login?: boolean
+  authing_enabled?: boolean
+  authing_admin_password_only?: boolean
   wechat_login?: boolean
   wechat_qrcode?: string
   wechat_qr_code?: string

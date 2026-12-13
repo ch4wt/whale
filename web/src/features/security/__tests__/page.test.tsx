@@ -111,12 +111,13 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-async function renderPage(path = '/security') {
+async function renderPage(path = '/security', authing = false) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
   client.setQueryData(['status'], {
     checkin_enabled: false,
+    authing_enabled: authing,
     wechat_login: true,
     github_oauth: true,
     oidc_enabled: true,
@@ -212,6 +213,7 @@ describe('security page migration', () => {
       name: 'Account Bindings',
     })
     expect(within(bindings).getAllByRole('listitem')).toHaveLength(5)
+    expect(within(bindings).queryByText('Authing')).not.toBeInTheDocument()
     expect(within(bindings).getByText('Gitea')).toBeVisible()
     expect(bindings).toHaveClass(
       'grid-cols-1',
@@ -220,6 +222,15 @@ describe('security page migration', () => {
       'gap-2'
     )
     expect(screen.queryByText('Custom OAuth')).not.toBeInTheDocument()
+  })
+
+  it('uses hosted binding when Authing takes over WeChat registration', async () => {
+    await renderPage('/security', true)
+    const bindings = await screen.findByRole('list', {
+      name: 'Account Bindings',
+    })
+    expect(within(bindings).getByText('Authing')).toBeVisible()
+    expect(within(bindings).queryByText('WeChat')).not.toBeInTheDocument()
   })
 
   it('the password action opens the existing dialog by keyboard and Escape closes it', async () => {
