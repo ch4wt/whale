@@ -5,6 +5,7 @@ import { resizeUploadImage } from '../utils/resizeUploadImage.js'
 import { ApiError, uploadFile } from './api/client.js'
 import { classifyApiError, getUploadErrorInfo, isRetryableApiError } from './api/errors.js'
 import type { FilePurpose } from './api/types.js'
+import type { FileAttachment } from './chat/types.js'
 import { needsTextBatches, splitText } from './textBatches.js'
 import { ACCEPT_FILE_EXTS } from './uploadExts.js'
 
@@ -17,7 +18,13 @@ export const ACCEPT = ACCEPTED_EXTS.map((ext) => `.${ext}`).join(',')
 export const MAX_SIZE_MB = 64
 /** 按 user_data 上传的文件（纯文本、代码、表格、电子书）原文件上限更小 */
 export const MAX_USER_DATA_SIZE_MB = 32
-export const MAX_COUNT = 50
+/** 单次请求（含上下文历史）最多引用的文档数 */
+export const MAX_DOCUMENTS_PER_REQUEST = 20
+/** 单次请求（含上下文历史）最多引用的图片数 */
+export const MAX_IMAGES_PER_REQUEST = 600
+/** 单次请求（含上下文历史）引用图片的总体积上限（MiB） */
+export const MAX_IMAGE_TOTAL_MB = 200
+export const MAX_IMAGE_TOTAL_BYTES = MAX_IMAGE_TOTAL_MB * 1024 * 1024
 /** 同时上传的文件数 */
 const MAX_CONCURRENT = 3
 const RESIZED_FILE_IDS_KEY = 'chat-demo:resized-file-ids'
@@ -48,8 +55,11 @@ const getMaxSizeMB = (file: File) =>
     ? MAX_USER_DATA_SIZE_MB
     : MAX_SIZE_MB
 
-/** 添加前校验：格式 → 大小 → 数量，任一不满足即整批不添加 */
-export const validateFiles = (files: File[], currentCount: number): TranslationMessage | null => {
+/** 添加前校验：格式 → 大小 → 分类数量（文档与图片分别计数），任一不满足即整批不添加 */
+export const validateFiles = (
+  files: File[],
+  currentAttachments: readonly { isImage: boolean }[] = []
+): TranslationMessage | null => {
   if (files.some((file) => !isAcceptedExt(file.name))) {
     return { key: 'uploadUnsupportedFormat' }
   }
@@ -57,10 +67,48 @@ export const validateFiles = (files: File[], currentCount: number): TranslationM
   if (oversized) {
     return { key: 'uploadMaxMBSize', params: { size: getMaxSizeMB(oversized) } }
   }
-  if (currentCount + files.length > MAX_COUNT) {
-    return { key: 'uploadMaxFiles', params: { count: MAX_COUNT } }
+  let currentDocs = 0
+  let currentImages = 0
+  for (const item of currentAttachments) {
+    if (item.isImage) currentImages++
+    else currentDocs++
+  }
+  let addedDocs = 0
+  let addedImages = 0
+  for (const file of files) {
+    if (isImage(resolveMimeType(file))) addedImages++
+    else addedDocs++
+  }
+  if (addedDocs > 0 && currentDocs + addedDocs > MAX_DOCUMENTS_PER_REQUEST) {
+    return { key: 'uploadMaxDocuments', params: { count: MAX_DOCUMENTS_PER_REQUEST } }
+  }
+  if (addedImages > 0 && currentImages + addedImages > MAX_IMAGES_PER_REQUEST) {
+    return { key: 'uploadMaxImages', params: { count: MAX_IMAGES_PER_REQUEST } }
   }
   return null
+}
+
+/** 校验单次请求（含历史上下文）实际引用的图片数量与总体积，避免发送后才触发服务端 413。 */
+export const validateImageBudget = (files: FileAttachment[]): void => {
+  let count = 0
+  let bytes = 0
+  for (const file of files) {
+    if (!file.isImage || !file.serverId) continue
+    count++
+    bytes += Number.isFinite(file.size) ? file.size : 0
+  }
+  if (count > MAX_IMAGES_PER_REQUEST) {
+    throw new ApiError('protocol', {
+      key: 'requestImageCountLimit',
+      params: { count: MAX_IMAGES_PER_REQUEST },
+    })
+  }
+  if (bytes > MAX_IMAGE_TOTAL_BYTES) {
+    throw new ApiError('protocol', {
+      key: 'requestImageSizeLimit',
+      params: { size: MAX_IMAGE_TOTAL_MB },
+    })
+  }
 }
 
 /**

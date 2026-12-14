@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -417,6 +418,47 @@ func UpdateConversation(c *gin.Context) {
 		return
 	}
 	common.ApiSuccess(c, toConversationDTO(conv))
+}
+
+type updateConversationMessageAttachmentsRequest struct {
+	Attachments json.RawMessage `json:"attachments"`
+}
+
+func UpdateConversationMessageAttachments(c *gin.Context) {
+	userID, ok := requireConversationUserID(c)
+	if !ok {
+		return
+	}
+	convID := strings.TrimSpace(c.Param("id"))
+	msgID := strings.TrimSpace(c.Param("messageId"))
+	if convID == "" || msgID == "" {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid conversation or message ID"))
+		return
+	}
+	var req updateConversationMessageAttachmentsRequest
+	if c.Request == nil || c.Request.Body == nil {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid request body"))
+		return
+	}
+	if err := common.DecodeJson(c.Request.Body, &req); err != nil {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid request body"))
+		return
+	}
+	var arr []json.RawMessage
+	if len(bytes.TrimSpace(req.Attachments)) == 0 || common.Unmarshal(req.Attachments, &arr) != nil || arr == nil {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid attachments array"))
+		return
+	}
+	normalized := string(normalizeConversationAttachments(string(req.Attachments)))
+	if err := model.UpdateConversationMessageAttachments(c.Request.Context(), convID, msgID, userID, model.LongText(normalized)); err != nil {
+		if errors.Is(err, model.ErrConversationNotFound) {
+			common.ApiErrorStatus(c, http.StatusNotFound, common.NewMessage("Conversation message not found"))
+			return
+		}
+		common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Failed to update message attachments"))
+		return
+	}
+	common.ApiSuccess(c, gin.H{"updated": true})
 }
 
 func DeleteConversation(c *gin.Context) {

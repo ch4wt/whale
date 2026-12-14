@@ -36,6 +36,8 @@ export const describeReply = (reply: AssistantMessage): Notice | null => {
         return { text: translate('replyInvalidApiKey'), action: 'apiKey' }
       case 'insufficientBalance':
         return { text: translate('replyInsufficientBalance'), action: 'topUp' }
+      case 'tooLarge':
+        return { text: translate('replyTooLarge') }
       case 'rateLimited':
         return { text: translate('replyRateLimited') }
       case 'serverBusy':

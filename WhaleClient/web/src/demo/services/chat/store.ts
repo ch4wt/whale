@@ -8,6 +8,7 @@ import {
   importConversationsBatch,
   listConversations,
   updateConversation,
+  updateConversationMessageAttachments,
   type ConversationDTO,
   type ImportConversationPayload,
   type ImportMessagePayload,
@@ -18,7 +19,12 @@ import { showToast } from '../../components/base/toastState.js'
 import { getAbortReason, throwIfAborted } from '../../utils/abort.js'
 import { createId } from '../../utils/id.js'
 import { isUploadImageOversized } from '../../utils/resizeUploadImage.js'
-import { ApiError, streamMessage, type StreamSyncContext } from '../api/client.js'
+import {
+  ApiError,
+  hasOversizedAttachmentsHeader,
+  streamMessage,
+  type StreamSyncContext,
+} from '../api/client.js'
 import type {
   ChatModel,
   CreateMessageRequest,
@@ -41,6 +47,7 @@ import {
   setUploadTask,
   uploadAttachment,
   useUploads,
+  validateImageBudget,
 } from '../attachments.js'
 import { summarizeText, needsTextBatches, validateDocumentBudget } from '../textBatches.js'
 import { useSettings } from '../settings.js'
@@ -2079,7 +2086,9 @@ const streamReply = async (
         const staged = prepared.question.files.filter(
           (file) => !file.serverId && !file.isImage && needsTextBatches(file.name, file.mimeType, file.size)
         )
-        validateDocumentBudget([...historyFiles, ...prepared.question.files], staged.length)
+        const requestFiles = [...historyFiles, ...prepared.question.files]
+        validateDocumentBudget(requestFiles, staged.length)
+        validateImageBudget(requestFiles)
         for (const [index, file] of staged.entries()) {
           const task = useUploads.getState().tasks[file.id]
           if (task?.status !== 'staged') {
@@ -2177,6 +2186,13 @@ const streamReply = async (
           }
         }
         reply = settleReply(reply, 'done', Date.now())
+        if (syncContext && hasOversizedAttachmentsHeader(syncContext.attachments)) {
+          void updateConversationMessageAttachments(
+            sessionId,
+            syncContext.userMessageId,
+            syncContext.attachments ?? []
+          ).catch(db.reportStorageError('sync message attachments'))
+        }
         if (
           epoch === historyEpoch &&
           !getSession(sessionId)?.title &&

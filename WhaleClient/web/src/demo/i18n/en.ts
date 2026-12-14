@@ -188,7 +188,14 @@ export const en = {
   uploadFile: 'Upload files',
   chatInputStopButtonTooltip: 'Stop',
   uploadMaxMBSize: 'File exceeds the size limit ({size} MiB). Please adjust and try again.',
-  uploadMaxFiles: 'You can upload up to {count} files',
+  uploadMaxDocuments: 'You can attach up to {count} documents per message',
+  uploadMaxImages: 'You can attach up to {count} images per message',
+  requestImageCountLimit:
+    'Up to {count} images per request including chat history. Remove images or start a new chat.',
+  requestImageSizeLimit:
+    'Total image size per request including chat history cannot exceed {size} MiB. Remove images or start a new chat.',
+  replyTooLarge:
+    'Request payload is too large (HTTP 413). Remove some attachments or start a new chat.',
   uploadFileStatusUploading: 'Uploading...',
   uploadTimeout: 'Upload or parsing timed out',
   uploadTooLarge: 'Upload request too large',
@@ -214,7 +221,7 @@ export const en = {
   uploadStorageLimit: 'Uploaded file storage limit reached ({limit} GB). ',
   uploadDeleteFiles: 'Delete files',
   dragFileToUpload: 'Drop files here to upload',
-  dragFileDesc: 'Up to {count} files, {size} MiB each',
+  dragFileDesc: 'Up to {docs} docs and {images} images per request, {size} MiB max each',
   voiceInput: 'Voice input',
   voiceInputTimer: 'Recording {seconds}s',
   voiceInputStop: 'Stop recording and transcribe',

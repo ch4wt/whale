@@ -6,7 +6,10 @@ import { afterEach, beforeEach, test } from 'node:test'
 
 const {
   ACCEPTED_EXTS,
-  MAX_COUNT,
+  MAX_DOCUMENTS_PER_REQUEST,
+  MAX_IMAGES_PER_REQUEST,
+  MAX_IMAGE_TOTAL_BYTES,
+  MAX_IMAGE_TOTAL_MB,
   MAX_SIZE_MB,
   MAX_USER_DATA_SIZE_MB,
   cancelUpload,
@@ -24,6 +27,7 @@ const {
   uploadAttachment,
   useUploads,
   validateFiles,
+  validateImageBudget,
 } = await import('../attachments.js')
 const { ApiError, deleteFile } = await import('../api/client.js')
 const { isUploadImageOversized } = await import('../../utils/resizeUploadImage.js')
@@ -144,25 +148,56 @@ test('getUploadPurpose and validateFiles enforce purpose-specific size and count
     return file
   }
 
-  assert.deepEqual(validateFiles([makeSizedFile('bad.exe', 10)], 0), {
+  assert.deepEqual(validateFiles([makeSizedFile('bad.exe', 10)], []), {
     key: 'uploadUnsupportedFormat',
   })
   assert.deepEqual(
-    validateFiles([makeSizedFile('big.txt', MAX_USER_DATA_SIZE_MB * 1024 * 1024 + 1)], 0),
+    validateFiles([makeSizedFile('big.txt', MAX_USER_DATA_SIZE_MB * 1024 * 1024 + 1)], []),
     { key: 'uploadMaxMBSize', params: { size: MAX_USER_DATA_SIZE_MB } }
   )
   assert.equal(
-    validateFiles([makeSizedFile('big.pdf', (MAX_USER_DATA_SIZE_MB + 1) * 1024 * 1024)], 0),
+    validateFiles([makeSizedFile('big.pdf', (MAX_USER_DATA_SIZE_MB + 1) * 1024 * 1024)], []),
     null
   )
-  assert.deepEqual(validateFiles([makeSizedFile('huge.pdf', MAX_SIZE_MB * 1024 * 1024 + 1)], 0), {
+  assert.deepEqual(validateFiles([makeSizedFile('huge.pdf', MAX_SIZE_MB * 1024 * 1024 + 1)], []), {
     key: 'uploadMaxMBSize',
     params: { size: MAX_SIZE_MB },
   })
-  assert.deepEqual(validateFiles([makeSizedFile('a.txt', 10)], MAX_COUNT), {
-    key: 'uploadMaxFiles',
-    params: { count: MAX_COUNT },
-  })
+  // 图片与文档分别计数：51 张图片可加入草稿，21 个文档被拦下，且文档与图片互不挤占额度
+  assert.equal(
+    validateFiles(
+      Array.from({ length: 51 }, (_, i) => makeSizedFile(`photo-${i}.png`, 10, 'image/png')),
+      []
+    ),
+    null
+  )
+  assert.deepEqual(
+    validateFiles(
+      [makeSizedFile('extra.txt', 10)],
+      Array.from({ length: MAX_DOCUMENTS_PER_REQUEST }, () => ({ isImage: false }))
+    ),
+    {
+      key: 'uploadMaxDocuments',
+      params: { count: MAX_DOCUMENTS_PER_REQUEST },
+    }
+  )
+  assert.equal(
+    validateFiles(
+      [makeSizedFile('photo.png', 10, 'image/png')],
+      Array.from({ length: MAX_DOCUMENTS_PER_REQUEST }, () => ({ isImage: false }))
+    ),
+    null
+  )
+  assert.deepEqual(
+    validateFiles(
+      [makeSizedFile('extra.png', 10, 'image/png')],
+      Array.from({ length: MAX_IMAGES_PER_REQUEST }, () => ({ isImage: true }))
+    ),
+    {
+      key: 'uploadMaxImages',
+      params: { count: MAX_IMAGES_PER_REQUEST },
+    }
+  )
 })
 
 test('uploadAttachment sends purpose before file for docs, omits purpose for images, and sends both auth headers', async () => {
@@ -552,6 +587,62 @@ test('document budgets count summaries and repeated references but exclude image
   validateDocumentBudget(Array(20).fill(pdf))
   assert.throws(() => validateDocumentBudget(Array(20).fill(pdf), 1), ApiError)
   assert.throws(() => validateDocumentBudget(Array(21).fill(pdf)), ApiError)
+})
+
+test('image budgets enforce 600 count and 200 MiB total while ignoring unsent history images and docs', () => {
+  const img = {
+    id: 'img-1',
+    serverId: 'file-api-img',
+    name: 'pic.png',
+    mimeType: 'image/png',
+    size: 1024,
+    isImage: true,
+  }
+  const doc = { ...img, id: 'doc-1', name: 'big.pdf', mimeType: 'application/pdf', size: MAX_IMAGE_TOTAL_BYTES, isImage: false }
+  const unsentImg = { ...img, id: 'unsent-img', serverId: null, size: MAX_IMAGE_TOTAL_BYTES }
+
+  // 600 张小图 + 未发送历史大图 + 文档 均可通过
+  validateImageBudget([...Array(MAX_IMAGES_PER_REQUEST).fill(img), unsentImg, doc])
+
+  // 第 601 张已发送图片超限
+  assert.throws(
+    () => validateImageBudget(Array(MAX_IMAGES_PER_REQUEST + 1).fill(img)),
+    (error: unknown) =>
+      error instanceof ApiError &&
+      error.localMessage?.key === 'requestImageCountLimit' &&
+      error.localMessage.params?.count === MAX_IMAGES_PER_REQUEST
+  )
+
+  // 图片总体积超过 200 MiB 超限
+  const half = { ...img, size: Math.floor(MAX_IMAGE_TOTAL_BYTES / 2) }
+  validateImageBudget([half, half])
+  assert.throws(
+    () => validateImageBudget([half, half, { ...img, size: 1 }]),
+    (error: unknown) =>
+      error instanceof ApiError &&
+      error.localMessage?.key === 'requestImageSizeLimit' &&
+      error.localMessage.params?.size === MAX_IMAGE_TOTAL_MB
+  )
+})
+
+test('describeReply maps HTTP 413 to localized too-large notice', async () => {
+  const { describeReply } = await import('../chat/describe.js')
+  const notice = describeReply({
+    id: 'reply-413',
+    role: 'assistant',
+    model: null,
+    prefix: false,
+    blocks: [],
+    status: 'error',
+    createdAt: 1,
+    error: {
+      kind: 'http',
+      status: 413,
+      message: 'Payload Too Large',
+    },
+  })
+  assert.ok(notice)
+  assert.ok(notice.text.includes('413'))
 })
 
 test('a long line splits only at UTF-8 boundaries and preserves the original BOM and final byte', async () => {

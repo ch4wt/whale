@@ -205,6 +205,24 @@ test('encodeUtf8Base64 and buildSyncHeaders safely encode Chinese filenames and 
   // Round-trip sanity check on multi-byte unicode
   const text = '小虎鲸🐳云同步'
   assert.equal(Buffer.from(encodeUtf8Base64(text), 'base64').toString('utf8'), text)
+
+  // Oversized attachment list (e.g. 75 photos) omits X-Message-Attachments from HTTP headers to avoid 431
+  const manyImages = Array.from({ length: 75 }, (_, i) => ({
+    id: `img-${i}`,
+    serverId: `file-api-${i}`,
+    name: `photo-${i}.jpg`,
+    size: 200_000,
+    isImage: true,
+    mimeType: 'image/jpeg',
+  }))
+  const oversizedHeaders = buildSyncHeaders({
+    conversationId: 'conv-3',
+    userMessageId: 'u-3',
+    assistantMessageId: 'a-3',
+    attachments: manyImages,
+  })
+  assert.equal(oversizedHeaders['X-Message-Attachments'], undefined)
+  assert.equal(oversizedHeaders['X-Conversation-Id'], 'conv-3')
 })
 
 test('#demo mode and unauthenticated state skip /api/conversations without crashing', async () => {

@@ -213,6 +213,7 @@ func SetApiRouter(router *gin.Engine) {
 			conversationRoute.POST("/import", controller.ImportConversations)
 			conversationRoute.GET("/:id/messages", controller.GetConversationMessages)
 			conversationRoute.PATCH("/:id", controller.UpdateConversation)
+			conversationRoute.PUT("/:id/messages/:messageId/attachments", controller.UpdateConversationMessageAttachments)
 			conversationRoute.DELETE("/:id", controller.DeleteConversation)
 		}
 

@@ -230,6 +230,18 @@ export const encodeUtf8Base64 = (value: string): string => {
   return btoa(binary)
 }
 
+/**
+ * X-Message-Attachments 单头长度上限（Base64 字符数）。
+ * 超过此阈值（如 75~600 张图片）时不再写入 HTTP 头，避免触发 Node/代理 431 Request Header Fields Too Large，
+ * 改为流式结束后通过 PUT /api/conversations/:id/messages/:messageId/attachments 落库。
+ */
+export const MAX_ATTACHMENTS_HEADER_BYTES = 4096
+
+export const hasOversizedAttachmentsHeader = (attachments?: FileAttachment[]): boolean => {
+  if (!attachments || attachments.length === 0) return false
+  return encodeUtf8Base64(JSON.stringify(attachments)).length > MAX_ATTACHMENTS_HEADER_BYTES
+}
+
 /** 生成 SSE 自动落库请求头；仅真实对话轮次携带，标题生成等辅助请求不传。 */
 export const buildSyncHeaders = (syncContext?: StreamSyncContext): Record<string, string> => {
   if (!syncContext?.conversationId) {
@@ -244,7 +256,10 @@ export const buildSyncHeaders = (syncContext?: StreamSyncContext): Record<string
     headers['X-Parent-Message-Id'] = syncContext.parentMessageId
   }
   if (syncContext.attachments && syncContext.attachments.length > 0) {
-    headers['X-Message-Attachments'] = encodeUtf8Base64(JSON.stringify(syncContext.attachments))
+    const encoded = encodeUtf8Base64(JSON.stringify(syncContext.attachments))
+    if (encoded.length <= MAX_ATTACHMENTS_HEADER_BYTES) {
+      headers['X-Message-Attachments'] = encoded
+    }
   }
   if (syncContext.meta) {
     const metaPayload: Record<string, unknown> = {}

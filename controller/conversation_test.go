@@ -53,6 +53,7 @@ func newConversationTestRouter(userID int) *gin.Engine {
 	group.POST("", CreateConversation)
 	group.POST("/import", ImportConversations)
 	group.GET("/:id/messages", GetConversationMessages)
+	group.PUT("/:id/messages/:messageId/attachments", UpdateConversationMessageAttachments)
 	group.PATCH("/:id", UpdateConversation)
 	group.DELETE("/:id", DeleteConversation)
 	return r
@@ -361,6 +362,18 @@ func TestConversationSyncAnthropicSSEAutoTitleAndContinue(t *testing.T) {
 	assert.Equal(t, "Explain quantum computing", userItem.Content)
 	assert.Contains(t, string(userItem.Attachments), "需求文档.pdf")
 	assert.Contains(t, string(userItem.Metadata), `"parentId":"root-parent-0"`)
+
+	// Update attachments via PUT body fallback (used when attachment count exceeds safe header size).
+	putRec := performJSONRequest(t, apiRouter, http.MethodPut, "/api/conversations/"+convID+"/messages/user-msg-1/attachments", map[string]any{
+		"attachments": []map[string]any{
+			{"id": "img-1", "serverId": "file_img_1", "name": "photo-1.jpg", "size": 1024, "isImage": true, "mimeType": "image/jpeg"},
+		},
+	})
+	require.Equal(t, http.StatusOK, putRec.Code)
+	recAfterPut := performJSONRequest(t, apiRouter, http.MethodGet, "/api/conversations/"+convID+"/messages", nil)
+	require.Equal(t, http.StatusOK, recAfterPut.Code)
+	require.NoError(t, common.Unmarshal(recAfterPut.Body.Bytes(), &msgResp))
+	assert.Contains(t, string(msgResp.Data.Items[0].Attachments), "photo-1.jpg")
 
 	// Assistant message checks.
 	asstItem := msgResp.Data.Items[1]

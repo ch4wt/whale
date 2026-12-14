@@ -187,6 +187,26 @@ export const updateConversation = async (
   })
 }
 
+export const updateConversationMessageAttachments = async (
+  conversationId: string,
+  messageId: string,
+  attachments: FileAttachment[],
+  auth: StoredAuth | null = loadAuth()
+): Promise<void> => {
+  if (!canSyncConversations(auth)) {
+    return
+  }
+  await request<{ updated: boolean }>(
+    auth.server,
+    `/api/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/attachments`,
+    {
+      method: 'PUT',
+      bearer: auth.token,
+      json: { attachments },
+    }
+  )
+}
+
 export const deleteConversation = async (
   id: string,
   auth: StoredAuth | null = loadAuth()

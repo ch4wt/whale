@@ -228,6 +228,23 @@ func UpsertConversationMessage(ctx context.Context, msg *ConversationMessage, me
 	return nil
 }
 
+// UpdateConversationMessageAttachments updates the attachments JSON for an existing
+// message owned by the same (conversation_id, user_id). Returns ErrConversationNotFound
+// if no matching message exists.
+func UpdateConversationMessageAttachments(ctx context.Context, conversationID string, messageID string, userID int, attachments LongText) error {
+	res := DB.WithContext(ctx).
+		Model(&ConversationMessage{}).
+		Where("id = ? AND conversation_id = ? AND user_id = ?", messageID, conversationID, userID).
+		UpdateColumn("attachments", attachments)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrConversationNotFound
+	}
+	return nil
+}
+
 // TouchConversationAfterMessage updates updated_at and conditionally fills model
 // (when currently empty) and title (strictly when title = ” so manual renames are
 // never overwritten). Uses UpdateColumn to avoid GORM auto-timestamp side effects.
