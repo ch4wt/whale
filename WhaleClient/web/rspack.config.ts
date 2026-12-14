@@ -1,3 +1,4 @@
+import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from '@rspack/cli'
@@ -9,6 +10,30 @@ const root = path.dirname(fileURLToPath(import.meta.url))
 const cssLoader = { loader: 'builtin:lightningcss-loader', options: { targets } }
 
 type ConfigOptions = { apiOrigin?: string; devServer?: Configuration['devServer'] }
+
+/** 读取客户端版本号：优先环境变量 APP_VERSION，其次根目录 VERSION，最后回退 package.json */
+const resolveAppVersion = (): string => {
+  const fromEnv = process.env.APP_VERSION?.trim()
+  if (fromEnv) return fromEnv.startsWith('v') ? fromEnv : `v${fromEnv}`
+  try {
+    const rootVersion = fs.readFileSync(path.resolve(root, '../../VERSION'), 'utf8').trim()
+    if (rootVersion) return rootVersion.startsWith('v') ? rootVersion : `v${rootVersion}`
+  } catch {
+    // ignore missing root VERSION
+  }
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.resolve(root, 'package.json'), 'utf8')) as {
+      version?: string
+    }
+    const pkgVer = pkg.version?.trim()
+    if (pkgVer) return pkgVer.startsWith('v') ? pkgVer : `v${pkgVer}`
+  } catch {
+    // ignore
+  }
+  return 'v0.1.1'
+}
+
+const appVersion = resolveAppVersion()
 
 /** 联调目标：/api 与 /v1 转发到哪个后端 */
 const proxyTarget = process.env.DS_API_BASE || 'http://nlb-mzyxzqfly9br3tjbzz.cn-beijing.nlb.aliyuncsslb.com'
@@ -68,7 +93,10 @@ export const createConfig = ({
       template: './src/index.html',
       scriptLoading: 'defer',
     }),
-    new rspack.DefinePlugin({ __API_ORIGIN__: JSON.stringify(apiOrigin) }),
+    new rspack.DefinePlugin({
+      __API_ORIGIN__: JSON.stringify(apiOrigin),
+      __APP_VERSION__: JSON.stringify(appVersion),
+    }),
     new rspack.CopyRspackPlugin({
       patterns: [{ from: path.resolve(root, 'public'), to: '.' }],
     }),

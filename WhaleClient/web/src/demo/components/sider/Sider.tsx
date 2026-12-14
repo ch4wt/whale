@@ -38,7 +38,6 @@ import { createPortal } from 'react-dom'
 
 import { DownloadPopover } from '../../../gate/views/DownloadPopover.js'
 import { AppDialog } from '../../../gate/views/AppDialog.js'
-import { AccountDialog } from '../../../gate/views/AccountDialog.js'
 import { SearchDialog } from './SearchDialog.js'
 import styles from './Sider.module.css'
 
@@ -88,7 +87,6 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [hoverDownload, setHoverDownload] = useState(false)
   const [anchor, setAnchor] = useState<DOMRect | null>(null)
-  const [accountOpen, setAccountOpen] = useState(false)
   const [avatar, setAvatar] = useState<string | null>(() => readAvatar())
   const [userName, setUserName] = useState(() => readSession()?.username ?? '')
 
@@ -100,7 +98,7 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
   }
 
   useEffect(() => {
-    if (!selectMode || deleting || searchOpen || appOpen || accountOpen) return
+    if (!selectMode || deleting || searchOpen || appOpen) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         exitSelectMode()
@@ -108,7 +106,7 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [selectMode, deleting, searchOpen, appOpen, accountOpen])
+  }, [selectMode, deleting, searchOpen, appOpen])
 
   const session = readSession()
   const pinned = useMemo(
@@ -394,20 +392,6 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
                 <IconSettingsOutline16 />
                 系统设置
               </button>
-              <button
-                type="button"
-                className={styles.menuItem}
-                onClick={() => {
-                  setMenuOpen(false)
-                  setAccountOpen(true)
-                }}
-              >
-                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden>
-                  <circle cx="8" cy="5.4" r="2.6" stroke="currentColor" strokeWidth="1.2" />
-                  <path d="M3.2 13c.9-2.1 2.7-3.2 4.8-3.2s3.9 1.1 4.8 3.2" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-                </svg>
-                账号管理
-              </button>
               <button type="button" className={styles.menuItem} onClick={() => signOut()}>
                 <span className={styles.menuArrow}>→</span>
                 退出登录
@@ -419,7 +403,6 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
       )}
       {searchOpen ? <SearchDialog onClose={() => setSearchOpen(false)} /> : null}
       {appOpen ? <AppDialog onClose={() => setAppOpen(false)} /> : null}
-      {accountOpen ? <AccountDialog onClose={() => setAccountOpen(false)} /> : null}
 
       {deleting ? (
         <Modal

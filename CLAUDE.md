@@ -51,3 +51,7 @@ Rules:
 
 - **小虎鲸聊天前端（`WhaleClient/web/`）**：在 `WhaleClient/web/` 下执行 `bun run build`、`bun run type`（`tsc -p tsconfig.json`）、`bun run lint`（`oxlint src rspack.config.ts`）。其 `README.md` 为 `WhaleClient/README.md`。
 - **new-api 管理后台（`web/`）**：在 `web/` 下遵循 `web/AGENTS.md`，执行 `bun run build`、`bun check -b`、`bun run lint`。
+
+### 5. 版本号管理规范
+
+- 版本号管理方案与语义化版本（SemVer）递增规则详见仓库根目录的 **`VERSIONING.md`**（当前版本为 `v0.1.1`，以根目录 `VERSION` 为基准真源，客户端通过 `WhaleClient/web/rspack.config.ts` 注入 `__APP_VERSION__` 并在 `WhaleClient/web/src/demo/app/version.ts` 暴露版本参数）。

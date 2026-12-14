@@ -37,6 +37,18 @@ declare const styles: {
   readonly "deleteConfirm": string;
   readonly "deleteActions": string;
   readonly "terms": string;
+  readonly "avatarPreview": string;
+  readonly "fileInput": string;
+  readonly "navVersion": string;
+  readonly "accountValueGroup": string;
+  readonly "accountAvatarBtn": string;
+  readonly "accountAvatarFallback": string;
+  readonly "accountValueText": string;
+  readonly "accountValueMuted": string;
+  readonly "inlineLinkButton": string;
+  readonly "accountExpandForm": string;
+  readonly "accountInput": string;
+  readonly "accountError": string;
 };
 export = styles;
 

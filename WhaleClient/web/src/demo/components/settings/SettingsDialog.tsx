@@ -27,11 +27,13 @@ import {
   useSettings,
   type ThemePreference,
 } from '../../services/settings.js'
+import { APP_VERSION } from '../../app/version.js'
 import { useTranslate, type TranslationKey, type TranslationMessage } from '../../i18n/index.js'
 import { Button } from '../base/Button.js'
 import { Modal } from '../base/Modal.js'
 import { Select } from '../base/Select.js'
 import { showToast } from '../base/toastState.js'
+import { AccountPanel } from './AccountPanel.js'
 import { closeSettings, useSettingsDialog, type SettingsSection } from './settingsDialogState.js'
 import styles from './Settings.module.css'
 
@@ -52,11 +54,28 @@ const IconDocument = () => (
   </svg>
 )
 
+const IconAccount = () => (
+  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden>
+    <circle cx="8" cy="5.4" r="2.6" stroke="currentColor" strokeWidth="1.2" />
+    <path
+      d="M3.2 13c.9-2.1 2.7-3.2 4.8-3.2s3.9 1.1 4.8 3.2"
+      stroke="currentColor"
+      strokeWidth="1.2"
+      strokeLinecap="round"
+    />
+  </svg>
+)
+
 const sections: { value: SettingsSection; label: TranslationKey; icon: ReactNode }[] = [
   {
     value: 'general',
     label: 'settingDialogAsideGeneralOptionLabel',
     icon: <IconSettingsOutline16 />,
+  },
+  {
+    value: 'account',
+    label: 'settingDialogAsideAccountOptionLabel',
+    icon: <IconAccount />,
   },
   { value: 'data', label: 'settingDialogAsideDataOptionLabel', icon: <IconDataOutline16 /> },
   { value: 'terms', label: 'settingDialogAsideTermsOptionLabel', icon: <IconDocument /> },
@@ -101,10 +120,13 @@ const SettingsContent = ({
               {t(item.label)}
             </button>
           ))}
+          <div className={styles.navVersion}>{APP_VERSION}</div>
         </div>
         <div role="tabpanel" className={styles.content}>
           {section === 'terms' ? (
             <TermsPanel />
+          ) : section === 'account' ? (
+            <AccountPanel />
           ) : section === 'general' ? (
             <>
               <ThemeSetting />
