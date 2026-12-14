@@ -1707,3 +1707,39 @@ func TestPostTextConsumeQuotaLogsMissingUsageAsStructuredContent(t *testing.T) {
 		map[string]any{"key": "Upstream returned no usage, so nothing was charged (possibly an upstream timeout)"},
 	}, other["content_parts"])
 }
+
+func TestPostTextConsumeQuotaPersistsReasoningTokens(t *testing.T) {
+	truncate(t)
+	const userID, channelID = 63, 63
+	seedUser(t, userID, 100_000)
+	seedChannel(t, channelID)
+	gin.SetMode(gin.TestMode)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
+	info := &relaycommon.RelayInfo{
+		UserId:          userID,
+		OriginModelName: "deepseek-flash",
+		UsingGroup:      "default",
+		StartTime:       time.Now(),
+		ChannelMeta:     &relaycommon.ChannelMeta{ChannelId: channelID},
+		PriceData:       hosttypes.PriceData{ModelRatio: 1, CompletionRatio: 4, GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: 1}},
+	}
+
+	usage := &dto.Usage{
+		PromptTokens:     120,
+		CompletionTokens: 350,
+		TotalTokens:      470,
+		CompletionTokenDetails: dto.OutputTokenDetails{
+			ReasoningTokens: 210,
+		},
+	}
+	PostTextConsumeQuota(ctx, info, usage, nil)
+
+	log := getLastLog(t)
+	require.NotNil(t, log)
+	assert.Equal(t, 120, log.PromptTokens)
+	assert.Equal(t, 350, log.CompletionTokens)
+	var other map[string]any
+	require.NoError(t, common.UnmarshalJsonStr(log.Other, &other))
+	assert.Equal(t, float64(210), other["reasoning_tokens"])
+}

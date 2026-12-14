@@ -336,7 +336,7 @@ func GetUsageDetail(c *gin.Context) {
 
 	var logs []model.Log
 	start := time.Now().AddDate(0, 0, -days).Unix()
-	err := model.DB.Where("username = ? AND created_at >= ?", username, start).
+	err := model.LOG_DB.Where("username = ? AND type = ? AND created_at >= ? AND token_name NOT IN ?", username, model.LogTypeConsume, start, []string{"Model test", "AutoTitle"}).
 		Order("created_at DESC").Limit(100).Find(&logs).Error
 	if err != nil {
 		common.ApiError(c, err)
@@ -971,7 +971,7 @@ func GetToolUsageStats(c *gin.Context) {
 	}
 	model.LOG_DB.Table("logs").
 		Select("other").
-		Where("type = ? AND other LIKE ?", model.LogTypeConsume, "%tool_surcharges%").
+		Where("type = ? AND token_name NOT IN ? AND other LIKE ?", model.LogTypeConsume, []string{"Model test", "AutoTitle"}, "%tool_surcharges%").
 		Find(&serverLogs)
 
 	type surchargePayload struct {
@@ -1016,7 +1016,7 @@ func GetToolUsageStats(c *gin.Context) {
 	}
 	model.LOG_DB.Table("logs").
 		Select("model_name, quota, other").
-		Where("type = ? AND model_name IN ?", model.LogTypeConsume, []string{
+		Where("type = ? AND token_name NOT IN ? AND model_name IN ?", model.LogTypeConsume, []string{"Model test", "AutoTitle"}, []string{
 			constant.DeepSeekSearchModel,
 			constant.DeepSeekFetchModel,
 		}).

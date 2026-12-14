@@ -102,6 +102,9 @@ type GeneralOpenAIRequest struct {
 	WebSearch json.RawMessage `json:"web_search,omitempty"`
 	// doubao,zhipu_v4
 	THINKING json.RawMessage `json:"thinking,omitempty"`
+	// DeepSeek native conversation title extension ({"enabled": true});
+	// stripped by host relay handlers for non-DeepSeek channels and turn 2+.
+	Title json.RawMessage `json:"title,omitempty"`
 	// pplx Params
 	SearchDomainFilter     json.RawMessage `json:"search_domain_filter,omitempty"`
 	SearchRecencyFilter    json.RawMessage `json:"search_recency_filter,omitempty"`
@@ -1117,6 +1120,9 @@ type OpenAIResponsesRequest struct {
 	CacheSalt         json.RawMessage `json:"cache_salt,omitempty"`
 	// perplexity
 	Preset json.RawMessage `json:"preset,omitempty"`
+	// DeepSeek native conversation title extension ({"enabled": true});
+	// stripped by host relay handlers for non-DeepSeek channels and turn 2+.
+	Title json.RawMessage `json:"title,omitempty"`
 
 	// Internal conversion state; never serialized to an upstream protocol.
 	ReasoningConversion *ReasoningConversionState `json:"-"`

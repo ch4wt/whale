@@ -542,6 +542,16 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		// prompt/cache fields here, otherwise old upstream payloads may be double-counted.
 		other.SetPublic("input_tokens_total", billingUsage.InputTokens)
 	}
+	var reasoningTokens int
+	if billingUsage != nil {
+		reasoningTokens = billingUsage.CompletionTokenDetails.ReasoningTokens
+	}
+	if reasoningTokens == 0 && originUsage != nil {
+		reasoningTokens = originUsage.CompletionTokenDetails.ReasoningTokens
+	}
+	if reasoningTokens > 0 {
+		other.SetPublic("reasoning_tokens", reasoningTokens)
+	}
 	if tieredBillingApplied {
 		InjectTieredBillingInfo(other, relayInfo, tieredResult)
 

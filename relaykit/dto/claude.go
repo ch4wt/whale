@@ -261,6 +261,9 @@ type ClaudeRequest struct {
 	// ServiceTier specifies upstream service level and may affect billing.
 	// This field is filtered by default and can be enabled via channel setting allow_service_tier.
 	ServiceTier string `json:"service_tier,omitempty"`
+	// Title is a DeepSeek native conversation title extension ({"enabled": true});
+	// stripped by host relay handlers for non-DeepSeek channels and turn 2+.
+	Title json.RawMessage `json:"title,omitempty"`
 }
 
 // UnmarshalJSON keeps client tools as raw JSON: Claude keeps schema property

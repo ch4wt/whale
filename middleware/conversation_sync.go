@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -174,7 +175,8 @@ func ConversationSync() gin.HandlerFunc {
 			return
 		}
 
-		if _, err := model.GetConversationByIDContext(c.Request.Context(), convID, userID); err != nil {
+		conv, err := model.GetConversationByIDContext(c.Request.Context(), convID, userID)
+		if err != nil {
 			if errors.Is(err, model.ErrConversationNotFound) {
 				abortWithOpenAiMessage(c, http.StatusNotFound, "conversation not found")
 				return
@@ -182,6 +184,9 @@ func ConversationSync() gin.HandlerFunc {
 			common.SysError(fmt.Sprintf("conversation sync lookup failed (conv=%s, user=%d): %v", convID, userID, err))
 			abortWithOpenAiMessage(c, http.StatusInternalServerError, "failed to verify conversation")
 			return
+		}
+		if conv != nil && strings.TrimSpace(conv.Title) != "" {
+			common.SetContextKey(c, constant.ContextKeyDisableNativeTitle, true)
 		}
 
 		userMsgID := parseConversationSyncHeaderID(c.GetHeader("X-User-Message-Id"))
@@ -336,11 +341,17 @@ func peekConversationSyncRequest(c *gin.Context) (string, string) {
 	}
 
 	latestUserText := ""
+	userMsgCount := 0
 	for i := len(req.Messages) - 1; i >= 0; i-- {
 		if req.Messages[i].Role == "user" {
-			latestUserText = extractConversationSyncText(req.Messages[i].Content)
-			break
+			userMsgCount++
+			if latestUserText == "" {
+				latestUserText = extractConversationSyncText(req.Messages[i].Content)
+			}
 		}
+	}
+	if userMsgCount > 1 {
+		common.SetContextKey(c, constant.ContextKeyDisableNativeTitle, true)
 	}
 	return latestUserText, strings.TrimSpace(req.Model)
 }
@@ -732,12 +743,14 @@ func (p *conversationSyncStreamParser) handleAnthropicEvent(eventType string, da
 func (p *conversationSyncStreamParser) handleOpenAIChunk(data []byte) {
 	var chunk struct {
 		Model   string          `json:"model"`
+		Title   string          `json:"title"`
 		Usage   json.RawMessage `json:"usage"`
 		Choices []struct {
 			Delta struct {
 				Content          string `json:"content"`
 				ReasoningContent string `json:"reasoning_content"`
 				Reasoning        string `json:"reasoning"`
+				Title            string `json:"title"`
 			} `json:"delta"`
 			FinishReason string `json:"finish_reason"`
 		} `json:"choices"`
@@ -748,6 +761,9 @@ func (p *conversationSyncStreamParser) handleOpenAIChunk(data []byte) {
 	if chunk.Model != "" {
 		p.responseModel = chunk.Model
 	}
+	if title := strings.TrimSpace(chunk.Title); title != "" {
+		p.generatedTitle = title
+	}
 	if isNonNullJSON(chunk.Usage) {
 		p.usage = append(json.RawMessage(nil), chunk.Usage...)
 	}
@@ -756,6 +772,9 @@ func (p *conversationSyncStreamParser) handleOpenAIChunk(data []byte) {
 	}
 	now := time.Now().UnixMilli()
 	ch := chunk.Choices[0]
+	if title := strings.TrimSpace(ch.Delta.Title); title != "" {
+		p.generatedTitle = title
+	}
 	reasoning := ch.Delta.ReasoningContent
 	if reasoning == "" {
 		reasoning = ch.Delta.Reasoning
@@ -793,6 +812,7 @@ func (p *conversationSyncStreamParser) parseNonStreamJSON(data []byte) {
 	var env struct {
 		Type        string            `json:"type"`
 		Model       string            `json:"model"`
+		Title       string            `json:"title"`
 		Content     []json.RawMessage `json:"content"`
 		StopReason  string            `json:"stop_reason"`
 		StopDetails json.RawMessage   `json:"stop_details"`
@@ -817,6 +837,9 @@ func (p *conversationSyncStreamParser) parseNonStreamJSON(data []byte) {
 	}
 	if env.Model != "" {
 		p.responseModel = env.Model
+	}
+	if title := strings.TrimSpace(env.Title); title != "" {
+		p.generatedTitle = title
 	}
 	if isNonNullJSON(env.Usage) {
 		p.usage = append(json.RawMessage(nil), env.Usage...)

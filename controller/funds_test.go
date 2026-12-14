@@ -349,3 +349,63 @@ func TestLiteAdminFundsOverviewSQLSortFilterPaginationAndGiftWrite(t *testing.T)
 	require.NoError(t, model.DB.First(&refreshed, u1.Id).Error)
 	assert.Equal(t, 1000000+5000000, refreshed.Quota)
 }
+
+func TestSystemCostLogIsolationAndLogIndexes(t *testing.T) {
+	setupCNYFundsTestDB(t)
+
+	// Verify idempotent migration creates the two composite indexes on logs.
+	require.NoError(t, model.LOG_DB.AutoMigrate(&model.Log{}))
+	assert.True(t, model.LOG_DB.Migrator().HasIndex(&model.Log{}, "idx_type_created_at_model"))
+	assert.True(t, model.LOG_DB.Migrator().HasIndex(&model.Log{}, "idx_user_type_created_at"))
+
+	// Verify buildTestLogOther marks is_system_cost=true.
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/test", nil)
+	info := &relaycommon.RelayInfo{OriginModelName: "deepseek-chat", ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 1}}
+	testOther := buildTestLogOther(c, info, hosttypes.PriceData{}, &dto.Usage{}, nil)
+	assert.Equal(t, true, testOther.Snapshot()["is_system_cost"])
+
+	// Seed real consume, Model test, AutoTitle, and error logs.
+	now := common.GetTimestamp()
+	seedLogs := []model.Log{
+		{UserId: 10, Username: "alice", CreatedAt: now, Type: model.LogTypeConsume, ModelName: "deepseek-chat", TokenName: "user-key", PromptTokens: 100, CompletionTokens: 50, Quota: 500},
+		{UserId: 10, Username: "alice", CreatedAt: now, Type: model.LogTypeConsume, ModelName: "deepseek-chat", TokenName: "AutoTitle", PromptTokens: 80, CompletionTokens: 10, Quota: 120},
+		{UserId: 10, Username: "alice", CreatedAt: now, Type: model.LogTypeConsume, ModelName: constant.DeepSeekSearchModel, TokenName: "Model test", Quota: 2500, Other: `{"is_system_cost":true,"billing_quantity":1}`},
+		{UserId: 10, Username: "alice", CreatedAt: now, Type: model.LogTypeConsume, ModelName: constant.DeepSeekSearchModel, TokenName: "user-key", Quota: 2500, Other: `{"billing_quantity":1}`},
+		{UserId: 10, Username: "alice", CreatedAt: now, Type: model.LogTypeError, ModelName: "deepseek-chat", TokenName: "user-key", Quota: 0},
+	}
+	for i := range seedLogs {
+		require.NoError(t, model.LOG_DB.Create(&seedLogs[i]).Error)
+	}
+
+	// GetUsageDetail must return only real consume logs (2 rows), excluding Model test, AutoTitle, and error logs.
+	detailRec := httptest.NewRecorder()
+	detailCtx, _ := gin.CreateTestContext(detailRec)
+	detailCtx.Request = httptest.NewRequest(http.MethodGet, "/api/usage/detail?username=alice&days=7", nil)
+	GetUsageDetail(detailCtx)
+	require.Equal(t, http.StatusOK, detailRec.Code)
+	var detailResp struct {
+		Data struct {
+			Items []struct {
+				ModelName string `json:"model_name"`
+			} `json:"items"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(detailRec.Body.Bytes(), &detailResp))
+	assert.Len(t, detailResp.Data.Items, 2)
+
+	// GetToolUsageStats must exclude Model test search call (direct_count == 1, not 2).
+	toolRec := httptest.NewRecorder()
+	toolCtx, _ := gin.CreateTestContext(toolRec)
+	toolCtx.Request = httptest.NewRequest(http.MethodGet, "/api/funds/tools", nil)
+	GetToolUsageStats(toolCtx)
+	require.Equal(t, http.StatusOK, toolRec.Code)
+	var toolResp struct {
+		Data struct {
+			TotalDirectCount int64 `json:"total_direct_count"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(toolRec.Body.Bytes(), &toolResp))
+	assert.Equal(t, int64(1), toolResp.Data.TotalDirectCount)
+}
