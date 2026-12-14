@@ -10,6 +10,8 @@ import {
 } from '../services/chat/store.js'
 import { SearchPanel } from '../components/search/SearchPanel.js'
 import { closeSearchPanel } from '../components/search/searchPanelState.js'
+import { FilePreviewPane } from '../components/files/FilePreviewPane.js'
+import { closePreview } from '../services/previewState.js'
 import { SessionView } from '../components/session/SessionView.js'
 import { MobileHeader } from '../components/session/MobileHeader.js'
 import { Welcome } from '../components/session/Welcome.js'
@@ -57,8 +59,9 @@ export const App = () => {
   useEffect(() => onUploadNotice(showToast), [])
   useEffect(bindChatPersistence, [])
 
-  // 搜索结果面板只属于当前会话
+  // 搜索结果面板和文件预览只属于当前会话
   useEffect(closeSearchPanel, [activeId])
+  useEffect(closePreview, [activeId])
   // 切换会话时停止朗读
   useEffect(stopReadAloud, [activeId])
   // 移动端选中会话、切换布局后收起抽屉
@@ -114,6 +117,7 @@ export const App = () => {
             )}
           </div>
         </main>
+        <FilePreviewPane />
         <SearchPanel />
       </div>
       <SettingsDialog />

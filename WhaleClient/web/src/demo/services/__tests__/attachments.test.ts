@@ -563,3 +563,17 @@ test('a long line splits only at UTF-8 boundaries and preserves the original BOM
   const pieces = await Promise.all(parts.map(async (part) => decoder.decode(await part.arrayBuffer())))
   assert.equal(pieces.join(''), text)
 })
+
+test('getPreviewKind and getPreviewLanguage classify pdf, code, text, and skip binary files', async () => {
+  const { getPreviewKind, getPreviewLanguage } = await import('../attachments.js')
+  assert.equal(getPreviewKind('report.PDF'), 'pdf')
+  assert.equal(getPreviewKind('app.tsx'), 'code')
+  assert.equal(getPreviewLanguage('app.tsx'), 'tsx')
+  assert.equal(getPreviewKind('README.md'), 'code')
+  assert.equal(getPreviewLanguage('README.md'), 'markdown')
+  assert.equal(getPreviewKind('notes.txt'), 'text')
+  assert.equal(getPreviewKind('data.csv'), 'text')
+  assert.equal(getPreviewKind('photo.png'), null)
+  assert.equal(getPreviewKind('document.docx'), null)
+  assert.equal(getPreviewKind('sheet.xlsx'), null)
+})

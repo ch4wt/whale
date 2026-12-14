@@ -410,6 +410,109 @@ export const getFileViewType = (name: string) => VIEW_MIME_BY_EXT[getFileExt(nam
 
 export const isImage = (mimeType: string) => mimeType.startsWith('image/')
 
+const NON_PREVIEWABLE_BINARY_EXTS = new Set([
+  'doc',
+  'docx',
+  'ppt',
+  'pptx',
+  'xls',
+  'xlsx',
+  'epub',
+  'mobi',
+  'azw',
+  'azw3',
+  'fb2',
+  'zip',
+  'tar',
+  'gz',
+  'rar',
+  '7z',
+])
+
+const CODE_LANG_BY_EXT: Record<string, string> = {
+  bash: 'bash',
+  c: 'c',
+  cc: 'cpp',
+  cjs: 'javascript',
+  conf: 'ini',
+  cpp: 'cpp',
+  cs: 'csharp',
+  css: 'css',
+  cts: 'typescript',
+  cxx: 'cpp',
+  dart: 'dart',
+  diff: 'diff',
+  dockerfile: 'docker',
+  go: 'go',
+  gql: 'graphql',
+  graphql: 'graphql',
+  h: 'c',
+  hpp: 'cpp',
+  htm: 'html',
+  html: 'html',
+  ini: 'ini',
+  java: 'java',
+  js: 'javascript',
+  json: 'json',
+  jsonc: 'json',
+  jsx: 'jsx',
+  kt: 'kotlin',
+  kts: 'kotlin',
+  less: 'less',
+  lua: 'lua',
+  md: 'markdown',
+  mdx: 'markdown',
+  mjs: 'javascript',
+  mts: 'typescript',
+  php: 'php',
+  pl: 'perl',
+  ps1: 'powershell',
+  py: 'python',
+  py3: 'python',
+  r: 'r',
+  rb: 'ruby',
+  rs: 'rust',
+  sass: 'sass',
+  scala: 'scala',
+  scss: 'scss',
+  sh: 'bash',
+  sql: 'sql',
+  svg: 'xml',
+  swift: 'swift',
+  toml: 'toml',
+  ts: 'typescript',
+  tsx: 'tsx',
+  vue: 'html',
+  wxml: 'xml',
+  wxss: 'css',
+  xml: 'xml',
+  yaml: 'yaml',
+  yml: 'yaml',
+  zsh: 'bash',
+}
+
+export const getPreviewLanguage = (name: string): string | undefined => {
+  const ext = getFileExt(name)
+  return ext ? CODE_LANG_BY_EXT[ext] : undefined
+}
+
+export const getPreviewKind = (name: string): 'pdf' | 'code' | 'text' | null => {
+  const ext = getFileExt(name)
+  if (ext === 'pdf') {
+    return 'pdf'
+  }
+  if (!ext || isImage(MIME_BY_EXT[ext] ?? '') || NON_PREVIEWABLE_BINARY_EXTS.has(ext)) {
+    return null
+  }
+  if (CODE_LANG_BY_EXT[ext]) {
+    return 'code'
+  }
+  if (ACCEPTED_EXT_SET.has(ext)) {
+    return 'text'
+  }
+  return null
+}
+
 /** 文件扩展名（大写），用于卡片元信息 */
 export const getExtension = (name: string) => {
   const dot = name.lastIndexOf('.')

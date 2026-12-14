@@ -1,11 +1,18 @@
 import clsx from 'clsx'
 import { memo } from 'react'
 import { useTranslate } from '../../i18n/index.js'
-import { useUploads, type UploadTask } from '../../services/attachments.js'
+import {
+  getPreviewKind,
+  getPreviewLanguage,
+  useUploads,
+  type UploadTask,
+} from '../../services/attachments.js'
 import type { DraftAttachment } from '../../services/chat/drafts.js'
+import { openPreview } from '../../services/previewState.js'
 import { IconCloseFill14, IconRefreshOutline16 } from '../base/icons.js'
 import { Tooltip } from '../base/Tooltip.js'
 import { FileCard } from '../files/FileCard.js'
+import { useFileView } from '../files/useFileView.js'
 import styles from './ChatInput.module.css'
 
 const UPLOADING: UploadTask = { status: 'uploading' }
@@ -62,6 +69,9 @@ const AttachmentItem = ({
   onRemove: () => void
 }) => {
   const t = useTranslate()
+  const { url } = useFileView(item.file, item.file.name)
+  const previewKind = getPreviewKind(item.file.name)
+  const previewLanguage = getPreviewLanguage(item.file.name)
   const task = useUploads((state) => state.tasks[item.id] ?? UPLOADING)
   const status = task.status
   const error = task.status === 'error' ? t(task.error.key, task.error.params) : undefined
@@ -115,6 +125,18 @@ const AttachmentItem = ({
       details={details.join(' · ')}
       onRetry={retry}
       onRemove={onRemove}
+      onOpen={
+        previewKind !== null && typeof url === 'string'
+          ? () =>
+              openPreview({
+                id: item.id,
+                name: item.file.name,
+                url,
+                kind: previewKind,
+                language: previewLanguage,
+              })
+          : undefined
+      }
     />
   )
 }

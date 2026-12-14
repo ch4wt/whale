@@ -1,8 +1,13 @@
 import clsx from 'clsx'
 import { useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
-import { useUploads } from '../../services/attachments.js'
+import {
+  getPreviewKind,
+  getPreviewLanguage,
+  useUploads,
+} from '../../services/attachments.js'
 import type { FileAttachment } from '../../services/chat/types.js'
+import { openPreview } from '../../services/previewState.js'
 import { IconPhotoErrorFill20, IconRefreshOutline16 } from '../base/icons.js'
 import { Tooltip } from '../base/Tooltip.js'
 import { FileCard } from '../files/FileCard.js'
@@ -35,6 +40,8 @@ export const MessageFile = ({
 }) => {
   const t = useTranslate()
   const { url, link } = useFileView(file.id, file.name)
+  const previewKind = getPreviewKind(file.name)
+  const previewLanguage = getPreviewLanguage(file.name)
   const [failedUrl, setFailedUrl] = useState<string | null>(null)
   const upload = useUploadState(file)
   const uploading = upload?.status === 'uploading'
@@ -120,6 +127,28 @@ export const MessageFile = ({
     ) : (
       // 原件还没加载出来（极短暂）
       <div className={styles.image} />
+    )
+  }
+
+  if (previewKind !== null && typeof url === 'string') {
+    return (
+      <FileCard
+        name={file.name}
+        size={file.size}
+        caption={file.summaryBytes ? t('batchSummary') : undefined}
+        status={uploading ? 'uploading' : failed ? 'error' : 'done'}
+        error={errorText}
+        onRetry={retry ?? undefined}
+        onOpen={() =>
+          openPreview({
+            id: file.id,
+            name: file.name,
+            url,
+            kind: previewKind,
+            language: previewLanguage,
+          })
+        }
+      />
     )
   }
 

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useIsMobile } from '../../app/viewport.js'
+import { usePreviewFile } from '../../services/previewState.js'
 import {
   groupMessagesIntoTurns,
   ShareTurnRow,
@@ -87,6 +88,7 @@ export const MessageList = ({
 }) => {
   const t = useTranslate()
   const isMobile = useIsMobile()
+  const previewOpen = usePreviewFile() !== null
   const scrollRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const stickyRef = useRef(true)
@@ -436,7 +438,7 @@ export const MessageList = ({
             {footer}
           </div>
         </div>
-        {showOutline ? (
+        {showOutline && !previewOpen ? (
           <ConversationOutline
             sessionId={session.id}
             items={outlineItems}
