@@ -130,7 +130,7 @@ export const MessageFile = ({
     )
   }
 
-  if (previewKind !== null && typeof url === 'string') {
+  if (previewKind !== null && (typeof url === 'string' || Boolean(file.serverId))) {
     return (
       <FileCard
         name={file.name}
@@ -144,6 +144,7 @@ export const MessageFile = ({
             id: file.id,
             name: file.name,
             url,
+            serverId: file.serverId,
             kind: previewKind,
             language: previewLanguage,
           })

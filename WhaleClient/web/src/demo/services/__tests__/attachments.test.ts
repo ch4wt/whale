@@ -577,3 +577,32 @@ test('getPreviewKind and getPreviewLanguage classify pdf, code, text, and skip b
   assert.equal(getPreviewKind('document.docx'), null)
   assert.equal(getPreviewKind('sheet.xlsx'), null)
 })
+
+test('fetchFileContent requests /v1/files/:id/content with auth and files-api headers and returns a Blob', async () => {
+  const { API_ORIGIN, fetchFileContent } = await import('../api/client.js')
+  const originalFetch = globalThis.fetch
+  let capturedUrl = ''
+  let capturedHeaders = new Headers()
+  let capturedMethod = ''
+  globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
+    capturedUrl = String(input)
+    capturedMethod = init?.method ?? 'GET'
+    capturedHeaders = new Headers(init?.headers)
+    return new Response('hello world', {
+      status: 200,
+      headers: { 'Content-Type': 'text/plain' },
+    })
+  }) as typeof fetch
+
+  try {
+    const blob = await fetchFileContent('sk-test-key', 'file-api/123')
+    assert.equal(capturedMethod, 'GET')
+    assert.equal(capturedUrl, `${API_ORIGIN}/v1/files/file-api%2F123/content`)
+    assert.equal(capturedHeaders.get('x-api-key'), 'sk-test-key')
+    assert.equal(capturedHeaders.get('authorization'), 'Bearer sk-test-key')
+    assert.ok(capturedHeaders.get('anthropic-beta'))
+    assert.equal(await blob.text(), 'hello world')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})

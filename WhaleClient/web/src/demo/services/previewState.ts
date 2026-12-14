@@ -5,7 +5,8 @@ export type PreviewKind = 'pdf' | 'text' | 'code'
 export type PreviewFile = {
   id: string
   name: string
-  url: string
+  url?: string | null
+  serverId?: string | null
   kind: PreviewKind
   language?: string
 }

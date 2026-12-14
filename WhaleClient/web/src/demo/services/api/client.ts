@@ -162,6 +162,26 @@ export const uploadFile = async (
   return body as FileObject
 }
 
+/** GET /v1/files/{file_id}/content 下载已上传的附件原件 */
+export const fetchFileContent = async (
+  apiKey: string,
+  fileId: string,
+  signal?: AbortSignal
+): Promise<Blob> => {
+  const response = await request(
+    `${ANTHROPIC_BASE_URL}/files/${encodeURIComponent(fileId)}/content`,
+    {
+      method: 'GET',
+      signal,
+      headers: {
+        ...anthropicHeaders(apiKey, true),
+        Authorization: `Bearer ${apiKey}`,
+      },
+    }
+  )
+  return response.blob()
+}
+
 /** DELETE /anthropic/v1/files/{file_id} */
 export const deleteFile = async (
   apiKey: string,
