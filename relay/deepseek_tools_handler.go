@@ -146,6 +146,7 @@ func DeepSeekToolsHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIErr
 		return nil
 	}
 
+	info.SetBillingQuantity(1)
 	service.PostTextConsumeQuota(c, info, &dto.Usage{}, nil)
 	return nil
 }
@@ -209,10 +210,8 @@ func deepSeekToolsASRHelper(c *gin.Context, info *relaycommon.RelayInfo) *types.
 		return nil
 	}
 
-	service.PostTextConsumeQuota(c, info, &dto.Usage{
-		PromptTokens: billedSec,
-		TotalTokens:  billedSec,
-	}, nil)
+	info.SetBillingQuantity(float64(billedSec))
+	service.PostTextConsumeQuota(c, info, &dto.Usage{}, nil)
 	return nil
 }
 
@@ -350,9 +349,7 @@ func deepSeekToolsTTSHelper(c *gin.Context, info *relaycommon.RelayInfo) *types.
 		return nil
 	}
 
-	service.PostTextConsumeQuota(c, info, &dto.Usage{
-		PromptTokens: request.BilledChars,
-		TotalTokens:  request.BilledChars,
-	}, nil)
+	info.SetBillingQuantity(float64(request.BilledChars))
+	service.PostTextConsumeQuota(c, info, &dto.Usage{}, nil)
 	return nil
 }

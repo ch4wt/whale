@@ -7,42 +7,40 @@ import "github.com/QuantumNous/new-api/constant"
 // off-peak are not known in advance and bill at peak here.
 const deepSeekPeak = `weekday("Asia/Shanghai") >= 1 && weekday("Asia/Shanghai") <= 5 && ((hour("Asia/Shanghai") >= 9 && hour("Asia/Shanghai") < 12) || (hour("Asia/Shanghai") >= 14 && hour("Asia/Shanghai") < 18))`
 
-const deepSeekFlashExpr = deepSeekPeak + ` ? tier("peak", p * 0.3 + cr * 0.006 + c * 1.2) : tier("off_peak", p * 0.15 + cr * 0.003 + c * 0.6)`
+const deepSeekFlashExpr = deepSeekPeak + ` ? tier("peak", p * 2 + cr * 0.04 + c * 8) : tier("off_peak", p * 1 + cr * 0.02 + c * 4)`
 
-// Built-in token prices use actual USD per million tokens. Keep new model
-// defaults here instead of splitting them across the legacy ratio tables.
+// Built-in prices are denominated in CNY (¥1.00 = QuotaPerUnit = 500,000 quota):
+//   - DeepSeek models use official CNY list prices (https://api-docs.deepseek.com/zh-cn/quick_start/pricing/).
+//   - Non-DeepSeek USD-priced models are converted from published USD prices at
+//     operation_setting.DefaultUSDToCNYRate (7.3).
 var builtinBillingExpr = map[string]string{
-	// https://developers.openai.com/api/docs/pricing (Standard, 2026-09-09).
-	// The Images API reports image output in output_tokens, normalized to c.
-	"gpt-image-2":            `tier("standard", p * 5 + cr * 1.25 + img * 8 + img_cr * 2 + c * 30)`,
-	"gpt-image-2.5-sunburst": `tier("standard", p * 5 + cr * 1.25 + img * 8 + img_cr * 2 + c * 30)`,
-	"gpt-image-2.5-flare":    `tier("standard", p * 5 + cr * 1.25 + img * 8 + img_cr * 2 + c * 30)`,
+	// https://developers.openai.com/api/docs/pricing (Standard, 2026-09-09),
+	// USD ($5 / $1.25 / $8 / $2 / $30) converted to CNY at 7.3.
+	"gpt-image-2":            `tier("standard", p * 36.5 + cr * 9.125 + img * 58.4 + img_cr * 14.6 + c * 219)`,
+	"gpt-image-2.5-sunburst": `tier("standard", p * 36.5 + cr * 9.125 + img * 58.4 + img_cr * 14.6 + c * 219)`,
+	"gpt-image-2.5-flare":    `tier("standard", p * 36.5 + cr * 9.125 + img * 58.4 + img_cr * 14.6 + c * 219)`,
 	// https://developers.openai.com/api/docs/models/gpt-6-astra
-	// https://developers.openai.com/api/docs/pricing (Standard, 2026-10-22):
-	// cc is the 30m cache write and cc12h the 12h write. The long-context
-	// rates apply to the whole request.
-	// Do not infer service-tier discounts from incoming request parameters:
-	// channels filter service_tier by default, so it may not reach the upstream.
-	"gpt-6-astra": `len <= 272000 ? tier("standard", p * 10 + c * 50 + cr * 1 + cc * 12.5 + cc12h * 25) : tier("long_context", p * 20 + c * 75 + cr * 2 + cc * 25 + cc12h * 50)`,
-	// https://api-docs.deepseek.com/quick_start/pricing (2026-10-17). Off-peak
-	// is half the peak price. deepseek-v4-flash and deepseek-v4-flash-vision-exp
-	// run on V4.1 Flash and bill at the Flash price. Images bill as input
-	// tokens, and there is no cache-write price.
+	// USD standard ($10/$50/$1/$12.5/$25) and long_context ($20/$75/$2/$25/$50)
+	// converted to CNY at 7.3.
+	"gpt-6-astra": `len <= 272000 ? tier("standard", p * 73 + c * 365 + cr * 7.3 + cc * 91.25 + cc12h * 182.5) : tier("long_context", p * 146 + c * 547.5 + cr * 14.6 + cc * 182.5 + cc12h * 365)`,
+	// https://api-docs.deepseek.com/zh-cn/quick_start/pricing/
+	// Off-peak is half the peak price. deepseek-chat and deepseek-reasoner align
+	// with deepseek-flash official CNY pricing.
+	"deepseek-chat":                deepSeekFlashExpr,
+	"deepseek-reasoner":            deepSeekFlashExpr,
 	"deepseek-flash":               deepSeekFlashExpr,
 	"deepseek-v4-flash":            deepSeekFlashExpr,
 	"deepseek-v4-flash-vision-exp": deepSeekFlashExpr,
-	"deepseek-v4-pro":              deepSeekPeak + ` ? tier("peak", p * 1.32 + cr * 0.044 + c * 3.96) : tier("off_peak", p * 0.66 + cr * 0.022 + c * 1.98)`,
-	// The Search and Fetch API routing names: $0.75 per 1,000 successful
-	// requests each, the same pricing page. The calls carry no tokens.
-	constant.DeepSeekSearchModel: `tier("request", fixed(0.00075))`,
-	constant.DeepSeekFetchModel:  `tier("request", fixed(0.00075))`,
-	// The Tools ASR routing name: $0.116 per audio hour billed per ceil(second)
-	// ($0.116 / 3600 * 1,000,000 = $32.222222 per 1M billed seconds).
-	constant.DeepSeekASRModel: `tier("base", p * 32.222222)`,
-	// The Tools TTS routing name: $0.45 per 10,000 billed characters
-	// ($0.45 / 10,000 * 1,000,000 = $45 per 1M billed characters).
-	constant.DeepSeekTTSModel: `tier("base", p * 45)`,
-	// The Files API OCR routing name: $0.225 (1.5 CNY) per 1,000 billed pages
-	// ($0.225 / 1,000 * 1,000,000 = $225 per 1M billed pages).
-	constant.DeepSeekFilesOCRModel: `tier("base", p * 225)`,
+	"deepseek-v4-pro":              deepSeekPeak + ` ? tier("peak", p * 9 + cr * 0.3 + c * 27) : tier("off_peak", p * 4.5 + cr * 0.15 + c * 13.5)`,
+	// Search and Fetch APIs: ¥5 per 1,000 successful requests (¥0.005 / request).
+	constant.DeepSeekSearchModel: `tier("request", per_1k_requests(5))`,
+	constant.DeepSeekFetchModel:  `tier("request", per_1k_requests(5))`,
+	// Files API OCR: ¥1.5 per 1,000 billed pages (¥0.0015 / page).
+	constant.DeepSeekFilesOCRModel: `tier("base", per_1k_pages(1.5))`,
+	// Tools TTS: 50% discounted official CNY rate ¥1.5 per 10,000 billed chars
+	// (list price ¥3 / 10K chars; editable anytime in Model Pricing).
+	constant.DeepSeekTTSModel: `tier("base", per_10k_chars(1.5))`,
+	// Tools ASR: 50% discounted official CNY rate ¥0.39 per audio hour
+	// (list price ¥0.78 / hour; editable anytime in Model Pricing).
+	constant.DeepSeekASRModel: `tier("base", per_audio_hour(0.39))`,
 }

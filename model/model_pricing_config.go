@@ -37,6 +37,7 @@ type ModelPricingEntry struct {
 	PluginVariants []ModelPricingPluginVariant          `json:"plugin_variants,omitempty"`
 	ModelName      string                               `json:"model_name"`
 	Version        string                               `json:"version"`
+	BillingUnit    string                               `json:"billing_unit,omitempty"`
 	Configured     PricingValues                        `json:"configured"`
 	UsageSchema    map[string]jsplugin.UsageFieldSchema `json:"usage_schema,omitempty"`
 }
@@ -277,6 +278,13 @@ func GetModelPricingSnapshot(names []string) (*ModelPricingSnapshot, error) {
 			ModelPricingDescription: ModelPricingDescription{Effective: effectiveModelPricing(values, name)}}
 		entry.CacheWriteMode = ResolveCacheWriteMode(name, configured)
 		entry.BillingDetails = ResolveLegacyBillingDetails(name, entry.Effective, configured)
+		if expr, _ := entry.Effective["billing_expr"].(string); expr != "" && entry.Effective["billing_mode"] == billing_setting.BillingModeTieredExpr {
+			entry.BillingUnit = resolvePublicBillingUnit(expr, 0)
+		} else if _, hasPrice := entry.Effective["ModelPrice"]; hasPrice {
+			entry.BillingUnit = string(billingexpr.BillingUnitRequest)
+		} else {
+			entry.BillingUnit = "per_1m_tokens"
+		}
 		if plugin, ok := generation.GetByModel(name); ok {
 			entry.UsageSchema, _ = plugin.Meta.UsageForModel(name)
 		} else if target, ok := ResolveTaskModelAlias(generation, name); ok {

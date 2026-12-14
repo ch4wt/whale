@@ -256,6 +256,13 @@ func TryTieredSettle(relayInfo *relaycommon.RelayInfo, params billingexpr.TokenP
 	} else if snap.EstimatedImageCount != nil {
 		requestInput.ImageCount = snap.EstimatedImageCount
 	}
+	if relayInfo.BillingQuantity != nil {
+		qty := *relayInfo.BillingQuantity
+		requestInput.BillingQuantity = &qty
+	} else if snap.EstimatedBillingQuantity != nil {
+		qty := *snap.EstimatedBillingQuantity
+		requestInput.BillingQuantity = &qty
+	}
 
 	tr, err := billingexpr.ComputeTieredQuotaWithRequest(snap, params, requestInput)
 	if err != nil {
@@ -278,8 +285,8 @@ func TryTieredSettle(relayInfo *relaycommon.RelayInfo, params billingexpr.TokenP
 // Successful evaluations always use the actual branch, including zero prices.
 func isFixedPriceSettlement(info *relaycommon.RelayInfo, result *billingexpr.TieredResult) bool {
 	if result != nil {
-		return result.BillingUnit == billingexpr.BillingUnitRequest
+		return result.BillingUnit.IsNonTokenUnit()
 	}
 	snap := info.TieredBillingSnapshot
-	return snap != nil && snap.BillingMode == "tiered_expr" && snap.EstimatedBillingUnit == billingexpr.BillingUnitRequest
+	return snap != nil && snap.BillingMode == "tiered_expr" && snap.EstimatedBillingUnit.IsNonTokenUnit()
 }

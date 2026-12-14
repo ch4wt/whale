@@ -26,7 +26,7 @@ import { ToolPriceSettings } from '../tool-price-settings'
 describe('tool price validation', () => {
   beforeAll(() => {
     i18next.addResourceBundle('en', 'translation', {
-      'Price ($/1K calls)': 'Price ($/1K calls)',
+      'Price (¥/1K calls)': 'Price (¥/1K calls)',
       'Please enter a valid number': 'Please enter a valid number',
       'Tool identifier': 'Tool identifier',
     })
@@ -44,7 +44,7 @@ describe('tool price validation', () => {
     )
 
     const priceInput = screen.getByRole('spinbutton', {
-      name: 'Price ($/1K calls): web_search',
+      name: 'Price (¥/1K calls): web_search',
     })
     const saveButton = screen.getByRole('button', { name: 'Save tool prices' })
 
@@ -90,8 +90,8 @@ describe('tool price validation', () => {
 
     for (const key of ['deepseek_search', 'deepseek_fetch']) {
       expect(
-        screen.getByRole('spinbutton', { name: `Price ($/1K calls): ${key}` })
-      ).toHaveValue(0.75)
+        screen.getByRole('spinbutton', { name: `Price (¥/1K calls): ${key}` })
+      ).toHaveValue(5)
     }
 
     queryClient.clear()

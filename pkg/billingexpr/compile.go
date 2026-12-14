@@ -110,12 +110,14 @@ func usesRequestProbe(node ast.Node) bool {
 }
 
 type cachedEntry struct {
-	prog          *vm.Program
-	usedVars      map[string]bool
-	usedUsageKeys map[string]bool
-	requestRules  []RequestRuleTrace
-	version       int
-	fixedPricing  bool
+	prog              *vm.Program
+	usedVars          map[string]bool
+	usedUsageKeys     map[string]bool
+	requestRules      []RequestRuleTrace
+	version           int
+	fixedPricing      bool
+	detectedUnit      BillingUnit
+	detectedUnitPrice *float64
 }
 
 var (
@@ -125,37 +127,41 @@ var (
 
 // compileEnvPrototypeV1 is the v1 type-checking prototype used at compile time.
 var compileEnvPrototypeV1 = map[string]any{
-	"image_count": float64(1),
-	"p":           float64(0),
-	"c":           float64(0),
-	"len":         float64(0),
-	"cr":          float64(0),
-	"cc":          float64(0),
-	"cc1h":        float64(0),
-	"cc12h":       float64(0),
-	"img":         float64(0),
-	"img_cr":      float64(0),
-	"img_o":       float64(0),
-	"ai":          float64(0),
-	"ao":          float64(0),
-	"tier":        func(string, float64) float64 { return 0 },
-	"fixed":       func(float64) float64 { return 0 },
-	"_trace":      func(int, bool, float64) float64 { return 1 },
-	"_trace_int":  func(int, bool, int) int { return 1 },
-	"header":      func(string) string { return "" },
-	"param":       func(string) any { return nil },
-	"u":           func(string) any { return nil },
-	"has":         func(any, string) bool { return false },
-	"hour":        func(string) int { return 0 },
-	"minute":      func(string) int { return 0 },
-	"weekday":     func(string) int { return 0 },
-	"month":       func(string) int { return 0 },
-	"day":         func(string) int { return 0 },
-	"max":         math.Max,
-	"min":         math.Min,
-	"abs":         math.Abs,
-	"ceil":        math.Ceil,
-	"floor":       math.Floor,
+	"image_count":     float64(1),
+	"p":               float64(0),
+	"c":               float64(0),
+	"len":             float64(0),
+	"cr":              float64(0),
+	"cc":              float64(0),
+	"cc1h":            float64(0),
+	"cc12h":           float64(0),
+	"img":             float64(0),
+	"img_cr":          float64(0),
+	"img_o":           float64(0),
+	"ai":              float64(0),
+	"ao":              float64(0),
+	"tier":            func(string, float64) float64 { return 0 },
+	"fixed":           func(float64) float64 { return 0 },
+	"per_1k_requests": func(float64) float64 { return 0 },
+	"per_1k_pages":    func(float64) float64 { return 0 },
+	"per_10k_chars":   func(float64) float64 { return 0 },
+	"per_audio_hour":  func(float64) float64 { return 0 },
+	"_trace":          func(int, bool, float64) float64 { return 1 },
+	"_trace_int":      func(int, bool, int) int { return 1 },
+	"header":          func(string) string { return "" },
+	"param":           func(string) any { return nil },
+	"u":               func(string) any { return nil },
+	"has":             func(any, string) bool { return false },
+	"hour":            func(string) int { return 0 },
+	"minute":          func(string) int { return 0 },
+	"weekday":         func(string) int { return 0 },
+	"month":           func(string) int { return 0 },
+	"day":             func(string) int { return 0 },
+	"max":             math.Max,
+	"min":             math.Min,
+	"abs":             math.Abs,
+	"ceil":            math.Ceil,
+	"floor":           math.Floor,
 }
 
 func getCompileEnv(version int) map[string]any {
@@ -202,13 +208,14 @@ func compileEntryFromCacheByHash(exprStr, hash string) (*cachedEntry, error) {
 	}
 	fixedPricing := ast.Find(tree.Node, func(node ast.Node) bool {
 		identifier, ok := node.(*ast.IdentifierNode)
-		return ok && identifier.Value == "fixed"
+		return ok && isFixedOrMeteredFunction(identifier.Value)
 	}) != nil
 	if fixedPricing {
 		if err := validateFixedPricingTree(tree.Node); err != nil {
 			return nil, fmt.Errorf("expr compile error: %w", err)
 		}
 	}
+	detectedUnit, detectedUnitPrice := detectPrimaryBillingUnit(tree.Node)
 	patcher := &requestRulePatcher{}
 	prog, err := expr.Compile(body, expr.Env(getCompileEnv(version)), expr.Patch(patcher), expr.AsFloat64())
 	if patcher.restrictedIdentifier != "" {
@@ -219,12 +226,14 @@ func compileEntryFromCacheByHash(exprStr, hash string) (*cachedEntry, error) {
 	}
 
 	entry := &cachedEntry{
-		prog:          prog,
-		usedVars:      extractUsedVars(prog),
-		usedUsageKeys: extractUsedUsageKeys(prog),
-		requestRules:  patcher.requestRules,
-		version:       version,
-		fixedPricing:  fixedPricing,
+		prog:              prog,
+		usedVars:          extractUsedVars(prog),
+		usedUsageKeys:     extractUsedUsageKeys(prog),
+		requestRules:      patcher.requestRules,
+		version:           version,
+		fixedPricing:      fixedPricing,
+		detectedUnit:      detectedUnit,
+		detectedUnitPrice: detectedUnitPrice,
 	}
 	cacheMu.Lock()
 	if len(cache) >= maxCacheSize {

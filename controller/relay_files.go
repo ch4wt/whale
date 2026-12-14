@@ -128,10 +128,8 @@ func RelayUploadFile(c *gin.Context) {
 		if ocrInfo != nil {
 			billedPages := resolveFilesOCRBilledPages(respBody, inspection.Pages)
 			ocrInfo.FirstResponseTime = time.Now()
-			service.PostTextConsumeQuota(c, ocrInfo, &dto.Usage{
-				PromptTokens: billedPages,
-				TotalTokens:  billedPages,
-			}, nil)
+			ocrInfo.SetBillingQuantity(float64(billedPages))
+			service.PostTextConsumeQuota(c, ocrInfo, &dto.Usage{}, nil)
 		}
 	}
 
@@ -193,9 +191,10 @@ func prepareFilesOCRBilling(c *gin.Context, ch *model.Channel, keyIndex int, pag
 			UpstreamModelName:    constant.DeepSeekFilesOCRModel,
 		}
 	}
-	info.SetEstimatePromptTokens(pages)
+	info.SetBillingQuantity(float64(pages))
+	info.SetEstimatePromptTokens(0)
 
-	priceData, err := helper.ModelPriceHelper(c, info, pages, &types.TokenCountMeta{
+	priceData, err := helper.ModelPriceHelper(c, info, 0, &types.TokenCountMeta{
 		TokenType: types.TokenTypeTextNumber,
 	})
 	if err != nil {

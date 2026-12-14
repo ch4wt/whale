@@ -31,11 +31,39 @@ export const USD_PRICING_CURRENCY: PricingCurrency = {
   exchangeRate: 1,
 }
 
+export const CNY_PRICING_CURRENCY: PricingCurrency = {
+  label: 'CNY',
+  symbol: '¥',
+  exchangeRate: 1,
+}
+
+export function getBasePricingCurrency(
+  config?: CurrencyConfig
+): PricingCurrency {
+  if (!config || (config.baseCurrency ?? 'CNY') === 'CNY') {
+    return CNY_PRICING_CURRENCY
+  }
+  return USD_PRICING_CURRENCY
+}
+
 export function getSitePricingCurrency(
   config: CurrencyConfig
 ): PricingCurrency | null {
+  const isCNYBase = (config.baseCurrency ?? 'CNY') === 'CNY'
+
   if (config.quotaDisplayType === 'CNY') {
-    return { label: 'CNY', symbol: '¥', exchangeRate: config.usdExchangeRate }
+    return {
+      label: 'CNY',
+      symbol: '¥',
+      exchangeRate: isCNYBase ? 1 : config.usdExchangeRate,
+    }
+  }
+  if (config.quotaDisplayType === 'USD' && isCNYBase) {
+    const rate =
+      Number.isFinite(config.usdExchangeRate) && config.usdExchangeRate > 0
+        ? 1 / config.usdExchangeRate
+        : Number.NaN
+    return { label: 'USD', symbol: '$', exchangeRate: rate }
   }
   if (config.quotaDisplayType === 'CUSTOM') {
     const symbol = config.customCurrencySymbol?.trim() || '¤'

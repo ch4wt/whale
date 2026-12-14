@@ -23,9 +23,11 @@ import {
 } from './billing-expr'
 import { compileBillingExpression } from './billing-expression/parser'
 import { evaluateBillingExpression } from './billing-expression/runtime'
-import type {
-  BillingSimulationContext,
-  TokenVariable,
+import {
+  isNonTokenBillingUnit,
+  type BillingSimulationContext,
+  type TierBillingUnit,
+  type TokenVariable,
 } from './billing-expression/types'
 
 export const CACHE_MODE_TIMED = 'timed'
@@ -39,7 +41,7 @@ export type TierConditionInput = {
 }
 
 export type VisualTier = {
-  billing_unit?: 'token' | 'request'
+  billing_unit?: TierBillingUnit
   fixed_price?: string
   label: string
   conditions: TierConditionInput[]
@@ -126,6 +128,9 @@ function buildConditionStr(conditions: TierConditionInput[]): string {
 
 function buildTierBodyExpr(tier: VisualTier): string {
   if (tier.billing_unit === 'request') return `fixed(${tier.fixed_price ?? ''})`
+  if (isNonTokenBillingUnit(tier.billing_unit)) {
+    return `${tier.billing_unit}(${tier.fixed_price ?? ''})`
+  }
   const parts: string[] = []
   const ic = Number(tier.input_unit_cost) || 0
   const oc = Number(tier.output_unit_cost) || 0
@@ -281,7 +286,7 @@ export type EvalResult = {
   cost: number
   matchedTier: string
   error: string | null
-  billingUnit?: 'token' | 'request'
+  billingUnit?: TierBillingUnit
 }
 
 export function evalExprLocally(
@@ -311,7 +316,7 @@ export function evalExprLocally(
     cost: result.cost,
     matchedTier: result.matchedTier,
     error: null,
-    ...(result.billingUnit === 'request'
+    ...(isNonTokenBillingUnit(result.billingUnit)
       ? { billingUnit: result.billingUnit }
       : {}),
   }

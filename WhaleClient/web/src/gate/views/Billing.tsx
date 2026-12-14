@@ -79,7 +79,7 @@ export const BillingContent = () => {
                     <td>{g.status === 'expired' ? '已失效' : '生效中'}</td>
                     <td>¥{g.amount.toFixed(2)}</td>
                     <td>{new Date(g.created_at * 1000).toLocaleString('zh-CN')}</td>
-                    <td>{new Date(g.expires_at * 1000).toLocaleString('zh-CN')}</td>
+                    <td>{g.expires_at > 0 ? new Date(g.expires_at * 1000).toLocaleString('zh-CN') : '长期有效'}</td>
                     <td><span className='bill-tag'>{g.note}</span></td>
                   </tr>
                 ))}

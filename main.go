@@ -107,6 +107,10 @@ func main() {
 	}
 	wsmanager.StartSubscriber(context.Background())
 
+	if err := model.EnsureConfiguredDeepSeekModelMetadata(); err != nil {
+		common.SysLog(common.LogText("failed to ensure DeepSeek model metadata: %s", err.Error()))
+	}
+
 	// Warm pricing after channel cache initialization so Advanced Custom
 	// endpoint inference can read cached route settings on first request.
 	model.GetPricing()

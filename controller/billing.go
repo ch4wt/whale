@@ -40,18 +40,21 @@ func GetSubscription(c *gin.Context) {
 	}
 	quota := remainQuota + usedQuota
 	amount := float64(quota)
-	// OpenAI 兼容接口中的 *_USD 字段含义保持“额度单位”对应值：
-	// 我们将其解释为以“站点展示类型”为准：
-	// - USD: 直接除以 QuotaPerUnit
-	// - CNY: 先转 USD 再乘汇率
-	// - TOKENS: 直接使用 tokens 数量
+	// 底层额度基准已统一为人民币（¥1.00 = QuotaPerUnit）：
+	// - CNY: 直接除以 QuotaPerUnit
+	// - USD: 除以 QuotaPerUnit 再除以 USDExchangeRate
+	// - TOKENS: 直接使用原始 quota 数值
 	switch operation_setting.GetQuotaDisplayType() {
 	case operation_setting.QuotaDisplayTypeCNY:
-		amount = amount / common.QuotaPerUnit * operation_setting.USDExchangeRate
+		amount = amount / common.QuotaPerUnit
 	case operation_setting.QuotaDisplayTypeTokens:
 		// amount 保持 tokens 数值
 	default:
-		amount = amount / common.QuotaPerUnit
+		rate := operation_setting.USDExchangeRate
+		if rate <= 0 {
+			rate = operation_setting.DefaultUSDToCNYRate
+		}
+		amount = amount / common.QuotaPerUnit / rate
 	}
 	if token != nil && token.UnlimitedQuota {
 		amount = 100000000
@@ -93,11 +96,15 @@ func GetUsage(c *gin.Context) {
 	amount := float64(quota)
 	switch operation_setting.GetQuotaDisplayType() {
 	case operation_setting.QuotaDisplayTypeCNY:
-		amount = amount / common.QuotaPerUnit * operation_setting.USDExchangeRate
+		amount = amount / common.QuotaPerUnit
 	case operation_setting.QuotaDisplayTypeTokens:
 		// tokens 保持原值
 	default:
-		amount = amount / common.QuotaPerUnit
+		rate := operation_setting.USDExchangeRate
+		if rate <= 0 {
+			rate = operation_setting.DefaultUSDToCNYRate
+		}
+		amount = amount / common.QuotaPerUnit / rate
 	}
 	usage := OpenAIUsageResponse{
 		Object:     "list",

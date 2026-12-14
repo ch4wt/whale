@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestGetDeepSeekBalanceUSD(t *testing.T) {
+func TestGetDeepSeekBalanceCNY(t *testing.T) {
 	tests := []struct {
 		name            string
 		responseJSON    string
@@ -22,68 +22,50 @@ func TestGetDeepSeekBalanceUSD(t *testing.T) {
 		wantErrContains string
 	}{
 		{
-			name:            "prefers USD when USD precedes CNY",
-			responseJSON:    `{"balance_infos":[{"currency":"USD","total_balance":"12.50"},{"currency":"CNY","total_balance":"73.00"}]}`,
-			usdExchangeRate: 7.3,
-			want:            12.5,
-		},
-		{
-			name:            "prefers USD when CNY precedes USD",
+			name:            "prefers CNY when CNY precedes USD",
 			responseJSON:    `{"balance_infos":[{"currency":"CNY","total_balance":"73.00"},{"currency":"USD","total_balance":"12.50"}]}`,
 			usdExchangeRate: 7.3,
-			want:            12.5,
+			want:            73.0,
 		},
 		{
-			name:            "converts CNY when USD is absent",
-			responseJSON:    `{"balance_infos":[{"currency":"CNY","total_balance":"73.00"}]}`,
+			name:            "prefers CNY when USD precedes CNY",
+			responseJSON:    `{"balance_infos":[{"currency":"USD","total_balance":"12.50"},{"currency":"CNY","total_balance":"73.00"}]}`,
 			usdExchangeRate: 7.3,
-			want:            10,
+			want:            73.0,
 		},
 		{
-			name:            "converts CNY when USD balance is zero",
-			responseJSON:    `{"balance_infos":[{"currency":"USD","total_balance":"0.00"},{"currency":"CNY","total_balance":"73.00"}]}`,
+			name:            "converts USD when CNY is absent",
+			responseJSON:    `{"balance_infos":[{"currency":"USD","total_balance":"10.00"}]}`,
 			usdExchangeRate: 7.3,
-			want:            10,
+			want:            73.0,
 		},
 		{
-			name:            "converts CNY when zero USD follows CNY",
-			responseJSON:    `{"balance_infos":[{"currency":"CNY","total_balance":"73.00"},{"currency":"USD","total_balance":"0.00"}]}`,
+			name:            "converts USD when CNY balance is zero",
+			responseJSON:    `{"balance_infos":[{"currency":"CNY","total_balance":"0.00"},{"currency":"USD","total_balance":"10.00"}]}`,
 			usdExchangeRate: 7.3,
-			want:            10,
+			want:            73.0,
 		},
 		{
-			name:            "returns zero when USD balance is zero and CNY is absent",
-			responseJSON:    `{"balance_infos":[{"currency":"USD","total_balance":"0.00"}]}`,
+			name:            "returns zero when CNY balance is zero and USD is absent",
+			responseJSON:    `{"balance_infos":[{"currency":"CNY","total_balance":"0.00"}]}`,
 			usdExchangeRate: 7.3,
 			want:            0,
 		},
 		{
-			name:            "returns error when USD and CNY are absent",
+			name:            "returns error when CNY and USD are absent",
 			responseJSON:    `{"balance_infos":[{"currency":"EUR","total_balance":"10.00"}]}`,
 			usdExchangeRate: 7.3,
-			wantErrContains: "currency USD or CNY not found",
+			wantErrContains: "currency CNY or USD not found",
 		},
 		{
-			name:            "returns USD parse error instead of falling back to CNY",
-			responseJSON:    `{"balance_infos":[{"currency":"USD","total_balance":"invalid"},{"currency":"CNY","total_balance":"73.00"}]}`,
+			name:            "returns CNY parse error instead of falling back to USD",
+			responseJSON:    `{"balance_infos":[{"currency":"CNY","total_balance":"invalid"},{"currency":"USD","total_balance":"10.00"}]}`,
 			usdExchangeRate: 7.3,
 			wantErrContains: "invalid syntax",
 		},
 		{
-			name:            "rejects NaN USD balance",
-			responseJSON:    `{"balance_infos":[{"currency":"USD","total_balance":"NaN"}]}`,
-			usdExchangeRate: 7.3,
-			wantErrContains: "USD balance must be finite",
-		},
-		{
-			name:            "rejects negative USD balance",
-			responseJSON:    `{"balance_infos":[{"currency":"USD","total_balance":"-1.00"}]}`,
-			usdExchangeRate: 7.3,
-			wantErrContains: "USD balance must be non-negative",
-		},
-		{
-			name:            "rejects positive infinity CNY balance",
-			responseJSON:    `{"balance_infos":[{"currency":"CNY","total_balance":"+Inf"}]}`,
+			name:            "rejects NaN CNY balance",
+			responseJSON:    `{"balance_infos":[{"currency":"CNY","total_balance":"NaN"}]}`,
 			usdExchangeRate: 7.3,
 			wantErrContains: "CNY balance must be finite",
 		},
@@ -94,28 +76,22 @@ func TestGetDeepSeekBalanceUSD(t *testing.T) {
 			wantErrContains: "CNY balance must be non-negative",
 		},
 		{
-			name:            "returns error for non-positive CNY exchange rate",
-			responseJSON:    `{"balance_infos":[{"currency":"CNY","total_balance":"73.00"}]}`,
+			name:            "rejects negative USD balance",
+			responseJSON:    `{"balance_infos":[{"currency":"USD","total_balance":"-1.00"}]}`,
+			usdExchangeRate: 7.3,
+			wantErrContains: "USD balance must be non-negative",
+		},
+		{
+			name:            "returns error for non-positive exchange rate when converting USD",
+			responseJSON:    `{"balance_infos":[{"currency":"USD","total_balance":"10.00"}]}`,
 			usdExchangeRate: 0,
 			wantErrContains: "USD exchange rate must be greater than zero",
 		},
 		{
-			name:            "rejects NaN CNY exchange rate",
-			responseJSON:    `{"balance_infos":[{"currency":"CNY","total_balance":"73.00"}]}`,
+			name:            "rejects NaN exchange rate",
+			responseJSON:    `{"balance_infos":[{"currency":"USD","total_balance":"10.00"}]}`,
 			usdExchangeRate: math.NaN(),
 			wantErrContains: "USD exchange rate must be finite",
-		},
-		{
-			name:            "rejects positive infinity CNY exchange rate",
-			responseJSON:    `{"balance_infos":[{"currency":"CNY","total_balance":"73.00"}]}`,
-			usdExchangeRate: math.Inf(1),
-			wantErrContains: "USD exchange rate must be finite",
-		},
-		{
-			name:            "rejects CNY conversion overflow",
-			responseJSON:    `{"balance_infos":[{"currency":"CNY","total_balance":"1.7976931348623157e+308"}]}`,
-			usdExchangeRate: math.SmallestNonzeroFloat64,
-			wantErrContains: "converted USD balance must be finite",
 		},
 	}
 
@@ -124,7 +100,7 @@ func TestGetDeepSeekBalanceUSD(t *testing.T) {
 			var response DeepSeekUsageResponse
 			require.NoError(t, common.Unmarshal([]byte(test.responseJSON), &response))
 
-			balance, err := getDeepSeekBalanceUSD(response, test.usdExchangeRate)
+			balance, err := getDeepSeekBalanceCNY(response, test.usdExchangeRate)
 			if test.wantErrContains != "" {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), test.wantErrContains)

@@ -35,6 +35,12 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import type { PricingCurrency } from '@/features/model-pricing/currency'
 import { PricingAmountInput } from '@/features/model-pricing/pricing-amount-input'
 import { BILLING_EXTRA_VARS } from '@/features/pricing/lib/billing-expr'
+import {
+  isMeteredBillingUnit,
+  isNonTokenBillingUnit,
+  type MeteredBillingUnit,
+  type TierBillingUnit,
+} from '@/features/pricing/lib/billing-expression/types'
 import type { VisualPrice } from '@/features/pricing/lib/billing-expression/visual'
 import {
   CACHE_MODE_GENERIC,
@@ -109,11 +115,37 @@ function PriceField({
   )
 }
 
+const METERED_UNIT_META: Record<
+  MeteredBillingUnit,
+  { selectLabel: string; fieldLabel: string; unitHint: string }
+> = {
+  per_1k_requests: {
+    selectLabel: 'Per 1K requests',
+    fieldLabel: 'Price per 1K requests',
+    unitHint: '1K requests',
+  },
+  per_1k_pages: {
+    selectLabel: 'Per 1K pages',
+    fieldLabel: 'Price per 1K pages',
+    unitHint: '1K pages',
+  },
+  per_10k_chars: {
+    selectLabel: 'Per 10K chars',
+    fieldLabel: 'Price per 10K chars',
+    unitHint: '10K chars',
+  },
+  per_audio_hour: {
+    selectLabel: 'Per audio hour',
+    fieldLabel: 'Price per audio hour',
+    unitHint: 'audio hour',
+  },
+}
+
 type TierPriceFieldsProps = {
   imageCount?: boolean
-  billingUnit?: 'token' | 'request'
+  billingUnit?: TierBillingUnit
   fixedPrice?: string
-  onBillingUnitChange?: (unit: 'token' | 'request') => void
+  onBillingUnitChange?: (unit: TierBillingUnit) => void
   onFixedPriceChange?: (value: string) => void
   currency: PricingCurrency
   prices: Partial<Record<VisualPrice['variable'], number | string>>
@@ -171,10 +203,14 @@ export function TierPriceFields(props: TierPriceFieldsProps) {
           value: 'request',
           label: props.imageCount ? t('Price per image') : t('Per-call'),
         },
+        { value: 'per_1k_requests', label: t('Per 1K requests') },
+        { value: 'per_1k_pages', label: t('Per 1K pages') },
+        { value: 'per_10k_chars', label: t('Per 10K chars') },
+        { value: 'per_audio_hour', label: t('Per audio hour') },
       ]}
       value={props.billingUnit ?? 'token'}
       onValueChange={(value) => {
-        if (value === 'token' || value === 'request') {
+        if (value === 'token' || isNonTokenBillingUnit(value)) {
           props.onBillingUnitChange?.(value)
         }
       }}
@@ -192,22 +228,37 @@ export function TierPriceFields(props: TierPriceFieldsProps) {
           <SelectItem value='request'>
             {props.imageCount ? t('Price per image') : t('Per-call')}
           </SelectItem>
+          <SelectItem value='per_1k_requests'>
+            {t('Per 1K requests')}
+          </SelectItem>
+          <SelectItem value='per_1k_pages'>{t('Per 1K pages')}</SelectItem>
+          <SelectItem value='per_10k_chars'>{t('Per 10K chars')}</SelectItem>
+          <SelectItem value='per_audio_hour'>{t('Per audio hour')}</SelectItem>
         </SelectGroup>
       </SelectContent>
     </Select>
   )
-  if (props.billingUnit === 'request') {
+  if (isNonTokenBillingUnit(props.billingUnit)) {
+    const meteredMeta = isMeteredBillingUnit(props.billingUnit)
+      ? METERED_UNIT_META[props.billingUnit]
+      : null
+    let fieldLabel = props.imageCount
+      ? t('Price per image')
+      : t('Price per request')
+    let unitHint = props.imageCount ? t('image') : t('request')
+    if (meteredMeta) {
+      fieldLabel = t(meteredMeta.fieldLabel)
+      unitHint = t(meteredMeta.unitHint)
+    }
     return (
       <>
         {billingControl}
         <PriceField
           currency={props.currency}
-          label={
-            props.imageCount ? t('Price per image') : t('Price per request')
-          }
+          label={fieldLabel}
           value={props.fixedPrice ?? ''}
           onChange={(value) => props.onFixedPriceChange?.(value)}
-          hint={`${props.currency.symbol}/${props.imageCount ? t('image') : t('request')}`}
+          hint={`${props.currency.symbol}/${unitHint}`}
           invalid={props.invalidVariables?.includes('fixed')}
         />
       </>

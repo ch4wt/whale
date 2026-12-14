@@ -56,6 +56,7 @@ beforeEach(() => {
   useSystemConfigStore.getState().setConfig({
     currency: {
       ...DEFAULT_CURRENCY_CONFIG,
+      baseCurrency: 'USD',
       quotaDisplayType: 'CNY',
       usdExchangeRate: 7,
     },
@@ -736,6 +737,7 @@ it.each([0, -1, Infinity, Number.NaN, undefined])(
     useSystemConfigStore.getState().setConfig({
       currency: {
         ...DEFAULT_CURRENCY_CONFIG,
+        baseCurrency: 'USD',
         quotaDisplayType: 'CNY',
         usdExchangeRate: rate as number,
       },
@@ -763,7 +765,11 @@ it.each(['USD', 'TOKENS'] as const)(
   async (type) => {
     usePricingPreferencesStore.setState({ currency: 'site' })
     useSystemConfigStore.getState().setConfig({
-      currency: { ...DEFAULT_CURRENCY_CONFIG, quotaDisplayType: type },
+      currency: {
+        ...DEFAULT_CURRENCY_CONFIG,
+        baseCurrency: 'USD',
+        quotaDisplayType: type,
+      },
     })
     renderEditor()
     await userEvent.click(
@@ -780,6 +786,7 @@ it('blocks a non-finite conversion and allows saving after the amount is correct
   useSystemConfigStore.getState().setConfig({
     currency: {
       ...DEFAULT_CURRENCY_CONFIG,
+      baseCurrency: 'USD',
       quotaDisplayType: 'CNY',
       usdExchangeRate: 1e-308,
     },

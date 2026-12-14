@@ -14,6 +14,11 @@ type RequestInput struct {
 	// ImageCount is a validated billing quantity, separate from the frozen
 	// request's n. Settlement can replace it with the actual returned count.
 	ImageCount *int
+	// BillingQuantity is a validated non-token usage quantity (successful
+	// requests, document pages, billed characters, or audio seconds) used by
+	// metered unit helpers (per_1k_requests, per_1k_pages, per_10k_chars,
+	// per_audio_hour).
+	BillingQuantity *float64
 }
 
 // TokenParams holds all token dimensions passed into an Expr evaluation.
@@ -44,18 +49,56 @@ type RequestRuleTrace struct {
 type BillingUnit string
 
 const (
-	BillingUnitToken   BillingUnit = "token"
-	BillingUnitRequest BillingUnit = "request"
+	BillingUnitToken        BillingUnit = "token"
+	BillingUnitRequest      BillingUnit = "request"
+	BillingUnitPer1KReqs    BillingUnit = "per_1k_requests"
+	BillingUnitPer1KPages   BillingUnit = "per_1k_pages"
+	BillingUnitPer10KChars  BillingUnit = "per_10k_chars"
+	BillingUnitPerAudioHour BillingUnit = "per_audio_hour"
 )
+
+// IsMeteredUnit reports whether u is one of the structured non-token metered units.
+func (u BillingUnit) IsMeteredUnit() bool {
+	switch u {
+	case BillingUnitPer1KReqs, BillingUnitPer1KPages, BillingUnitPer10KChars, BillingUnitPerAudioHour:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsNonTokenUnit reports whether u bills per-request or by a non-token quantity
+// rather than per 1M tokens.
+func (u BillingUnit) IsNonTokenUnit() bool {
+	return u == BillingUnitRequest || u.IsMeteredUnit()
+}
+
+// QuantityUnitName returns the atomic quantity unit label recorded in consume logs.
+func (u BillingUnit) QuantityUnitName() string {
+	switch u {
+	case BillingUnitPer1KReqs:
+		return "request"
+	case BillingUnitPer1KPages:
+		return "page"
+	case BillingUnitPer10KChars:
+		return "char"
+	case BillingUnitPerAudioHour:
+		return "second"
+	default:
+		return ""
+	}
+}
 
 // TraceResult holds side-channel info captured while an expression runs.
 type TraceResult struct {
-	ImageCount   *int               `json:"image_count,omitempty"`
-	BillingUnit  BillingUnit        `json:"billing_unit"`
-	FixedPrice   *float64           `json:"fixed_price,omitempty"`
-	MatchedTier  string             `json:"matched_tier"`
-	RequestRules []RequestRuleTrace `json:"request_rules,omitempty"`
-	Cost         float64            `json:"cost"`
+	ImageCount      *int               `json:"image_count,omitempty"`
+	BillingUnit     BillingUnit        `json:"billing_unit"`
+	FixedPrice      *float64           `json:"fixed_price,omitempty"`
+	UnitPrice       *float64           `json:"unit_price,omitempty"`
+	BillingQuantity *float64           `json:"billing_quantity,omitempty"`
+	MatchedTier     string             `json:"matched_tier"`
+	RequestRules    []RequestRuleTrace `json:"request_rules,omitempty"`
+	Cost            float64            `json:"cost"`
 }
 
 // BillingSnapshot captures billing state at pre-consume time. Expression and
@@ -77,6 +120,8 @@ type BillingSnapshot struct {
 	EstimatedTier             string         `json:"estimated_tier"`
 	EstimatedBillingUnit      BillingUnit    `json:"estimated_billing_unit,omitempty"`
 	EstimatedFixedPrice       *float64       `json:"estimated_fixed_price,omitempty"`
+	EstimatedUnitPrice        *float64       `json:"estimated_unit_price,omitempty"`
+	EstimatedBillingQuantity  *float64       `json:"estimated_billing_quantity,omitempty"`
 	QuotaPerUnit              float64        `json:"quota_per_unit"`
 	ExprVersion               int            `json:"expr_version"`
 	TaskUsageBilling          bool           `json:"task_usage_billing,omitempty"`
@@ -92,6 +137,8 @@ type TieredResult struct {
 	ImageCount             *int               `json:"image_count,omitempty"`
 	BillingUnit            BillingUnit        `json:"billing_unit"`
 	FixedPrice             *float64           `json:"fixed_price,omitempty"`
+	UnitPrice              *float64           `json:"unit_price,omitempty"`
+	BillingQuantity        *float64           `json:"billing_quantity,omitempty"`
 	ActualQuotaBeforeGroup float64            `json:"actual_quota_before_group"`
 	ActualQuotaAfterGroup  int                `json:"actual_quota_after_group"`
 	MatchedTier            string             `json:"matched_tier"`

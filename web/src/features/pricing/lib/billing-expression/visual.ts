@@ -20,7 +20,10 @@ import { flattenBinary } from './display'
 import { compileBillingExpression } from './parser'
 import {
   TIME_FUNCTIONS,
+  isMeteredBillingUnit,
+  isNonTokenBillingUnit,
   type ExpressionNode,
+  type TierBillingUnit,
   type TimeFunction,
   type TokenVariable,
 } from './types'
@@ -48,7 +51,7 @@ export type VisualPricingNode =
       kind: 'tier'
       label: string
       prices: VisualPrice[]
-      billingUnit: 'token' | 'request'
+      billingUnit: TierBillingUnit
       fixedPrice: string
     })
   | (Origin & {
@@ -162,7 +165,7 @@ function readVisualPricing(node: ExpressionNode): VisualPricingNode | null {
   const body = node.args[1]
   if (
     body.kind === 'call' &&
-    body.name === 'fixed' &&
+    (body.name === 'fixed' || isMeteredBillingUnit(body.name)) &&
     body.args[0].kind === 'literal'
   ) {
     return {
@@ -170,7 +173,7 @@ function readVisualPricing(node: ExpressionNode): VisualPricingNode | null {
       kind: 'tier',
       label: node.args[0].value,
       prices,
-      billingUnit: 'request',
+      billingUnit: body.name === 'fixed' ? 'request' : body.name,
       fixedPrice: String(body.args[0].value),
     }
   }
@@ -386,7 +389,8 @@ function writeVisualPricing(
     }
     return `(${condition}) ? (${yes}) : (${no})`
   }
-  if (node.billingUnit === 'request') {
+  if (isNonTokenBillingUnit(node.billingUnit)) {
+    const fnName = node.billingUnit === 'request' ? 'fixed' : node.billingUnit
     const value = parseNonNegativeNumber(node.fixedPrice)
     if (value === null || !Number.isFinite(value * 1_000_000)) {
       issues.push({
@@ -402,10 +406,10 @@ function writeVisualPricing(
           ? source.slice(label.start, label.end)
           : JSON.stringify(node.label)
       const price = origin.args[1]
-      let priceText = `fixed(${node.fixedPrice})`
+      let priceText = `${fnName}(${node.fixedPrice})`
       if (
         price.kind === 'call' &&
-        price.name === 'fixed' &&
+        price.name === fnName &&
         price.args[0].kind === 'literal'
       ) {
         const amount = price.args[0]
@@ -420,7 +424,7 @@ function writeVisualPricing(
         { node: price, text: priceText },
       ])
     }
-    return `tier(${JSON.stringify(node.label)}, fixed(${node.fixedPrice}))`
+    return `tier(${JSON.stringify(node.label)}, ${fnName}(${node.fixedPrice}))`
   }
   if (node.prices.length === 0) {
     issues.push({

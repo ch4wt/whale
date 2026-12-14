@@ -7,6 +7,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
@@ -45,6 +46,7 @@ type Pricing struct {
 	SupportedEndpointTypes []constant.EndpointType              `json:"supported_endpoint_types"`
 	BillingMode            string                               `json:"billing_mode,omitempty"`
 	BillingExpr            string                               `json:"billing_expr,omitempty"`
+	BillingUnit            string                               `json:"billing_unit,omitempty"`
 	BillingUsageSchema     map[string]jsplugin.UsageFieldSchema `json:"billing_usage_schema,omitempty"`
 	BillingUsageExamples   []jsplugin.UsageExample              `json:"billing_usage_examples,omitempty"`
 	PricingVersion         string                               `json:"pricing_version,omitempty"`
@@ -374,13 +376,22 @@ func updatePricing() {
 			if expr, ok := billing_setting.GetBillingExpr(model); ok && strings.TrimSpace(expr) != "" {
 				pricing.BillingMode = billingMode
 				pricing.BillingExpr = expr
+				pricing.BillingUnit = resolvePublicBillingUnit(expr, pricing.QuotaType)
 			}
 		} else if target, resolved := ResolveTaskModelAlias(pluginGeneration, model); resolved && target.Declared != "" {
 			if tailMode := billing_setting.GetBillingMode(target.Declared); tailMode == "tiered_expr" {
 				if expr, ok := billing_setting.GetBillingExpr(target.Declared); ok && strings.TrimSpace(expr) != "" {
 					pricing.BillingMode = tailMode
 					pricing.BillingExpr = expr
+					pricing.BillingUnit = resolvePublicBillingUnit(expr, pricing.QuotaType)
 				}
+			}
+		}
+		if pricing.BillingUnit == "" {
+			if pricing.QuotaType == 1 {
+				pricing.BillingUnit = string(billingexpr.BillingUnitRequest)
+			} else {
+				pricing.BillingUnit = "per_1m_tokens"
 			}
 		}
 		usageModel := model
@@ -449,4 +460,21 @@ func updatePricing() {
 // GetSupportedEndpointMap 返回全局端点到路径的映射
 func GetSupportedEndpointMap() map[string]common.EndpointInfo {
 	return supportedEndpointMap
+}
+
+func resolvePublicBillingUnit(expr string, quotaType int) string {
+	unit, _ := billingexpr.InspectBillingUnit(expr)
+	switch unit {
+	case billingexpr.BillingUnitPer1KReqs,
+		billingexpr.BillingUnitPer1KPages,
+		billingexpr.BillingUnitPer10KChars,
+		billingexpr.BillingUnitPerAudioHour,
+		billingexpr.BillingUnitRequest:
+		return string(unit)
+	default:
+		if quotaType == 1 {
+			return string(billingexpr.BillingUnitRequest)
+		}
+		return "per_1m_tokens"
+	}
 }

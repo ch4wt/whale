@@ -9,13 +9,20 @@ import { BillingContent } from './Billing.js'
 
 type Self = { username?: string; quota?: number; used_quota?: number; request_count?: number }
 type LogRow = {
+  id?: number
   created_at: number
   model_name?: string
   prompt_tokens?: number
   completion_tokens?: number
   quota?: number
+  other?: string
 }
-type Status = { quota_per_unit?: number; usd_exchange_rate?: number; quota_display_type?: string }
+type Status = {
+  base_currency?: string
+  quota_per_unit?: number
+  usd_exchange_rate?: number
+  quota_display_type?: string
+}
 type LogPage = { items?: LogRow[]; total?: number }
 type QuotaRow = { created_at: number; quota?: number; token_used?: number; model_name?: string }
 
@@ -51,6 +58,40 @@ const IconChat = () => (
 )
 
 const formatCny = (value: number) => (value > 0 && value < 0.01 ? '<¥0.01' : `¥${value.toFixed(2)}`)
+const formatCnyDetail = (value: number) => {
+  if (!value) return '¥0.00'
+  if (Math.abs(value) < 0.01) return `¥${value.toFixed(4)}`
+  return `¥${value.toFixed(2)}`
+}
+const formatLogUsage = (row: LogRow): string => {
+  if (row.other) {
+    try {
+      const parsed = JSON.parse(row.other) as {
+        billing_quantity?: number
+        billing_quantity_unit?: string
+      }
+      if (typeof parsed.billing_quantity === 'number') {
+        const qty = parsed.billing_quantity.toLocaleString('en-US')
+        switch (parsed.billing_quantity_unit) {
+          case 'request':
+            return `${qty} 次成功请求`
+          case 'page':
+            return `${qty} 页`
+          case 'char':
+            return `${qty} 字符`
+          case 'second':
+            return `${qty} 秒音频`
+        }
+      }
+    } catch {
+      // ignore malformed other json
+    }
+  }
+  const p = row.prompt_tokens ?? 0
+  const c = row.completion_tokens ?? 0
+  if (p === 0 && c === 0) return '—'
+  return `${p.toLocaleString('en-US')} / ${c.toLocaleString('en-US')} Tokens`
+}
 
 /** 近 30 天每日消耗折线 + 柱状 */
 const Chart = ({
@@ -214,7 +255,8 @@ export const Usage = ({ billingView }: { billingView: boolean }) => {
   }, [auth])
 
   const unit = status.quota_per_unit || 500000
-  const rate = status.usd_exchange_rate || 7.3
+  const isUsdBase = status.base_currency === 'USD'
+  const rate = isUsdBase ? status.usd_exchange_rate || 7.3 : 1
   const toCny = (quota: number) => (quota / unit) * rate
 
   const days = useMemo(() => {
@@ -355,6 +397,43 @@ export const Usage = ({ billingView }: { billingView: boolean }) => {
         </div>
 
         <Chart rows={days} unit={unit} rate={rate} />
+
+        {logs.length > 0 ? (
+          <section className="pf-recent" style={{ marginTop: 24 }}>
+            <h2 className="pf-subtitle" style={{ fontSize: 15, fontWeight: 600, marginBottom: 12 }}>
+              最近调用消费明细
+            </h2>
+            <div style={{ overflowX: 'auto' }}>
+              <table className="pf-table" style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+                <thead>
+                  <tr style={{ textAlign: 'left', borderBottom: '1px solid rgba(128,128,128,0.2)' }}>
+                    <th style={{ padding: '8px 10px' }}>时间</th>
+                    <th style={{ padding: '8px 10px' }}>模型</th>
+                    <th style={{ padding: '8px 10px' }}>计量用量</th>
+                    <th style={{ padding: '8px 10px', textAlign: 'right' }}>费用 (CNY)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {logs.slice(0, 20).map((row, idx) => (
+                    <tr
+                      key={row.id ?? `${row.created_at}-${idx}`}
+                      style={{ borderBottom: '1px solid rgba(128,128,128,0.1)' }}
+                    >
+                      <td style={{ padding: '8px 10px', whiteSpace: 'nowrap' }}>
+                        {new Date(row.created_at * 1000).toLocaleString('zh-CN')}
+                      </td>
+                      <td style={{ padding: '8px 10px' }}>{row.model_name || '—'}</td>
+                      <td style={{ padding: '8px 10px' }}>{formatLogUsage(row)}</td>
+                      <td style={{ padding: '8px 10px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                        {formatCnyDetail(toCny(row.quota ?? 0))}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        ) : null}
       </main>
       )}
 

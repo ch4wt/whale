@@ -20,6 +20,7 @@ For commercial licensing, please contact support@quantumnous.com
  * Type definitions for usage logs
  */
 import type { RequestRuleTrace } from '@/features/pricing/lib/billing-expr'
+import type { TierBillingUnit } from '@/features/pricing/lib/billing-expression/types'
 import type { PolicyEvent } from '@/features/system-settings/request-policies/api'
 
 import type { UsageLog } from './data/schema'
@@ -112,6 +113,7 @@ export interface ToolSurchargeItem {
   name: string
   count: number
   price: number
+  source?: 'server' | 'direct'
 }
 
 export interface LogOtherData {
@@ -220,8 +222,12 @@ export interface LogOtherData {
   // expression; the matched tier and request-rule traces come from the actual
   // settlement run.
   billing_mode?: string
-  billing_unit?: 'token' | 'request'
+  billing_unit?: TierBillingUnit
   fixed_price?: number
+  unit_price?: number
+  billing_quantity?: number
+  billing_quantity_unit?: 'request' | 'page' | 'char' | 'second'
+  tool_call_source?: 'server' | 'direct'
   image_count?: number
   expr_b64?: string
   matched_tier?: string

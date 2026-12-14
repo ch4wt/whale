@@ -26,6 +26,7 @@ import {
   type BillingSimulationContext,
   type CompiledBillingExpression,
   type ExpressionNode,
+  type TierBillingUnit,
   type TimeFunction,
 } from './types'
 
@@ -180,7 +181,7 @@ export function timeInBillingZone(
 class BillingRuntime {
   readonly requestRules: BillingRequestRule[]
   matchedTier = ''
-  billingUnit: 'token' | 'request' = 'token'
+  billingUnit: TierBillingUnit = 'token'
   fixedPrice?: number
   private readonly now: Date
   private readonly timeValues = new Map<string, Record<TimeFunction, number>>()
@@ -427,6 +428,34 @@ class BillingRuntime {
         this.billingUnit = 'request'
         this.fixedPrice = amount
         return { value: amount * 1_000_000 }
+      }
+      case 'per_1k_requests': {
+        const amount = this.numeric(args[0]).value
+        const qty = this.context.billingQuantity ?? 1
+        this.billingUnit = 'per_1k_requests'
+        this.fixedPrice = amount
+        return { value: (qty * amount * 1_000_000) / 1000 }
+      }
+      case 'per_1k_pages': {
+        const amount = this.numeric(args[0]).value
+        const qty = this.context.billingQuantity ?? 1000
+        this.billingUnit = 'per_1k_pages'
+        this.fixedPrice = amount
+        return { value: (qty * amount * 1_000_000) / 1000 }
+      }
+      case 'per_10k_chars': {
+        const amount = this.numeric(args[0]).value
+        const qty = this.context.billingQuantity ?? 10000
+        this.billingUnit = 'per_10k_chars'
+        this.fixedPrice = amount
+        return { value: (qty * amount * 1_000_000) / 10000 }
+      }
+      case 'per_audio_hour': {
+        const amount = this.numeric(args[0]).value
+        const qty = this.context.billingQuantity ?? 3600
+        this.billingUnit = 'per_audio_hour'
+        this.fixedPrice = amount
+        return { value: (qty * amount * 1_000_000) / 3600 }
       }
       case 'tier': {
         const name = this.string(args[0])

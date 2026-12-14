@@ -22,8 +22,10 @@ import { evaluateBillingCondition } from './runtime'
 import {
   TIME_FUNCTIONS,
   expressionDependencies,
+  isMeteredBillingUnit,
   type ExpressionNode,
   type CompiledBillingExpression,
+  type TierBillingUnit,
   type TokenVariable,
 } from './types'
 
@@ -35,7 +37,7 @@ export type TokenTierCondition = {
 export type TokenTier = {
   conditionText?: string
   imageCount?: boolean
-  billingUnit?: 'token' | 'request'
+  billingUnit?: TierBillingUnit
   fixedPrice?: number
   label: string
   conditions: TokenTierCondition[]
@@ -115,7 +117,7 @@ function tokenTier(
   const body = node.args[1]
   if (
     body.kind === 'call' &&
-    body.name === 'fixed' &&
+    (body.name === 'fixed' || isMeteredBillingUnit(body.name)) &&
     body.args[0].kind === 'literal' &&
     typeof body.args[0].value === 'number'
   ) {
@@ -123,7 +125,7 @@ function tokenTier(
       label: node.args[0].value,
       conditions,
       prices,
-      billingUnit: 'request',
+      billingUnit: body.name === 'fixed' ? 'request' : body.name,
       fixedPrice: body.args[0].value,
     }
   }

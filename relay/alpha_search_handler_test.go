@@ -120,16 +120,16 @@ func TestDeepSeekToolsHelper(t *testing.T) {
 		refunded                   bool
 	}{
 		{name: "search with results", path: search, body: `{"query":"deepseek","count":2,"future_field":{"nested":true}}`,
-			response: results, channelType: constant.ChannelTypeDeepSeek, status: http.StatusOK, settled: []int{375}},
+			response: results, channelType: constant.ChannelTypeDeepSeek, status: http.StatusOK, settled: []int{2500}},
 		{name: "search without results", path: search, body: `{"query":"site:none.invalid deepseek"}`,
 			response: `{"results":[]}`, channelType: constant.ChannelTypeDeepSeek, status: http.StatusOK, refunded: true},
 		{name: "fetch with page content", path: fetch, body: `{"url":"https://example.com/"}`,
-			response: `{"title":"Example Domain","content":"# Example Domain"}`, channelType: constant.ChannelTypeDeepSeek, status: http.StatusOK, settled: []int{375}},
+			response: `{"title":"Example Domain","content":"# Example Domain"}`, channelType: constant.ChannelTypeDeepSeek, status: http.StatusOK, settled: []int{2500}},
 		{name: "fetch failure keeps its status", path: fetch, body: `{"url":"https://example.com/missing"}`,
 			response:    `{"error":{"message":"failed to fetch URL","type":"not_found_error","param":null,"code":"invalid_request_error"}}`,
 			channelType: constant.ChannelTypeDeepSeek, status: http.StatusNotFound},
 		{name: "search through a New API channel", path: search, body: `{"query":"deepseek"}`,
-			response: results, channelType: constant.ChannelTypeNewAPI, status: http.StatusOK, settled: []int{375}},
+			response: results, channelType: constant.ChannelTypeNewAPI, status: http.StatusOK, settled: []int{2500}},
 		{name: "channel without the endpoint", path: search, body: `{"query":"deepseek"}`, channelType: constant.ChannelTypeOpenAI},
 	}
 	for _, tc := range tests {
@@ -247,14 +247,14 @@ func TestDeepSeekToolsASRHelper(t *testing.T) {
 				channelType: constant.ChannelTypeDeepSeek,
 				status:      http.StatusOK,
 				response:    `{"request_id":"req_1","text":"你好世界","duration_ms":3200}`,
-				settled:     []int{64},
+				settled:     []int{217},
 			},
 			{
 				name:        "relay via New API channel",
 				channelType: constant.ChannelTypeNewAPI,
 				status:      http.StatusOK,
 				response:    `{"request_id":"req_2","text":"hello","duration_ms":1000}`,
-				settled:     []int{16},
+				settled:     []int{54},
 			},
 			{
 				name:        "negative upstream duration_ms clamps to 0 and refunds",
@@ -268,7 +268,7 @@ func TestDeepSeekToolsASRHelper(t *testing.T) {
 				channelType: constant.ChannelTypeDeepSeek,
 				status:      http.StatusOK,
 				response:    `{"request_id":"req_4","text":"long","duration_ms":999999999}`,
-				settled:     []int{1933},
+				settled:     []int{6500},
 			},
 			{
 				name:        "upstream error preserves status without settlement",
@@ -314,7 +314,8 @@ func TestDeepSeekToolsASRHelper(t *testing.T) {
 				require.NoError(t, err)
 				tokens, err := service.CountRequestToken(c, request.GetTokenCountMeta(), info)
 				require.NoError(t, err)
-				assert.Equal(t, 4, tokens)
+				assert.Equal(t, 0, tokens)
+				info.SetBillingQuantity(4)
 				_, err = helper.ModelPriceHelper(c, info, tokens, request.GetTokenCountMeta())
 				require.NoError(t, err)
 
@@ -414,27 +415,27 @@ func TestDeepSeekToolsTTSHelper(t *testing.T) {
 				name:        "streams pcm audio and settles billed chars (Han=2)",
 				channelType: constant.ChannelTypeDeepSeek,
 				body:        `{"text":"你好hi","voice_id":"stella","format":"pcm","filter_markdown":true}`,
-				wantTokens:  6,
+				wantTokens:  0,
 				status:      http.StatusOK,
 				contentType: "audio/pcm",
 				response:    pcmSample,
-				settled:     []int{135},
+				settled:     []int{450},
 			},
 			{
 				name:        "relay via New API channel",
 				channelType: constant.ChannelTypeNewAPI,
 				body:        `{"text":"hello","voice_id":"tide","format":"pcm"}`,
-				wantTokens:  5,
+				wantTokens:  0,
 				status:      http.StatusOK,
 				contentType: "audio/pcm",
 				response:    pcmSample,
-				settled:     []int{113},
+				settled:     []int{375},
 			},
 			{
 				name:        "empty upstream audio refunds reservation",
 				channelType: constant.ChannelTypeDeepSeek,
 				body:        `{"text":"hello"}`,
-				wantTokens:  5,
+				wantTokens:  0,
 				status:      http.StatusOK,
 				contentType: "audio/pcm",
 				response:    nil,
@@ -444,7 +445,7 @@ func TestDeepSeekToolsTTSHelper(t *testing.T) {
 				name:        "upstream 400 error preserves status without settlement",
 				channelType: constant.ChannelTypeDeepSeek,
 				body:        "{\"text\":\"```code```\"}",
-				wantTokens:  10,
+				wantTokens:  0,
 				status:      http.StatusBadRequest,
 				contentType: "application/json",
 				response:    []byte(`{"error":{"message":"no readable text","type":"invalid_request_error"}}`),
@@ -453,7 +454,7 @@ func TestDeepSeekToolsTTSHelper(t *testing.T) {
 				name:        "unsupported channel fails retryably without sending",
 				channelType: constant.ChannelTypeOpenAI,
 				body:        `{"text":"hello"}`,
-				wantTokens:  5,
+				wantTokens:  0,
 			},
 		}
 

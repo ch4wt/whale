@@ -382,7 +382,7 @@ func TestChannelTestDeepSeekToolsEndToEnd(t *testing.T) {
 		wantPrompt     int
 	}{
 		{
-			name:         "search auto-detect settles 375 quota",
+			name:         "search auto-detect settles 2500 quota",
 			channelType:  constant.ChannelTypeDeepSeek,
 			model:        constant.DeepSeekSearchModel,
 			respStatus:   http.StatusOK,
@@ -390,7 +390,7 @@ func TestChannelTestDeepSeekToolsEndToEnd(t *testing.T) {
 			respBody:     []byte(`{"results":[{"title":"DeepSeek","url":"https://deepseek.com/"}]}`),
 			wantPath:     "/v1/tools/search",
 			wantJSONBody: `{"query":"deepseek","count":1}`,
-			wantQuota:    375,
+			wantQuota:    2500,
 		},
 		{
 			name:         "search empty results succeeds with 0 quota",
@@ -405,7 +405,7 @@ func TestChannelTestDeepSeekToolsEndToEnd(t *testing.T) {
 			wantQuota:    0,
 		},
 		{
-			name:         "fetch explicit endpoint settles 375 quota",
+			name:         "fetch explicit endpoint settles 2500 quota",
 			channelType:  constant.ChannelTypeNewAPI,
 			model:        constant.DeepSeekFetchModel,
 			endpointType: string(constant.EndpointTypeDeepSeekToolsFetch),
@@ -414,7 +414,7 @@ func TestChannelTestDeepSeekToolsEndToEnd(t *testing.T) {
 			respBody:     []byte(`{"title":"Example","content":"# Example"}`),
 			wantPath:     "/v1/tools/fetch",
 			wantJSONBody: `{"url":"https://example.com/"}`,
-			wantQuota:    375,
+			wantQuota:    2500,
 		},
 		{
 			name:          "asr auto-detect uploads multipart wav and bills duration_ms",
@@ -425,8 +425,8 @@ func TestChannelTestDeepSeekToolsEndToEnd(t *testing.T) {
 			respBody:      []byte(`{"request_id":"req_1","text":"","duration_ms":500}`),
 			wantPath:      "/v1/tools/asr",
 			wantMultipart: true,
-			wantQuota:     16,
-			wantPrompt:    1,
+			wantQuota:     54,
+			wantPrompt:    0,
 		},
 		{
 			name:         "tts auto-detect handles binary pcm even with stream toggled on",
@@ -438,8 +438,8 @@ func TestChannelTestDeepSeekToolsEndToEnd(t *testing.T) {
 			respBody:     pcmPayload,
 			wantPath:     "/v1/tools/tts",
 			wantJSONBody: `{"text":"hi","voice_id":"stella","format":"pcm"}`,
-			wantQuota:    45,
-			wantPrompt:   2,
+			wantQuota:    150,
+			wantPrompt:   0,
 		},
 		{
 			name:          "tts upstream 400 returns error",

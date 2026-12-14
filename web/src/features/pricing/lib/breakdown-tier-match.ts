@@ -21,6 +21,10 @@ import {
   type ParsedTaskTier,
   type ParsedTier,
 } from './billing-expr'
+import {
+  isNonTokenBillingUnit,
+  type TierBillingUnit,
+} from './billing-expression/types'
 
 type BreakdownMatchTier = ParsedTier | ParsedTaskTier
 
@@ -44,13 +48,13 @@ export function isBreakdownTierMatched(
   tiers: readonly BreakdownMatchTier[],
   matchedTierLabel?: string | null,
   usageFacts?: Record<string, string | number>,
-  billingUnit?: 'token' | 'request',
+  billingUnit?: TierBillingUnit,
   fixedPrice?: number
 ): boolean {
   if (!('unitPrices' in tier) && billingUnit) {
     if ((tier.billingUnit ?? 'token') !== billingUnit) return false
     if (
-      billingUnit === 'request' &&
+      isNonTokenBillingUnit(billingUnit) &&
       fixedPrice !== undefined &&
       tier.fixedPrice !== fixedPrice
     ) {

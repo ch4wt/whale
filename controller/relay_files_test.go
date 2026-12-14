@@ -394,7 +394,7 @@ func TestRelayFilesOCRBillingEndToEnd(t *testing.T) {
 		Status:         common.TokenStatusEnabled,
 		Name:           "token-a",
 		UnlimitedQuota: false,
-		RemainQuota:    10000,
+		RemainQuota:    20000,
 		ExpiredTime:    -1,
 	}
 	require.NoError(t, model.DB.Create(tokenA).Error)
@@ -441,28 +441,29 @@ func TestRelayFilesOCRBillingEndToEnd(t *testing.T) {
 		nextRespBody = []byte(`{"id":"file-ocr-pdf-4","type":"file","filename":"doc.pdf","size_bytes":256}`)
 		t.Cleanup(func() { service.DeleteFileChannelBinding("file-ocr-pdf-4") })
 
-		// 4 pages * $225/1M * 500,000 = 450 quota
+		// 4 pages * ¥1.5/1K pages * 500,000 = 3,000 quota
 		w := uploadReq(tokenA.Key, "rich_layout_recognition", "doc.pdf", buildTestPDF(4))
 		require.Equal(t, http.StatusOK, w.Code)
 
 		var gotUserA model.User
 		require.NoError(t, model.DB.First(&gotUserA, userA.Id).Error)
-		assert.Equal(t, 50000-450, gotUserA.Quota)
-		assert.Equal(t, 450, gotUserA.UsedQuota)
+		assert.Equal(t, 50000-3000, gotUserA.Quota)
+		assert.Equal(t, 3000, gotUserA.UsedQuota)
 		assert.Equal(t, 1, gotUserA.RequestCount)
 
 		var gotTokenA model.Token
 		require.NoError(t, model.DB.First(&gotTokenA, tokenA.Id).Error)
-		assert.Equal(t, 10000-450, gotTokenA.RemainQuota)
+		assert.Equal(t, 20000-3000, gotTokenA.RemainQuota)
 
 		var logs []model.Log
 		require.NoError(t, model.DB.Where("user_id = ? AND type = ?", userA.Id, model.LogTypeConsume).Find(&logs).Error)
 		require.Len(t, logs, 1)
 		assert.Equal(t, constant.DeepSeekFilesOCRModel, logs[0].ModelName)
-		assert.Equal(t, 4, logs[0].PromptTokens)
-		assert.Equal(t, 450, logs[0].Quota)
+		assert.Equal(t, 0, logs[0].PromptTokens)
+		assert.Contains(t, logs[0].Other, `"billing_quantity":4`)
+		assert.Equal(t, 3000, logs[0].Quota)
 
-		// User B uploads 7-page DOCX (7 * 112.5 -> 788 quota) and 3-slide PPTX (3 * 112.5 -> 338 quota).
+		// User B uploads 7-page DOCX (5,250 quota) and 3-slide PPTX (2,250 quota).
 		docx := buildTestOfficeZip(t, map[string][]byte{
 			"docProps/app.xml":  []byte(`<?xml version="1.0"?><Properties><Pages>7</Pages></Properties>`),
 			"word/document.xml": []byte(`<w:document/>`),
@@ -503,7 +504,7 @@ func TestRelayFilesOCRBillingEndToEnd(t *testing.T) {
 
 		var gotUserB model.User
 		require.NoError(t, model.DB.First(&gotUserB, userB.Id).Error)
-		expectedB := 788 + 338 + 113
+		expectedB := 5250 + 2250 + 750
 		assert.Equal(t, 50000-expectedB, gotUserB.Quota)
 		assert.Equal(t, expectedB, gotUserB.UsedQuota)
 		assert.Equal(t, 3, gotUserB.RequestCount)
@@ -551,10 +552,10 @@ func TestRelayFilesOCRBillingEndToEnd(t *testing.T) {
 		w := uploadReq(tokenA.Key, "rich_layout_recognition", "override.pdf", buildTestPDF(2))
 		require.Equal(t, http.StatusOK, w.Code)
 
-		// Settled at 10 pages = 1125 quota despite 2-page pre-consume.
+		// Settled at 10 pages = 7,500 quota (¥0.015) despite 2-page pre-consume.
 		var afterUser model.User
 		require.NoError(t, model.DB.First(&afterUser, userA.Id).Error)
-		assert.Equal(t, beforeUser.Quota-1125, afterUser.Quota)
+		assert.Equal(t, beforeUser.Quota-7500, afterUser.Quota)
 
 		// Oversized forged page count fails validation with 400 without calling upstream.
 		beforeCalls := upstreamCalls

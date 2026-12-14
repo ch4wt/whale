@@ -67,9 +67,9 @@ import {
   type ModelPricingPluginVariant,
 } from '@/features/model-pricing/api'
 import {
+  getBasePricingCurrency,
   getSitePricingCurrency,
   isValidPricingCurrency,
-  USD_PRICING_CURRENCY,
 } from '@/features/model-pricing/currency'
 import { pricingFromDraft, pricingRow } from '@/features/model-pricing/pricing'
 import { PricingAmountInput } from '@/features/model-pricing/pricing-amount-input'
@@ -211,6 +211,10 @@ export const ModelPricingEditorPanel = forwardRef<
   const formElementRef = useRef<HTMLFormElement>(null)
   const currencyConfig = useSystemConfigStore((state) => state.config.currency)
   const preference = usePricingPreferencesStore((state) => state.currency)
+  const baseCurrency = useMemo(
+    () => getBasePricingCurrency(currencyConfig),
+    [currencyConfig]
+  )
   const siteCurrency = useMemo(
     () => getSitePricingCurrency(currencyConfig),
     [currencyConfig]
@@ -218,7 +222,7 @@ export const ModelPricingEditorPanel = forwardRef<
   const currency =
     preference === 'site' && isValidPricingCurrency(siteCurrency)
       ? siteCurrency
-      : USD_PRICING_CURRENCY
+      : baseCurrency
   const [pricingMode, setPricingMode] = useState<PricingMode>('tiered_expr')
   const [promptPrice, setPromptPrice] = useState('')
   const [lanePrices, setLanePrices] = useState<Record<LaneKey, string>>({

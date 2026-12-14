@@ -46,9 +46,9 @@ import {
   type ModelPricingEntry,
 } from './api'
 import {
+  getBasePricingCurrency,
   getSitePricingCurrency,
   isValidPricingCurrency,
-  USD_PRICING_CURRENCY,
 } from './currency'
 import { modelPricingDisplay, pricingFromDraft, pricingRow } from './pricing'
 
@@ -130,11 +130,12 @@ export function ModelPricingPanel(props: {
   }
   if (!editData || !entry) return <LoadingState />
   const effectivePricing = modelPricingDisplay(entry)
+  const baseCurrency = getBasePricingCurrency(currencyConfig)
   const siteCurrency = getSitePricingCurrency(currencyConfig)
   const currency =
     currencyPreference === 'site' && isValidPricingCurrency(siteCurrency)
       ? siteCurrency
-      : USD_PRICING_CURRENCY
+      : baseCurrency
   const current = pricingRow(entry.model_name, entry.effective)
   const currentLanes = createInitialLaneState(current)
   const details = buildPreviewRows(

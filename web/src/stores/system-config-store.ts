@@ -23,18 +23,22 @@ import { DEFAULT_SYSTEM_NAME, DEFAULT_LOGO } from '@/lib/constants'
 
 export type CurrencyDisplayType = 'USD' | 'CNY' | 'TOKENS' | 'CUSTOM'
 
+export type BaseCurrencyType = 'CNY' | 'USD'
+
 export interface CurrencyConfig {
   /** Whether to render quota values as currency instead of raw units */
   displayInCurrency: boolean
+  /** Underlying base currency anchored to 1 * quotaPerUnit in the backend DB */
+  baseCurrency?: BaseCurrencyType
   /** Currency presentation strategy configured by the admin */
   quotaDisplayType: CurrencyDisplayType
-  /** Number of quota units that equal one USD */
+  /** Number of quota units that equal one base currency unit (¥1.00 under CNY base) */
   quotaPerUnit: number
-  /** Exchange rate from USD to the configured local currency */
+  /** Exchange rate from USD to CNY (1 USD = X CNY) */
   usdExchangeRate: number
   /** Custom currency symbol configured by the admin (used when type === CUSTOM) */
   customCurrencySymbol: string
-  /** Exchange rate from USD to the custom currency (used when type === CUSTOM) */
+  /** Exchange rate from base currency to the custom currency (used when type === CUSTOM) */
   customCurrencyExchangeRate: number
 }
 
@@ -49,9 +53,10 @@ export interface SystemConfig {
 
 export const DEFAULT_CURRENCY_CONFIG: CurrencyConfig = {
   displayInCurrency: true,
-  quotaDisplayType: 'USD',
+  baseCurrency: 'CNY',
+  quotaDisplayType: 'CNY',
   quotaPerUnit: 500000,
-  usdExchangeRate: 1,
+  usdExchangeRate: 7.3,
   customCurrencySymbol: '¤',
   customCurrencyExchangeRate: 1,
 }

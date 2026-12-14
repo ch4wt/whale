@@ -12,7 +12,7 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// Tool call prices ($/1K calls, admin-configurable)
+// Tool call prices (CNY/1K calls, admin-configurable)
 // DB key: tool_price_setting.prices
 //
 // Key format:
@@ -23,18 +23,20 @@ import (
 // operator values. Lookup uses the longest model prefix before the tool
 // default, and a matched numeric zero is terminal.
 //
-// Built-in keys are written in the vendor's list currency.
+// All built-in tool prices are denominated in CNY per 1K calls: CNY-native
+// vendor prices (DeepSeek, Zhipu, Alibaba) use official CNY prices; USD-listed
+// vendor prices (OpenAI, Google, Azure, xAI) are converted via DefaultUSDToCNYRate.
 // ---------------------------------------------------------------------------
 
 const ToolPriceOptionKey = "tool_price_setting.prices"
 
 const (
-	defaultWebSearchToolPrice        = 10.0
-	defaultWebSearchPreviewToolPrice = 10.0
-	defaultFileSearchToolPrice       = 2.5
-	defaultGoogleSearchToolPrice     = 14.0
-	defaultImageGenerationToolPrice  = 150.0
-	defaultSearchPreviewModelPrice   = 25.0
+	defaultWebSearchToolPrice        = 10.0 * DefaultUSDToCNYRate
+	defaultWebSearchPreviewToolPrice = 10.0 * DefaultUSDToCNYRate
+	defaultFileSearchToolPrice       = 2.5 * DefaultUSDToCNYRate
+	defaultGoogleSearchToolPrice     = 14.0 * DefaultUSDToCNYRate
+	defaultImageGenerationToolPrice  = 150.0 * DefaultUSDToCNYRate
+	defaultSearchPreviewModelPrice   = 25.0 * DefaultUSDToCNYRate
 )
 
 // seedHardcodedToolPrices injects compile-time built-in fallbacks (tool
@@ -59,20 +61,13 @@ func seedHardcodedToolPrices(prices map[string]float64) {
 	prices["google_search:gemini-2.5*"] = 0
 	prices["google_search:gemini-2.0*"] = 0
 	prices["google_search:gemini-1.5*"] = 0
-	prices["google_search_grounded_prompt:gemini-2.5*"] = 35
-	prices["google_search_grounded_prompt:gemini-2.0*"] = 35
-	prices["google_search_grounded_prompt:gemini-1.5*"] = 35
+	prices["google_search_grounded_prompt:gemini-2.5*"] = 35 * DefaultUSDToCNYRate
+	prices["google_search_grounded_prompt:gemini-2.0*"] = 35 * DefaultUSDToCNYRate
+	prices["google_search_grounded_prompt:gemini-1.5*"] = 35 * DefaultUSDToCNYRate
 
-	// Vendor search tiers, verbatim in the vendor's list currency per 1K
-	// calls. CNY: Zhipu search engines, 0.01/0.03/0.05 CNY per call
-	// (https://docs.bigmodel.cn/cn/guide/tools/web-search), and Alibaba Model
-	// Studio search strategies at Beijing prices
-	// (https://help.aliyun.com/zh/model-studio/web-search); the Singapore
-	// agent price (73.392381 CNY) is set by the operator. USD: Azure
-	// Responses web search, billed as Bing transactions at $14 per 1,000
-	// (https://www.microsoft.com/en-us/bing/apis), and xAI web search $5 per
-	// 1K calls, x_search $5 per 1K posts and $10 per 1K profiles
-	// (https://docs.x.ai/developers/pricing).
+	// Vendor search tiers in CNY per 1K calls: Zhipu & Alibaba use official CNY
+	// prices directly; Azure Bing ($14/1K) and xAI ($5/$10/1K) are converted
+	// from USD via DefaultUSDToCNYRate (7.3).
 	prices["search_std"] = 10
 	prices["search_pro"] = 30
 	prices["search_pro_sogou"] = 50
@@ -81,18 +76,17 @@ func seedHardcodedToolPrices(prices map[string]float64) {
 	prices["search_strategy_max"] = 4
 	prices["search_strategy_agent"] = 4
 	prices["search_strategy_agent_max"] = 4
-	prices["bing_web_search"] = 14
-	prices["web_search:grok*"] = 5
-	prices["x_search_posts"] = 5
-	prices["x_search_profiles"] = 10
+	prices["bing_web_search"] = 14 * DefaultUSDToCNYRate
+	prices["web_search:grok*"] = 5 * DefaultUSDToCNYRate
+	prices["x_search_posts"] = 5 * DefaultUSDToCNYRate
+	prices["x_search_profiles"] = 10 * DefaultUSDToCNYRate
 
-	// DeepSeek Search and Fetch APIs, $0.75 per 1,000 successful requests
-	// each (https://api-docs.deepseek.com/quick_start/pricing), for the
-	// searches and page fetches DeepSeek runs server-side for Claude Code and
-	// Codex traffic. /v1/tools/search and /v1/tools/fetch bill through the
+	// DeepSeek server-side Search and Fetch APIs: ¥5 per 1,000 successful
+	// requests (https://api-docs.deepseek.com/zh-cn/quick_start/pricing/).
+	// Standalone /v1/tools/search and /v1/tools/fetch bill through the
 	// deepseek-search and deepseek-fetch model prices instead.
-	prices["deepseek_search"] = 0.75
-	prices["deepseek_fetch"] = 0.75
+	prices["deepseek_search"] = 5
+	prices["deepseek_fetch"] = 5
 }
 
 // ToolPriceSetting is managed by config.GlobalConfig.Register.
@@ -300,12 +294,12 @@ func DeleteToolPriceForTest(name string) {
 // ---------------------------------------------------------------------------
 
 const (
-	Gemini25FlashPreviewInputAudioPrice     = 1.00
-	Gemini25FlashProductionInputAudioPrice  = 1.00
-	Gemini25FlashLitePreviewInputAudioPrice = 0.50
-	Gemini25FlashNativeAudioInputAudioPrice = 3.00
-	Gemini20FlashInputAudioPrice            = 0.70
-	GeminiRoboticsER15InputAudioPrice       = 1.00
+	Gemini25FlashPreviewInputAudioPrice     = 1.00 * DefaultUSDToCNYRate
+	Gemini25FlashProductionInputAudioPrice  = 1.00 * DefaultUSDToCNYRate
+	Gemini25FlashLitePreviewInputAudioPrice = 0.50 * DefaultUSDToCNYRate
+	Gemini25FlashNativeAudioInputAudioPrice = 3.00 * DefaultUSDToCNYRate
+	Gemini20FlashInputAudioPrice            = 0.70 * DefaultUSDToCNYRate
+	GeminiRoboticsER15InputAudioPrice       = 1.00 * DefaultUSDToCNYRate
 )
 
 func GetGeminiInputAudioPricePerMillionTokens(modelName string) float64 {

@@ -2,8 +2,10 @@ package operation_setting
 
 import "github.com/QuantumNous/new-api/setting/config"
 
-// 额度展示类型
+// 额度展示类型与系统计价基准
 const (
+	BaseCurrencyCNY        = "CNY"
+	DefaultUSDToCNYRate    = 7.3
 	QuotaDisplayTypeUSD    = "USD"
 	QuotaDisplayTypeCNY    = "CNY"
 	QuotaDisplayTypeTokens = "TOKENS"
@@ -27,7 +29,7 @@ var generalSetting = GeneralSetting{
 	DocsLink:                   "https://docs.newapi.pro",
 	PingIntervalEnabled:        false,
 	PingIntervalSeconds:        60,
-	QuotaDisplayType:           QuotaDisplayTypeUSD,
+	QuotaDisplayType:           QuotaDisplayTypeCNY,
 	CustomCurrencySymbol:       "¤",
 	CustomCurrencyExchangeRate: 1.0,
 }
@@ -70,6 +72,27 @@ func GetCurrencySymbol() string {
 		return "¤"
 	default:
 		return ""
+	}
+}
+
+// GetBaseToDisplayRate returns the multiplier from the system's CNY base
+// (¥1.00 = QuotaPerUnit) to the active display currency.
+func GetBaseToDisplayRate(usdToCny float64) float64 {
+	switch generalSetting.QuotaDisplayType {
+	case QuotaDisplayTypeCNY:
+		return 1
+	case QuotaDisplayTypeUSD:
+		if usdToCny <= 0 {
+			usdToCny = DefaultUSDToCNYRate
+		}
+		return 1 / usdToCny
+	case QuotaDisplayTypeCustom:
+		if generalSetting.CustomCurrencyExchangeRate > 0 {
+			return generalSetting.CustomCurrencyExchangeRate
+		}
+		return 1
+	default:
+		return 1
 	}
 }
 

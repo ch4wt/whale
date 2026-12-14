@@ -22,10 +22,13 @@ import (
 )
 
 // ToolSurchargeItem is one billable tool-call line for consume logs.
+// Source distinguishes server-side tool invocations ("server", triggered inside
+// an LLM request) from standalone direct API calls ("direct").
 type ToolSurchargeItem struct {
-	Name  string  `json:"name"`
-	Count int     `json:"count"`
-	Price float64 `json:"price"`
+	Name   string  `json:"name"`
+	Count  int     `json:"count"`
+	Price  float64 `json:"price"`
+	Source string  `json:"source,omitempty"`
 }
 
 func appendToolSurchargeLogInfo(other *model.LogOther, items []ToolSurchargeItem) {
@@ -113,9 +116,10 @@ func collectToolSurchargeItem(items []ToolSurchargeItem, name string, count int,
 		return items
 	}
 	return append(items, ToolSurchargeItem{
-		Name:  name,
-		Count: count,
-		Price: price,
+		Name:   name,
+		Count:  count,
+		Price:  price,
+		Source: "server",
 	})
 }
 
@@ -500,6 +504,9 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		other.SetPublic("image_output", summary.ImageTokens)
 	}
 	appendToolSurchargeLogInfo(other, summary.ToolSurchargeItems)
+	if relayInfo != nil && (relayInfo.RelayMode == relayconstant.RelayModeToolsSearch || relayInfo.RelayMode == relayconstant.RelayModeToolsFetch) {
+		other.SetPublic("tool_call_source", "direct")
+	}
 	if summary.AudioInputPrice > 0 && summary.AudioTokens > 0 {
 		other.SetPublic("audio_input_seperate_price", true)
 		other.SetPublic("audio_input_token_count", summary.AudioTokens)

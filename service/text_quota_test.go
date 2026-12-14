@@ -1136,8 +1136,8 @@ func TestComposeTieredTextQuotaKeepsToolCallSurcharges(t *testing.T) {
 		ActualQuotaAfterGroup:  1000,
 	})
 
-	require.Equal(t, int64(13000), summary.ToolCallSurchargeQuota.Round(0).IntPart())
-	require.Equal(t, 14000, quota)
+	require.Equal(t, int64(60250), summary.ToolCallSurchargeQuota.Round(0).IntPart())
+	require.Equal(t, 61250, quota)
 }
 
 func TestComposeTieredTextQuotaFallbackKeepsToolCallSurcharges(t *testing.T) {
@@ -1174,8 +1174,8 @@ func TestComposeTieredTextQuotaFallbackKeepsToolCallSurcharges(t *testing.T) {
 	summary := calculateTextQuotaSummary(ctx, relayInfo, usage)
 	quota := composeTieredTextQuota(relayInfo, summary, 1250, nil)
 
-	require.Equal(t, int64(12500), summary.ToolCallSurchargeQuota.Round(0).IntPart())
-	require.Equal(t, 13750, quota)
+	require.Equal(t, int64(91250), summary.ToolCallSurchargeQuota.Round(0).IntPart())
+	require.Equal(t, 92500, quota)
 }
 
 func TestComposeTieredTextQuotaErrorFallbackUsesPreConsumedQuota(t *testing.T) {
@@ -1217,8 +1217,8 @@ func TestComposeTieredTextQuotaErrorFallbackUsesPreConsumedQuota(t *testing.T) {
 	preConsumedFallback := 2000
 	quota := composeTieredTextQuota(relayInfo, summary, preConsumedFallback, nil)
 
-	require.Equal(t, int64(12500), summary.ToolCallSurchargeQuota.Round(0).IntPart())
-	require.Equal(t, 14500, quota)
+	require.Equal(t, int64(91250), summary.ToolCallSurchargeQuota.Round(0).IntPart())
+	require.Equal(t, 93250, quota)
 }
 
 // TestTryTieredSettleRecordsClampOnOverflow guards that an oversized tiered
@@ -1323,15 +1323,17 @@ func TestCalculateTextToolCallSurchargeGeneralizedBuiltInTools(t *testing.T) {
 	}
 
 	surcharge := calculateTextToolCallSurcharge(ctx, relayInfo, summary)
-	expected := decimal.NewFromFloat((10.0*2 + 5.0*3) / 1000).Mul(decimal.NewFromFloat(common.QuotaPerUnit))
+	expected := decimal.NewFromFloat((73.0*2 + 5.0*3) / 1000).Mul(decimal.NewFromFloat(common.QuotaPerUnit))
 	assert.True(t, expected.Equal(surcharge), "got %s want %s", surcharge, expected)
 	require.Len(t, summary.ToolSurchargeItems, 2)
 	assert.Equal(t, "my_fn", summary.ToolSurchargeItems[0].Name)
 	assert.Equal(t, 3, summary.ToolSurchargeItems[0].Count)
 	assert.Equal(t, 5.0, summary.ToolSurchargeItems[0].Price)
+	assert.Equal(t, "server", summary.ToolSurchargeItems[0].Source)
 	assert.Equal(t, dto.BuildInToolWebSearchPreview, summary.ToolSurchargeItems[1].Name)
 	assert.Equal(t, 2, summary.ToolSurchargeItems[1].Count)
-	assert.Equal(t, 10.0, summary.ToolSurchargeItems[1].Price)
+	assert.Equal(t, 73.0, summary.ToolSurchargeItems[1].Price)
+	assert.Equal(t, "server", summary.ToolSurchargeItems[1].Source)
 }
 
 func TestCalculateTextToolCallSurchargeKeepsSearchPreviewFallbackWithCustomFunctions(t *testing.T) {
@@ -1362,7 +1364,7 @@ func TestCalculateTextToolCallSurchargeKeepsSearchPreviewFallbackWithCustomFunct
 	require.Len(t, summary.ToolSurchargeItems, 2)
 	assert.Equal(t, "my_fn", summary.ToolSurchargeItems[0].Name)
 	assert.Equal(t, dto.BuildInToolWebSearchPreview, summary.ToolSurchargeItems[1].Name)
-	expected := decimal.NewFromFloat((5.0 + 25.0) / 1000).
+	expected := decimal.NewFromFloat((5.0 + 182.5) / 1000).
 		Mul(decimal.NewFromFloat(common.QuotaPerUnit))
 	assert.True(t, expected.Equal(surcharge), "got %s want %s", surcharge, expected)
 }
@@ -1408,8 +1410,8 @@ func TestCalculateTextToolCallSurchargeClampsCallCount(t *testing.T) {
 
 		surcharge := calculateTextToolCallSurcharge(ctx, relayInfo, summary)
 
-		assert.Equal(t, []ToolSurchargeItem{{Name: dto.BuildInToolWebSearch, Count: billed, Price: 10}}, summary.ToolSurchargeItems, recorded)
-		expected := decimal.NewFromFloat(10.0 * float64(billed) / 1000).Mul(decimal.NewFromFloat(common.QuotaPerUnit))
+		assert.Equal(t, []ToolSurchargeItem{{Name: dto.BuildInToolWebSearch, Count: billed, Price: 73, Source: "server"}}, summary.ToolSurchargeItems, recorded)
+		expected := decimal.NewFromFloat(73.0 * float64(billed) / 1000).Mul(decimal.NewFromFloat(common.QuotaPerUnit))
 		assert.True(t, expected.Equal(surcharge), "recorded %d: got %s want %s", recorded, surcharge, expected)
 	}
 }
@@ -1508,7 +1510,7 @@ func TestCalculateTextQuotaSummaryDoesNotApplyRequestMultipliersToToolSurcharge(
 
 	summary := calculateTextQuotaSummary(ctx, relayInfo, &dto.Usage{})
 
-	expected := decimal.NewFromFloat(10.0 / 1000).Mul(decimal.NewFromFloat(common.QuotaPerUnit))
+	expected := decimal.NewFromFloat(73.0 / 1000).Mul(decimal.NewFromFloat(common.QuotaPerUnit))
 	assert.True(t, expected.Equal(summary.ToolCallSurchargeQuota))
 	assert.Equal(t, common.QuotaFromDecimal(expected), summary.Quota)
 }
@@ -1528,12 +1530,12 @@ func TestCalculateTextToolCallSurchargeGeminiGoogleSearch(t *testing.T) {
 	summary := &textQuotaSummary{ModelName: "gemini-3.7-flash", GroupRatio: 1}
 
 	surcharge := calculateTextToolCallSurcharge(ctx, relayInfo, summary)
-	expected := decimal.NewFromFloat(14.0 / 1000).Mul(decimal.NewFromFloat(common.QuotaPerUnit))
+	expected := decimal.NewFromFloat(102.2 / 1000).Mul(decimal.NewFromFloat(common.QuotaPerUnit))
 	assert.True(t, expected.Equal(surcharge), "got %s want %s", surcharge, expected)
 	require.Len(t, summary.ToolSurchargeItems, 1)
 	assert.Equal(t, dto.BuildInToolGoogleSearch, summary.ToolSurchargeItems[0].Name)
 	assert.Equal(t, 1, summary.ToolSurchargeItems[0].Count)
-	assert.Equal(t, 14.0, summary.ToolSurchargeItems[0].Price)
+	assert.Equal(t, 102.2, summary.ToolSurchargeItems[0].Price)
 }
 
 func TestCalculateTextToolCallSurchargeGeminiFunctionCall(t *testing.T) {
@@ -1586,7 +1588,7 @@ func TestCalculateTextToolCallSurchargeImageGenerationDefaultPrice(t *testing.T)
 	summary := &textQuotaSummary{ModelName: "gpt-5.1", GroupRatio: 1.5}
 
 	surcharge := calculateTextToolCallSurcharge(ctx, relayInfo, summary)
-	expected := decimal.NewFromFloat(150.0).
+	expected := decimal.NewFromFloat(1095.0).
 		Mul(decimal.NewFromInt(2)).
 		Div(decimal.NewFromInt(1000)).
 		Mul(decimal.NewFromFloat(1.5)).
@@ -1595,7 +1597,7 @@ func TestCalculateTextToolCallSurchargeImageGenerationDefaultPrice(t *testing.T)
 	require.Len(t, summary.ToolSurchargeItems, 1)
 	assert.Equal(t, dto.BuildInToolImageGeneration, summary.ToolSurchargeItems[0].Name)
 	assert.Equal(t, 2, summary.ToolSurchargeItems[0].Count)
-	assert.Equal(t, 150.0, summary.ToolSurchargeItems[0].Price)
+	assert.Equal(t, 1095.0, summary.ToolSurchargeItems[0].Price)
 }
 
 func TestCalculateTextToolCallSurchargeImageGenerationExplicitZeroDisables(t *testing.T) {
@@ -1646,9 +1648,9 @@ func TestCalculateTextQuotaSummaryImageGenerationUsesStructuredSurcharge(t *test
 	require.Len(t, summary.ToolSurchargeItems, 1)
 	assert.Equal(t, dto.BuildInToolImageGeneration, summary.ToolSurchargeItems[0].Name)
 	assert.Equal(t, 1, summary.ToolSurchargeItems[0].Count)
-	assert.Equal(t, 150.0, summary.ToolSurchargeItems[0].Price)
+	assert.Equal(t, 1095.0, summary.ToolSurchargeItems[0].Price)
 
-	expectedSurcharge := decimal.NewFromFloat(150.0 / 1000).Mul(decimal.NewFromFloat(common.QuotaPerUnit))
+	expectedSurcharge := decimal.NewFromFloat(1095.0 / 1000).Mul(decimal.NewFromFloat(common.QuotaPerUnit))
 	assert.True(t, expectedSurcharge.Equal(summary.ToolCallSurchargeQuota),
 		"got %s want %s", summary.ToolCallSurchargeQuota, expectedSurcharge)
 	assert.Greater(t, summary.Quota, 0)

@@ -24,11 +24,11 @@ const DEFAULT_PRESET_MULTIPLIERS = [1, 5, 10, 30, 50, 100]
 const IN_WECHAT = /MicroMessenger/i.test(navigator.userAgent)
 
 export type QuoteUnit = {
-  /** 1 美元对应的 quota */
+  /** 1 元人民币（或旧美元基准下 1 美元）对应的 quota */
   quotaPerUnit: number
-  /** 美元 → 人民币汇率，余额页按人民币展示 */
+  /** 基础货币 → 人民币换算倍率（CNY 基准下恒为 1） */
   rate: number
-  /** new-api 的额度展示方式；TOKENS 时充值数量单位是 token，其余是美元 */
+  /** new-api 的额度展示方式；TOKENS 时充值数量单位是 token，其余为人民币元 */
   displayType?: string
 }
 

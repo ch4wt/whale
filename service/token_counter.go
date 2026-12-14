@@ -64,33 +64,13 @@ func CountRequestToken(c *gin.Context, meta *types.TokenCountMeta, info *relayco
 	if info.RelayFormat == types.RelayFormatOpenAIRealtime {
 		return 0, nil
 	}
-	if info.RelayMode == constant2.RelayModeToolsASR {
-		asrReq, ok := info.Request.(*dto.DeepSeekToolsASRRequest)
-		if !ok || asrReq == nil {
-			return 0, nil
-		}
-		duration := asrReq.AudioDurationSec
-		if math.IsNaN(duration) || math.IsInf(duration, 0) || duration <= 0 {
-			return 0, nil
-		}
-		if duration > 120 {
-			duration = 120
-		}
-		return common.QuotaRound(math.Ceil(duration)), nil
-	}
-	if info.RelayMode == constant2.RelayModeToolsTTS {
-		ttsReq, ok := info.Request.(*dto.DeepSeekToolsTTSRequest)
-		if !ok || ttsReq == nil {
-			return 0, nil
-		}
-		billedChars := ttsReq.BilledChars
-		if billedChars <= 0 {
-			return 0, nil
-		}
-		if billedChars > 10000 {
-			billedChars = 10000
-		}
-		return billedChars, nil
+	if info.RelayMode == constant2.RelayModeToolsSearch ||
+		info.RelayMode == constant2.RelayModeToolsFetch ||
+		info.RelayMode == constant2.RelayModeToolsASR ||
+		info.RelayMode == constant2.RelayModeToolsTTS {
+		// Non-token DeepSeek tools bill on BillingQuantity (requests, seconds,
+		// characters), never on token counts.
+		return 0, nil
 	}
 	if info.RelayMode == constant2.RelayModeAudioTranscription || info.RelayMode == constant2.RelayModeAudioTranslation {
 		multiForm, err := common.ParseMultipartFormReusable(c)

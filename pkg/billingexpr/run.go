@@ -91,6 +91,34 @@ func runProgram(prog *vm.Program, requestRules []RequestRuleTrace, usedVars map[
 			trace.FixedPrice = &amount
 			return amount * 1_000_000
 		},
+		"per_1k_requests": func(unitPrice float64) float64 {
+			qty := meteredQuantity(request.BillingQuantity, 1)
+			trace.BillingUnit = BillingUnitPer1KReqs
+			trace.UnitPrice = &unitPrice
+			trace.BillingQuantity = &qty
+			return (qty * unitPrice * 1_000_000) / 1000.0
+		},
+		"per_1k_pages": func(unitPrice float64) float64 {
+			qty := meteredQuantity(request.BillingQuantity, 0)
+			trace.BillingUnit = BillingUnitPer1KPages
+			trace.UnitPrice = &unitPrice
+			trace.BillingQuantity = &qty
+			return (qty * unitPrice * 1_000_000) / 1000.0
+		},
+		"per_10k_chars": func(unitPrice float64) float64 {
+			qty := meteredQuantity(request.BillingQuantity, 0)
+			trace.BillingUnit = BillingUnitPer10KChars
+			trace.UnitPrice = &unitPrice
+			trace.BillingQuantity = &qty
+			return (qty * unitPrice * 1_000_000) / 10000.0
+		},
+		"per_audio_hour": func(unitPrice float64) float64 {
+			qty := meteredQuantity(request.BillingQuantity, 0)
+			trace.BillingUnit = BillingUnitPerAudioHour
+			trace.UnitPrice = &unitPrice
+			trace.BillingQuantity = &qty
+			return (qty * unitPrice * 1_000_000) / 3600.0
+		},
 		requestRuleTraceFunction: func(ruleIndex int, matched bool, multiplier float64) float64 {
 			if matched && ruleIndex >= 0 && ruleIndex < len(trace.RequestRules) {
 				trace.RequestRules[ruleIndex].Matched = true
@@ -156,6 +184,17 @@ func runProgram(prog *vm.Program, requestRules []RequestRuleTrace, usedVars map[
 		return 0, trace, fmt.Errorf("expr result is %T, want float64", out)
 	}
 	return f, trace, nil
+}
+
+func meteredQuantity(qty *float64, fallback float64) float64 {
+	if qty == nil {
+		return fallback
+	}
+	v := *qty
+	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		return 0
+	}
+	return v
 }
 
 func timeInZone(tz string) time.Time {

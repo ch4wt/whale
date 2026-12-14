@@ -69,10 +69,14 @@ export function mapStatusDataToConfig(
     (data.quota_display_type as CurrencyDisplayType | undefined) ??
     DEFAULT_CURRENCY_CONFIG.quotaDisplayType
 
+  const baseCurrency =
+    data.base_currency === 'USD' ? 'USD' : 'CNY'
+
   const currency: CurrencyConfig = {
     displayInCurrency:
       (data.display_in_currency as boolean | undefined) ??
       DEFAULT_CURRENCY_CONFIG.displayInCurrency,
+    baseCurrency,
     quotaDisplayType,
     quotaPerUnit: toNumber(
       data.quota_per_unit,

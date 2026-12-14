@@ -13,9 +13,16 @@ var PayAddress = ""
 var CustomCallbackAddress = ""
 var EpayId = ""
 var EpayKey = ""
-var Price = 7.3
+
+// Price is the Epay payment unit price in CNY per 1 CNY credit unit (1.0 under
+// the unified CNY quota base where ¥1.00 = QuotaPerUnit).
+var Price = 1.0
 var MinTopUp = 1
-var USDExchangeRate = 7.3
+
+// USDExchangeRate is the traceable USD -> CNY conversion rate used when
+// converting USD-denominated third-party models, upstream USD balances, or USD
+// payment gateways into CNY.
+var USDExchangeRate = DefaultUSDToCNYRate
 
 var PayMethods = []map[string]string{
 	{

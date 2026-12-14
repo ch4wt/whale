@@ -545,3 +545,164 @@ func parseModelSyncFilter(syncOfficial string) (value int, ok bool) {
 		return n, true
 	}
 }
+
+type builtinModelMetaSpec struct {
+	Description string
+	Icon        string
+	Tags        string
+	Endpoints   string
+}
+
+var builtinDeepSeekModelMeta = map[string]builtinModelMetaSpec{
+	"deepseek-chat": {
+		Description: "DeepSeek 通用对话模型（按每百万 Token 峰谷人民币计费）",
+		Icon:        "DeepSeek",
+		Tags:        "Chat,DeepSeek",
+		Endpoints:   `["openai","anthropic"]`,
+	},
+	"deepseek-reasoner": {
+		Description: "DeepSeek 深度思考推理模型（按每百万 Token 峰谷人民币计费）",
+		Icon:        "DeepSeek",
+		Tags:        "Reasoning,DeepSeek",
+		Endpoints:   `["openai","anthropic"]`,
+	},
+	"deepseek-flash": {
+		Description: "DeepSeek Flash 多模态与推理模型（按每百万 Token 峰谷人民币计费）",
+		Icon:        "DeepSeek",
+		Tags:        "Chat,Vision,Reasoning,DeepSeek",
+		Endpoints:   `["openai","anthropic"]`,
+	},
+	"deepseek-v4-flash": {
+		Description: "DeepSeek V4 Flash 轻量高效模型（按每百万 Token 峰谷人民币计费）",
+		Icon:        "DeepSeek",
+		Tags:        "Chat,Vision,DeepSeek",
+		Endpoints:   `["openai","anthropic"]`,
+	},
+	"deepseek-v4-pro": {
+		Description: "DeepSeek V4 Pro 旗舰推理模型（按每百万 Token 峰谷人民币计费）",
+		Icon:        "DeepSeek",
+		Tags:        "Chat,Reasoning,DeepSeek",
+		Endpoints:   `["openai","anthropic"]`,
+	},
+	"deepseek-search": {
+		Description: "DeepSeek 联网搜索 API（按千次成功请求计费）",
+		Icon:        "DeepSeek",
+		Tags:        "Search,Tools,DeepSeek",
+		Endpoints:   `["deepseek-tools-search"]`,
+	},
+	"deepseek-fetch": {
+		Description: "DeepSeek 网页抓取 API（按千次成功请求计费）",
+		Icon:        "DeepSeek",
+		Tags:        "Fetch,Tools,DeepSeek",
+		Endpoints:   `["deepseek-tools-fetch"]`,
+	},
+	"deepseek-files-ocr": {
+		Description: "DeepSeek 文件解析与 OCR API（按每千页计费）",
+		Icon:        "DeepSeek",
+		Tags:        "OCR,Files,DeepSeek",
+		Endpoints:   `["deepseek-files-ocr"]`,
+	},
+	"deepseek-tts": {
+		Description: "DeepSeek 语音合成 TTS API（按每万字符计费）",
+		Icon:        "DeepSeek",
+		Tags:        "TTS,Audio,DeepSeek",
+		Endpoints:   `["deepseek-tools-tts"]`,
+	},
+	"deepseek-asr": {
+		Description: "DeepSeek 语音识别 ASR API（按每小时音频计费）",
+		Icon:        "DeepSeek",
+		Tags:        "ASR,Audio,DeepSeek",
+		Endpoints:   `["deepseek-tools-asr"]`,
+	},
+}
+
+// EnsureConfiguredDeepSeekModelMetadata idempotently populates missing vendor
+// and model metadata rows for DeepSeek models already configured on channels,
+// without creating entries for unconfigured models.
+func EnsureConfiguredDeepSeekModelMetadata() error {
+	if DB == nil {
+		return nil
+	}
+	configured, err := GetConfiguredModelChannels()
+	if err != nil || len(configured) == 0 {
+		return err
+	}
+
+	var missingNames []string
+	for name := range configured {
+		if _, ok := builtinDeepSeekModelMeta[name]; ok {
+			missingNames = append(missingNames, name)
+		}
+	}
+	if len(missingNames) == 0 {
+		return nil
+	}
+	sort.Strings(missingNames)
+
+	var existing []string
+	if err := DB.Model(&Model{}).Where("model_name IN ?", missingNames).Pluck("model_name", &existing).Error; err != nil {
+		return err
+	}
+	existingSet := make(map[string]struct{}, len(existing))
+	for _, name := range existing {
+		existingSet[name] = struct{}{}
+	}
+
+	var toCreate []string
+	for _, name := range missingNames {
+		if _, exists := existingSet[name]; !exists {
+			toCreate = append(toCreate, name)
+		}
+	}
+	if len(toCreate) == 0 {
+		return nil
+	}
+
+	var vendor Vendor
+	err = DB.Where("name = ?", "DeepSeek").First(&vendor).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		now := common.GetTimestamp()
+		vendor = Vendor{
+			Name:        "DeepSeek",
+			Description: "DeepSeek 官方模型与工具服务",
+			Icon:        "DeepSeek",
+			Status:      1,
+			CreatedTime: now,
+			UpdatedTime: now,
+		}
+		if createErr := DB.Create(&vendor).Error; createErr != nil {
+			// Handle concurrent creation by re-fetching.
+			if fetchErr := DB.Where("name = ?", "DeepSeek").First(&vendor).Error; fetchErr != nil {
+				return createErr
+			}
+		}
+	} else if err != nil {
+		return err
+	}
+
+	now := common.GetTimestamp()
+	createdAny := false
+	for _, name := range toCreate {
+		spec := builtinDeepSeekModelMeta[name]
+		rec := Model{
+			ModelName:    name,
+			Description:  spec.Description,
+			Icon:         spec.Icon,
+			Tags:         spec.Tags,
+			VendorID:     vendor.Id,
+			Endpoints:    spec.Endpoints,
+			Status:       1,
+			SyncOfficial: 0,
+			NameRule:     NameRuleExact,
+			CreatedTime:  now,
+			UpdatedTime:  now,
+		}
+		if err := DB.Create(&rec).Error; err == nil {
+			createdAny = true
+		}
+	}
+	if createdAny {
+		RefreshPricing()
+	}
+	return nil
+}

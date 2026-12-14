@@ -60,41 +60,60 @@ it('shows, filters, and inspects phone, authing_id, and wechat_unionid in LiteAd
   const previousUser = auth.user
   const previous = window.location.href
   window.history.replaceState(null, '', '/lite')
-  vi.spyOn(api, 'get').mockImplementation(async (url) => {
-    if (url === '/api/user/funds/overview') {
+  const mockUsers = [
+    {
+      id: 9,
+      username: 'authing_user',
+      role: 1,
+      status: 1,
+      phone: '+8613800138000',
+      authing_id: 'auth-sub-9',
+      wechat_unionid: 'wx-union-9',
+      request_count: 3,
+      topped_up: 10,
+      gift: 5,
+      balance: 13,
+      used: 2,
+      total: 15,
+      created_at: 1700000000,
+    },
+    {
+      id: 10,
+      username: 'plain_user',
+      role: 1,
+      status: 1,
+      phone: '',
+      authing_id: '',
+      wechat_unionid: '',
+      request_count: 0,
+      topped_up: 0,
+      gift: 0,
+      balance: 0,
+      used: 0,
+      total: 0,
+      created_at: 1700000100,
+    },
+  ]
+
+  const getSpy = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url.startsWith('/api/user/funds/overview')) {
+      const parsed = new URL(url, 'http://localhost')
+      const keyword = (parsed.searchParams.get('keyword') ?? '').toLowerCase()
+      const filtered = keyword
+        ? mockUsers.filter((u) =>
+            [u.username, u.phone, u.authing_id, u.wechat_unionid].some((v) =>
+              v.toLowerCase().includes(keyword)
+            )
+          )
+        : mockUsers
       return {
         data: {
           data: {
-            users: [
-              {
-                id: 9,
-                username: 'authing_user',
-                role: 1,
-                status: 1,
-                phone: '+8613800138000',
-                authing_id: 'auth-sub-9',
-                wechat_unionid: 'wx-union-9',
-                request_count: 3,
-                topped_up: 10,
-                balance: 8,
-                used: 2,
-                total: 10,
-              },
-              {
-                id: 10,
-                username: 'plain_user',
-                role: 1,
-                status: 1,
-                phone: '',
-                authing_id: '',
-                wechat_unionid: '',
-                request_count: 0,
-                topped_up: 0,
-                balance: 0,
-                used: 0,
-                total: 0,
-              },
-            ],
+            base_currency: 'CNY',
+            total: filtered.length,
+            p: Number(parsed.searchParams.get('p') ?? '1'),
+            page_size: Number(parsed.searchParams.get('page_size') ?? '20'),
+            users: filtered,
           },
         },
       }
@@ -117,7 +136,7 @@ it('shows, filters, and inspects phone, authing_id, and wechat_unionid in LiteAd
             register_type: 'Authing',
             created_at: 1700000000,
             last_login_at: 1700000100,
-            quota: 8,
+            quota: 13,
             used: 2,
             request_count: 3,
             audits: [],
@@ -136,12 +155,46 @@ it('shows, filters, and inspects phone, authing_id, and wechat_unionid in LiteAd
     expect(screen.getByText('Authing: auth-sub-9')).toBeVisible()
     expect(screen.getByText('UnionID: wx-union-9')).toBeVisible()
 
+    // Header renamed from 剩余 to 余额
+    const balanceSortButton = screen.getByRole('button', { name: /余额/ })
+    expect(balanceSortButton).toBeVisible()
+    expect(screen.queryByRole('columnheader', { name: /剩余/ })).toBeNull()
+
+    // Backend sorting toggle: desc -> asc -> cleared
+    fireEvent.click(balanceSortButton)
+    await vi.waitFor(() => {
+      expect(
+        getSpy.mock.calls.some(
+          ([url]) =>
+            typeof url === 'string' &&
+            url.includes('/api/user/funds/overview') &&
+            url.includes('sort_by=balance') &&
+            url.includes('sort_order=desc')
+        )
+      ).toBe(true)
+    })
+
+    fireEvent.click(balanceSortButton)
+    await vi.waitFor(() => {
+      expect(
+        getSpy.mock.calls.some(
+          ([url]) =>
+            typeof url === 'string' &&
+            url.includes('/api/user/funds/overview') &&
+            url.includes('sort_by=balance') &&
+            url.includes('sort_order=asc')
+        )
+      ).toBe(true)
+    })
+
     const filterInput = screen.getByPlaceholderText(
       '按用户名、手机号、Authing ID 或 UnionID 筛选…'
     )
     fireEvent.change(filterInput, { target: { value: 'wx-union-9' } })
-    expect(screen.getByText('authing_user')).toBeVisible()
-    expect(screen.queryByText('plain_user')).not.toBeInTheDocument()
+    expect(await screen.findByText('authing_user')).toBeVisible()
+    await vi.waitFor(() => {
+      expect(screen.queryByText('plain_user')).not.toBeInTheDocument()
+    })
 
     fireEvent.click(screen.getByRole('button', { name: 'authing_user' }))
     expect(await screen.findByText('身份与绑定管理')).toBeVisible()

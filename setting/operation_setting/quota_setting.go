@@ -14,10 +14,10 @@ type QuotaSetting struct {
 	PreConsumeMultiplier      float64 `json:"pre_consume_multiplier"`        // 预计输入费用的预扣倍率，仅影响预留
 }
 
-// 默认配置
+// 默认配置（CNY 基准：¥73 ≈ 原 $10，兼容旧配置键名 quota_setting.trust_quota_usd）
 var quotaSetting = QuotaSetting{
 	EnableFreeModelPreConsume: true,
-	TrustQuotaUSD:             10,
+	TrustQuotaUSD:             73,
 	PreConsumeMultiplier:      1,
 }
 

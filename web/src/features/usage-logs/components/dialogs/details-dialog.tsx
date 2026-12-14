@@ -70,6 +70,7 @@ import { cn } from '@/lib/utils'
 import { AuditDetailFields } from '../../audit/components/audit-detail-fields'
 import type { UsageLog } from '../../data/schema'
 import {
+  formatMeteredUsageQuantity,
   parseLogOther,
   getParamOverrideActionLabel,
   parseAuditLine,
@@ -315,6 +316,36 @@ function BillingBreakdown(props: {
       rows.push({
         label: t('Image input'),
         value: `${fmtPrice(baseInputUSD * other.image_ratio)}/M`,
+      })
+    }
+  }
+
+  const meteredQuantity = formatMeteredUsageQuantity(other, t)
+  if (meteredQuantity) {
+    rows.push({
+      label: t('Usage quantity'),
+      value: meteredQuantity,
+    })
+  }
+  if (other.tool_call_source === 'direct') {
+    rows.push({
+      label: t('Tool call source'),
+      value: t('Direct API call'),
+    })
+  }
+  if (
+    Array.isArray(other.tool_surcharges) &&
+    other.tool_surcharges.length > 0
+  ) {
+    for (const item of other.tool_surcharges) {
+      if (!item || !item.name || item.count <= 0) continue
+      const sourceLabel =
+        item.source === 'direct'
+          ? t('Direct API call')
+          : t('Server-side tool call')
+      rows.push({
+        label: `${item.name} (${sourceLabel})`,
+        value: `${item.count}x (${fmtPrice((item.price * item.count) / 1000)})`,
       })
     }
   }
@@ -1233,7 +1264,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
               billingExpr={decodeBillingExprB64(other.expr_b64)}
               matchedTierLabel={other.matched_tier}
               matchedBillingUnit={other.billing_unit}
-              matchedFixedPrice={other.fixed_price}
+              matchedFixedPrice={other.unit_price ?? other.fixed_price}
               requestRules={other.request_rules}
               hideCacheColumns={!hasAnyCacheTokens(other)}
               usageSchema={billingUsageSchema}

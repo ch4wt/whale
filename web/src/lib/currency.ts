@@ -154,7 +154,7 @@ export function isCurrencyDisplayType(
 
 export function parseCurrencyDisplayType(
   value: unknown,
-  fallback: CurrencyDisplayType = 'USD'
+  fallback: CurrencyDisplayType = 'CNY'
 ): CurrencyDisplayType {
   return isCurrencyDisplayType(value) ? value : fallback
 }
@@ -185,13 +185,16 @@ function getConfig(): CurrencyConfig {
 }
 
 function getDisplayMeta(config: CurrencyConfig): DisplayMeta {
+  const isCNYBase = (config.baseCurrency ?? 'CNY') === 'CNY'
+  const usdRate = config.usdExchangeRate > 0 ? config.usdExchangeRate : 7.3
+
   switch (config.quotaDisplayType) {
     case 'CNY':
       return {
         kind: 'currency',
         symbol: '¥',
         currencyCode: 'CNY',
-        exchangeRate: config.usdExchangeRate,
+        exchangeRate: isCNYBase ? 1 : usdRate,
       }
     case 'CUSTOM':
       return {
@@ -210,7 +213,7 @@ function getDisplayMeta(config: CurrencyConfig): DisplayMeta {
         kind: 'currency',
         symbol: '$',
         currencyCode: 'USD',
-        exchangeRate: 1,
+        exchangeRate: isCNYBase ? 1 / usdRate : 1,
       }
   }
 }
@@ -218,12 +221,20 @@ function getDisplayMeta(config: CurrencyConfig): DisplayMeta {
 function getBillingDisplayMeta(config: CurrencyConfig): DisplayMeta {
   const meta = getDisplayMeta(config)
   if (meta.kind === 'tokens') {
-    return {
-      kind: 'currency',
-      symbol: '$',
-      currencyCode: 'USD',
-      exchangeRate: 1,
-    }
+    const isCNYBase = (config.baseCurrency ?? 'CNY') === 'CNY'
+    return isCNYBase
+      ? {
+          kind: 'currency',
+          symbol: '¥',
+          currencyCode: 'CNY',
+          exchangeRate: 1,
+        }
+      : {
+          kind: 'currency',
+          symbol: '$',
+          currencyCode: 'USD',
+          exchangeRate: 1,
+        }
   }
   return meta
 }

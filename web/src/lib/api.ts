@@ -52,15 +52,17 @@ export interface FundUserRow {
   id: number
   username: string
   topped_up: number
-  used_quota: number
-  quota: number
+  gift?: number
+  used: number
+  balance: number
+  total?: number
   request_count: number
 }
 
 export interface FundsOverview {
   users: FundUserRow[]
-  quota_per_unit: number
-  usd_exchange_rate: number
+  total?: number
+  base_currency?: string
 }
 
 export async function getFundsOverview(): Promise<FundsOverview | null> {

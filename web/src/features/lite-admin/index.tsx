@@ -1,6 +1,7 @@
 /*
 Copyright (C) 2023-2026 QuantumNous
 */
+import { ArrowDown, ArrowUp, ArrowUpDown } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -54,10 +55,20 @@ type UserRow = {
   authing_id?: string
   wechat_unionid?: string
   request_count: number
+  created_at?: number
   topped_up: number
+  gift?: number
   balance: number
   used: number
   total: number
+}
+
+type UserSortKey = 'topped_up' | 'gift' | 'used' | 'balance' | 'created_at'
+type UserSortOrder = 'asc' | 'desc' | ''
+
+type UserColumnDef = {
+  label: string
+  sortKey?: UserSortKey
 }
 
 type Settings = {
@@ -149,16 +160,54 @@ type IdentityBindingTarget = {
   label: string
 }
 
-const USER_COLUMNS = [
-  '账号',
-  '手机 / 绑定标识',
-  '充值',
-  '赠金',
-  '消耗',
-  '剩余',
-  '操作',
+const USER_COLUMNS: UserColumnDef[] = [
+  { label: '账号' },
+  { label: '手机 / 绑定标识' },
+  { label: '充值', sortKey: 'topped_up' },
+  { label: '赠金', sortKey: 'gift' },
+  { label: '消耗', sortKey: 'used' },
+  { label: '余额', sortKey: 'balance' },
+  { label: '注册时间', sortKey: 'created_at' },
+  { label: '操作' },
 ]
 const LOG_COLUMNS = ['时间', '用户', '模型', '消耗', '内容']
+const USER_PAGE_SIZE = 20
+
+function getAriaSort(
+  isActive: boolean,
+  order: UserSortOrder
+): 'ascending' | 'descending' | 'none' {
+  if (!isActive) return 'none'
+  if (order === 'asc') return 'ascending'
+  if (order === 'desc') return 'descending'
+  return 'none'
+}
+
+function renderSortIcon(isActive: boolean, order: UserSortOrder) {
+  if (isActive && order === 'asc') {
+    return <ArrowUp className='text-primary h-3.5 w-3.5' aria-hidden='true' />
+  }
+  if (isActive && order === 'desc') {
+    return <ArrowDown className='text-primary h-3.5 w-3.5' aria-hidden='true' />
+  }
+  return (
+    <ArrowUpDown
+      className='text-muted-foreground/60 h-3.5 w-3.5'
+      aria-hidden='true'
+    />
+  )
+}
+
+const formatCreatedAt = (timestamp?: number) => {
+  if (!timestamp) return '—'
+  return new Date(timestamp * 1000).toLocaleString('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
 
 async function getJson<T>(path: string): Promise<T> {
   const res = await api.get(path, { skipErrorHandler: true })
@@ -230,9 +279,14 @@ function AdminPanel() {
   const [detail, setDetail] = useState<UserDetail | null>(null)
   const [payment, setPayment] = useState<PaymentInfo | null>(null)
   const [colWidths, setColWidths] = useState<number[]>([
-    140, 210, 95, 110, 95, 95, 100,
+    130, 200, 95, 110, 95, 95, 145, 95,
   ])
   const [userFilter, setUserFilter] = useState('')
+  const [debouncedFilter, setDebouncedFilter] = useState('')
+  const [userPage, setUserPage] = useState(1)
+  const [userTotal, setUserTotal] = useState(0)
+  const [userSortBy, setUserSortBy] = useState<UserSortKey | ''>('')
+  const [userSortOrder, setUserSortOrder] = useState<UserSortOrder>('')
   const [identityForm, setIdentityForm] = useState({
     phone: '',
     authing_id: '',
@@ -261,18 +315,41 @@ function AdminPanel() {
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
 
+  const loadUsers = useCallback(
+    async (
+      page: number,
+      keyword: string,
+      sortBy: UserSortKey | '',
+      sortOrder: UserSortOrder
+    ) => {
+      const params = new URLSearchParams()
+      params.set('p', String(page))
+      params.set('page_size', String(USER_PAGE_SIZE))
+      if (keyword.trim()) params.set('keyword', keyword.trim())
+      if (sortBy && sortOrder) {
+        params.set('sort_by', sortBy)
+        params.set('sort_order', sortOrder)
+      }
+      const fundData = await getJson<{
+        data: { users: UserRow[]; total?: number }
+      }>(`/api/user/funds/overview?${params.toString()}`)
+      const list = fundData?.data?.users ?? []
+      setUsers(list)
+      setUserTotal(fundData?.data?.total ?? list.length)
+    },
+    []
+  )
+
   const reload = useCallback(async () => {
     setError('')
     try {
-      const [overview, keyData, fundData, settingData] = await Promise.all([
+      const [overview, keyData, settingData] = await Promise.all([
         getJson<{ data: Platform }>('/api/user/platform/overview'),
         getJson<{ data: { items: PlatformKey[] } }>('/api/user/platform/keys'),
-        getJson<{ data: { users: UserRow[] } }>('/api/user/funds/overview'),
         getJson<{ data: Settings }>('/api/user/platform/settings'),
       ])
       setPlatform(overview?.data ?? null)
       setKeys(keyData?.data?.items ?? [])
-      setUsers(fundData?.data?.users ?? [])
       if (settingData?.data) {
         setSettings(settingData.data)
         setGiftInput(String(settingData.data.new_user_gift))
@@ -282,10 +359,34 @@ function AdminPanel() {
         '/api/user/platform/payment'
       ).catch(() => null)
       if (payData?.data) setPayment(payData.data)
+      await loadUsers(userPage, debouncedFilter, userSortBy, userSortOrder)
     } catch (err) {
       setError((err as Error).message)
     }
-  }, [])
+  }, [debouncedFilter, loadUsers, userPage, userSortBy, userSortOrder])
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedFilter(userFilter)
+      setUserPage(1)
+    }, 180)
+    return () => window.clearTimeout(timer)
+  }, [userFilter])
+
+  const toggleUserSort = (sortKey: UserSortKey) => {
+    setUserPage(1)
+    if (userSortBy !== sortKey) {
+      setUserSortBy(sortKey)
+      setUserSortOrder('desc')
+      return
+    }
+    if (userSortOrder === 'desc') {
+      setUserSortOrder('asc')
+      return
+    }
+    setUserSortBy('')
+    setUserSortOrder('')
+  }
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
@@ -376,21 +477,12 @@ function AdminPanel() {
     }
   }
 
-  const normalUsers = users.filter((row) => row.role < 100)
-  const filteredUsers = userFilter.trim()
-    ? normalUsers.filter((row) => {
-        const needle = userFilter.trim().toLowerCase()
-        return [
-          String(row.id),
-          row.username,
-          row.phone ?? '',
-          row.authing_id ?? '',
-          row.wechat_unionid ?? '',
-        ].some((field) => field.toLowerCase().includes(needle))
-      })
-    : normalUsers
+  const filteredUsers = users.filter((row) => row.role < 100)
+  const totalPages = Math.max(1, Math.ceil(userTotal / USER_PAGE_SIZE))
   const giftOf = (row: UserRow) =>
-    Math.max(0, (row.total ?? 0) - (row.topped_up ?? 0))
+    typeof row.gift === 'number'
+      ? row.gift
+      : Math.max(0, (row.total ?? 0) - (row.topped_up ?? 0))
 
   const loadUserDetail = useCallback(async (userId: number) => {
     const data = await getJson<{ data: UserDetail }>(
@@ -662,7 +754,7 @@ function AdminPanel() {
                   value={money(platform?.user_used ?? 0)}
                 />
                 <StatCard
-                  label='总剩余（预售款）'
+                  label='总余额（预售款）'
                   value={money(platform?.user_balance ?? 0)}
                 />
               </div>
@@ -694,7 +786,7 @@ function AdminPanel() {
                     onChange={(event) => setUserFilter(event.target.value)}
                   />
                   <span className='text-muted-foreground text-xs'>
-                    共 {filteredUsers.length} 位用户
+                    共 {userTotal} 位用户
                   </span>
                 </div>
                 <div className='overflow-x-auto'>
@@ -703,61 +795,90 @@ function AdminPanel() {
                     style={{ tableLayout: 'fixed' }}
                   >
                     <colgroup>
-                      {USER_COLUMNS.map((label, index) => (
-                        <col key={label} style={{ width: colWidths[index] }} />
+                      {USER_COLUMNS.map((col, index) => (
+                        <col
+                          key={col.label}
+                          style={{ width: colWidths[index] }}
+                        />
                       ))}
                     </colgroup>
                     <TableHeader>
                       <TableRow>
-                        {USER_COLUMNS.map((label, index) => (
-                          <TableHead
-                            key={label}
-                            className={
-                              index === 0
-                                ? 'relative border-r text-center'
-                                : 'relative border-r text-center last:border-r-0'
-                            }
-                          >
-                            {label}
-                            {index < USER_COLUMNS.length - 1 ? (
-                              <span
-                                className='bg-border hover:bg-primary absolute top-0 right-0 h-full w-0.5 cursor-col-resize transition-colors select-none'
-                                onMouseDown={(event) => {
-                                  event.preventDefault()
-                                  const startX = event.clientX
-                                  const startWidth = colWidths[index]
-                                  const onMove = (moveEvent: MouseEvent) => {
-                                    const next = Math.max(
-                                      80,
-                                      startWidth + moveEvent.clientX - startX
-                                    )
-                                    setColWidths((current) =>
-                                      current.map((value, position) =>
-                                        position === index ? next : value
+                        {USER_COLUMNS.map((col, index) => {
+                          const isActive =
+                            Boolean(col.sortKey) && userSortBy === col.sortKey
+                          const ariaSort = getAriaSort(isActive, userSortOrder)
+                          return (
+                            <TableHead
+                              key={col.label}
+                              aria-sort={col.sortKey ? ariaSort : undefined}
+                              className={
+                                index === 0
+                                  ? 'relative border-r text-center'
+                                  : 'relative border-r text-center last:border-r-0'
+                              }
+                            >
+                              {col.sortKey ? (
+                                <button
+                                  type='button'
+                                  className={`inline-flex items-center justify-center gap-1 transition-colors hover:text-foreground ${
+                                    isActive
+                                      ? 'text-primary font-semibold'
+                                      : ''
+                                  }`}
+                                  onClick={() =>
+                                    col.sortKey && toggleUserSort(col.sortKey)
+                                  }
+                                >
+                                  <span>{col.label}</span>
+                                  {renderSortIcon(isActive, userSortOrder)}
+                                </button>
+                              ) : (
+                                col.label
+                              )}
+                              {index < USER_COLUMNS.length - 1 ? (
+                                <span
+                                  className='bg-border hover:bg-primary absolute top-0 right-0 h-full w-0.5 cursor-col-resize transition-colors select-none'
+                                  onMouseDown={(event) => {
+                                    event.preventDefault()
+                                    const startX = event.clientX
+                                    const startWidth = colWidths[index]
+                                    const onMove = (moveEvent: MouseEvent) => {
+                                      const next = Math.max(
+                                        80,
+                                        startWidth + moveEvent.clientX - startX
                                       )
-                                    )
-                                  }
-                                  const onUp = () => {
-                                    window.removeEventListener(
-                                      'mousemove',
-                                      onMove
-                                    )
-                                    window.removeEventListener('mouseup', onUp)
-                                  }
-                                  window.addEventListener('mousemove', onMove)
-                                  window.addEventListener('mouseup', onUp)
-                                }}
-                              />
-                            ) : null}
-                          </TableHead>
-                        ))}
+                                      setColWidths((current) =>
+                                        current.map((value, position) =>
+                                          position === index ? next : value
+                                        )
+                                      )
+                                    }
+                                    const onUp = () => {
+                                      window.removeEventListener(
+                                        'mousemove',
+                                        onMove
+                                      )
+                                      window.removeEventListener(
+                                        'mouseup',
+                                        onUp
+                                      )
+                                    }
+                                    window.addEventListener('mousemove', onMove)
+                                    window.addEventListener('mouseup', onUp)
+                                  }}
+                                />
+                              ) : null}
+                            </TableHead>
+                          )
+                        })}
                       </TableRow>
                     </TableHeader>
                     <TableBody>
                       {filteredUsers.length === 0 ? (
                         <TableRow>
                           <TableCell
-                            colSpan={7}
+                            colSpan={USER_COLUMNS.length}
                             className='text-muted-foreground'
                           >
                             还没有用户
@@ -879,6 +1000,9 @@ function AdminPanel() {
                             <TableCell className='text-center'>
                               {money(row.balance)}
                             </TableCell>
+                            <TableCell className='text-muted-foreground text-center text-xs tabular-nums'>
+                              {formatCreatedAt(row.created_at)}
+                            </TableCell>
                             <TableCell className='text-center'>
                               <Button
                                 size='sm'
@@ -896,6 +1020,37 @@ function AdminPanel() {
                     </TableBody>
                   </table>
                 </div>
+                {totalPages > 1 ? (
+                  <div className='flex items-center justify-between pt-2 text-xs'>
+                    <span className='text-muted-foreground'>
+                      第 {userPage} / {totalPages} 页
+                    </span>
+                    <div className='flex items-center gap-2'>
+                      <Button
+                        size='sm'
+                        variant='outline'
+                        disabled={userPage <= 1}
+                        onClick={() =>
+                          setUserPage((current) => Math.max(1, current - 1))
+                        }
+                      >
+                        上一页
+                      </Button>
+                      <Button
+                        size='sm'
+                        variant='outline'
+                        disabled={userPage >= totalPages}
+                        onClick={() =>
+                          setUserPage((current) =>
+                            Math.min(totalPages, current + 1)
+                          )
+                        }
+                      >
+                        下一页
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
               </CardContent>
             </Card>
           ) : null}
@@ -1241,7 +1396,7 @@ function AdminPanel() {
                   }}
                 >
                   <option value=''>全部用户</option>
-                  {normalUsers.map((user) => (
+                  {filteredUsers.map((user) => (
                     <option key={user.id} value={user.id}>
                       {user.username}
                     </option>
@@ -1418,8 +1573,11 @@ function AdminPanel() {
                         </span>
                       </div>
                       <div className='flex justify-between'>
-                        <span className='text-muted-foreground'>单价</span>
-                        <span>¥{payment.price} / 美元</span>
+                        <span className='text-muted-foreground'>充值单价</span>
+                        <span>
+                          ¥{payment.price} / 元额度（参考汇率 1 USD = ¥
+                          {payment.usd_rate}）
+                        </span>
                       </div>
                       <div className='flex justify-between'>
                         <span className='text-muted-foreground'>最低充值</span>

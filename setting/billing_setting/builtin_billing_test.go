@@ -42,13 +42,13 @@ func TestGPT6AstraBuiltinBilling(t *testing.T) {
 		request                                    string
 		quota                                      int
 	}{
-		{"standard", 1000, 100, 0, 0, 0, `{}`, 7500},
-		{"client flex cannot discount standard pricing", 1000, 100, 0, 0, 0, `{"service_tier":"flex"}`, 7500},
-		{"cache at context boundary", 272000, 1000, 200000, 20000, 0, `{}`, 510000},
-		{"whole request above boundary", 272001, 1000, 200000, 20000, 0, `{}`, 1007510},
+		{"standard", 1000, 100, 0, 0, 0, `{}`, 54750},
+		{"client flex cannot discount standard pricing", 1000, 100, 0, 0, 0, `{"service_tier":"flex"}`, 54750},
+		{"cache at context boundary", 272000, 1000, 200000, 20000, 0, `{}`, 3723000},
+		{"whole request above boundary", 272001, 1000, 200000, 20000, 0, `{}`, 7354823},
 		// The prompt caching guide example: 4000 of the 7000 writes are 12h.
-		{"12h cache writes", 12000, 0, 4000, 7000, 4000, `{}`, 75750},
-		{"12h cache writes above boundary", 300000, 0, 200000, 20000, 10000, `{}`, 1375000},
+		{"12h cache writes", 12000, 0, 4000, 7000, 4000, `{}`, 552975},
+		{"12h cache writes above boundary", 300000, 0, 200000, 20000, 10000, `{}`, 10037500},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			usage := &dto.Usage{
@@ -136,7 +136,7 @@ func TestImageModelBuiltinPricesAndOverrides(t *testing.T) {
 			result, err := billingexpr.ComputeTieredQuota(&billingexpr.BillingSnapshot{ExprString: expression, ExprHash: billingexpr.ExprHashString(expression), GroupRatio: 1, QuotaPerUnit: 500000},
 				service.BuildTieredTokenParams(usage, false, billingexpr.UsedVars(expression)))
 			require.NoError(t, err)
-			assert.Equal(t, 4113, result.ActualQuotaAfterGroup)
+			assert.Equal(t, 30021, result.ActualQuotaAfterGroup)
 			encoded, err := common.Marshal(map[string]float64{name: 0})
 			require.NoError(t, err)
 			require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(string(encoded)))
@@ -153,10 +153,8 @@ func TestImageModelBuiltinPricesAndOverrides(t *testing.T) {
 	}
 }
 
-// DeepSeek prices are peak/off-peak expressions in USD per 1M tokens; peak is
-// twice off-peak. The same usage settles to the same quota from a Chat,
-// Responses or Anthropic response, and the Search/Fetch routing names cost
-// $0.75 per 1,000 requests with no token price. Which tier runs depends on the clock; both are pinned here.
+// DeepSeek prices are peak/off-peak expressions in CNY per 1M tokens (peak is
+// twice off-peak) and structured CNY metered units for Search/Fetch/OCR/TTS/ASR.
 func TestDeepSeekBuiltinBilling(t *testing.T) {
 	settings := config.GlobalConfig.Get("billing_setting").(*billing_setting.BillingSetting)
 	saved := *settings
@@ -175,80 +173,111 @@ func TestDeepSeekBuiltinBilling(t *testing.T) {
 	responses := &dto.Usage{}
 	service.ApplyResponsesUsage(responses, &dto.Usage{InputTokens: 3000, OutputTokens: 500, InputTokensDetails: &dto.InputTokenDetails{CachedTokens: 2000}})
 	anthropic := &dto.Usage{PromptTokens: 1000, CompletionTokens: 500, PromptTokensDetails: dto.InputTokenDetails{CachedTokens: 2000}, UsageSemantic: "anthropic"}
-	quota := func(expression string, usage *dto.Usage) billingexpr.TieredResult {
+	quota := func(expression string, usage *dto.Usage, qty *float64) billingexpr.TieredResult {
 		params := service.BuildTieredTokenParams(usage, usage.UsageSemantic == "anthropic", billingexpr.UsedVars(expression))
-		result, err := billingexpr.ComputeTieredQuota(&billingexpr.BillingSnapshot{
+		result, err := billingexpr.ComputeTieredQuotaWithRequest(&billingexpr.BillingSnapshot{
 			ExprString: expression, ExprHash: billingexpr.ExprHashString(expression), GroupRatio: 1, QuotaPerUnit: 500000,
-		}, params)
+		}, params, billingexpr.RequestInput{BillingQuantity: qty})
 		require.NoError(t, err)
 		return result
 	}
 	for model, want := range map[string]map[string]int{
-		// flash: 1000*0.15 + 2000*0.003 + 500*0.6 = $0.000456 off-peak.
-		"deepseek-flash":               {"off_peak": 228, "peak": 456},
-		"deepseek-v4-flash":            {"off_peak": 228, "peak": 456},
-		"deepseek-v4-flash-vision-exp": {"off_peak": 228, "peak": 456},
-		// pro: 1000*0.66 + 2000*0.022 + 500*1.98 = $0.001694 off-peak.
-		"deepseek-v4-pro": {"off_peak": 847, "peak": 1694},
+		// flash/chat/reasoner: off-peak 1000*1 + 2000*0.02 + 500*4 = ¥0.00304 (1520 quota); peak = 3040 quota.
+		"deepseek-chat":                {"off_peak": 1520, "peak": 3040},
+		"deepseek-reasoner":            {"off_peak": 1520, "peak": 3040},
+		"deepseek-flash":               {"off_peak": 1520, "peak": 3040},
+		"deepseek-v4-flash":            {"off_peak": 1520, "peak": 3040},
+		"deepseek-v4-flash-vision-exp": {"off_peak": 1520, "peak": 3040},
+		// pro: off-peak 1000*4.5 + 2000*0.15 + 500*13.5 = ¥0.01155 (5775 quota); peak = 11550 quota.
+		"deepseek-v4-pro": {"off_peak": 5775, "peak": 11550},
 	} {
 		t.Run(model, func(t *testing.T) {
 			assert.Equal(t, billing_setting.BillingModeTieredExpr, billing_setting.GetBillingMode(model))
 			expression, ok := billing_setting.GetBillingExpr(model)
 			require.True(t, ok)
 			for name, usage := range map[string]*dto.Usage{"chat": chat, "responses": responses, "anthropic": anthropic} {
-				result := quota(expression, usage)
+				result := quota(expression, usage, nil)
 				require.Contains(t, want, result.MatchedTier, name)
 				assert.Equal(t, want[result.MatchedTier], result.ActualQuotaAfterGroup, name)
 			}
 		})
 	}
+
+	// Search & Fetch: ¥5 / 1,000 successful requests -> 1 request = ¥0.005 (2,500 quota), failed (0) = ¥0.
 	for _, model := range []string{"deepseek-search", "deepseek-fetch"} {
 		expression, ok := billing_setting.GetBillingExpr(model)
 		require.True(t, ok, model)
-		result := quota(expression, &dto.Usage{})
-		assert.Equal(t, billingexpr.BillingUnitRequest, result.BillingUnit, model)
-		assert.Equal(t, 375, result.ActualQuotaAfterGroup, model)
+		one := 1.0
+		result := quota(expression, &dto.Usage{}, &one)
+		assert.Equal(t, billingexpr.BillingUnitPer1KReqs, result.BillingUnit, model)
+		assert.Equal(t, 2500, result.ActualQuotaAfterGroup, model)
+		zero := 0.0
+		failed := quota(expression, &dto.Usage{}, &zero)
+		assert.Equal(t, 0, failed.ActualQuotaAfterGroup, model)
 	}
-	asrExpr, ok := billing_setting.GetBillingExpr("deepseek-asr")
-	require.True(t, ok)
-	for _, tc := range []struct {
-		seconds int
-		quota   int
-	}{
-		{1, 16},
-		{4, 64},
-		{60, 967},
-		{120, 1933},
-	} {
-		result := quota(asrExpr, &dto.Usage{PromptTokens: tc.seconds, TotalTokens: tc.seconds})
-		assert.Equal(t, tc.quota, result.ActualQuotaAfterGroup, "seconds=%d", tc.seconds)
-	}
-	ttsExpr, ok := billing_setting.GetBillingExpr("deepseek-tts")
-	require.True(t, ok)
-	for _, tc := range []struct {
-		chars int
-		quota int
-	}{
-		{1, 23},
-		{10, 225},
-		{1000, 22500},
-		{10000, 225000},
-	} {
-		result := quota(ttsExpr, &dto.Usage{PromptTokens: tc.chars, TotalTokens: tc.chars})
-		assert.Equal(t, tc.quota, result.ActualQuotaAfterGroup, "chars=%d", tc.chars)
-	}
+
+	// Files OCR: ¥1.5 / 1,000 pages -> 10 pages = ¥0.015 (7,500 quota), 1,000 pages = ¥1.50 (750,000 quota).
 	filesOCRExpr, ok := billing_setting.GetBillingExpr("deepseek-files-ocr")
 	require.True(t, ok)
 	for _, tc := range []struct {
-		pages int
+		pages float64
 		quota int
 	}{
-		{1, 113},
-		{2, 225},
-		{100, 11250},
-		{1000, 112500},
+		{1, 750},
+		{10, 7500},
+		{1000, 750000},
 	} {
-		result := quota(filesOCRExpr, &dto.Usage{PromptTokens: tc.pages, TotalTokens: tc.pages})
-		assert.Equal(t, tc.quota, result.ActualQuotaAfterGroup, "pages=%d", tc.pages)
+		p := tc.pages
+		result := quota(filesOCRExpr, &dto.Usage{}, &p)
+		assert.Equal(t, billingexpr.BillingUnitPer1KPages, result.BillingUnit)
+		assert.Equal(t, tc.quota, result.ActualQuotaAfterGroup, "pages=%v", tc.pages)
 	}
+
+	// TTS: default 50% rate ¥1.5 / 10,000 chars (10,000 -> ¥1.50 = 750,000; 1,000 -> ¥0.15 = 75,000);
+	// admin override to list price ¥3.0 / 10,000 chars takes effect immediately.
+	ttsExpr, ok := billing_setting.GetBillingExpr("deepseek-tts")
+	require.True(t, ok)
+	for _, tc := range []struct {
+		chars float64
+		quota int
+	}{
+		{1000, 75000},
+		{10000, 750000},
+	} {
+		c := tc.chars
+		result := quota(ttsExpr, &dto.Usage{}, &c)
+		assert.Equal(t, billingexpr.BillingUnitPer10KChars, result.BillingUnit)
+		assert.Equal(t, tc.quota, result.ActualQuotaAfterGroup, "chars=%v", tc.chars)
+	}
+	settings.BillingMode["deepseek-tts"] = billing_setting.BillingModeTieredExpr
+	settings.BillingExpr["deepseek-tts"] = `tier("base", per_10k_chars(3))`
+	ttsListExpr, ok := billing_setting.GetBillingExpr("deepseek-tts")
+	require.True(t, ok)
+	chars10k, chars1k := 10000.0, 1000.0
+	assert.Equal(t, 1500000, quota(ttsListExpr, &dto.Usage{}, &chars10k).ActualQuotaAfterGroup)
+	assert.Equal(t, 150000, quota(ttsListExpr, &dto.Usage{}, &chars1k).ActualQuotaAfterGroup)
+
+	// ASR: default 50% rate ¥0.39 / audio hour (3,600s -> ¥0.39 = 195,000; 60s -> ¥0.0065 = 3,250);
+	// admin override to list price ¥0.78 / audio hour takes effect immediately.
+	asrExpr, ok := billing_setting.GetBillingExpr("deepseek-asr")
+	require.True(t, ok)
+	for _, tc := range []struct {
+		seconds float64
+		quota   int
+	}{
+		{60, 3250},
+		{3600, 195000},
+	} {
+		s := tc.seconds
+		result := quota(asrExpr, &dto.Usage{}, &s)
+		assert.Equal(t, billingexpr.BillingUnitPerAudioHour, result.BillingUnit)
+		assert.Equal(t, tc.quota, result.ActualQuotaAfterGroup, "seconds=%v", tc.seconds)
+	}
+	settings.BillingMode["deepseek-asr"] = billing_setting.BillingModeTieredExpr
+	settings.BillingExpr["deepseek-asr"] = `tier("base", per_audio_hour(0.78))`
+	asrListExpr, ok := billing_setting.GetBillingExpr("deepseek-asr")
+	require.True(t, ok)
+	sec3600, sec60 := 3600.0, 60.0
+	assert.Equal(t, 390000, quota(asrListExpr, &dto.Usage{}, &sec3600).ActualQuotaAfterGroup)
+	assert.Equal(t, 6500, quota(asrListExpr, &dto.Usage{}, &sec60).ActualQuotaAfterGroup)
 }

@@ -56,6 +56,7 @@ import { useSystemConfigStore } from '@/stores/system-config-store'
 import { LOG_TYPE_ALL_VALUE } from '../../constants'
 import type { UsageLog } from '../../data/schema'
 import {
+  formatMeteredUsageQuantity,
   formatModelName,
   decodeBillingExprB64,
   getTieredBillingSummary,
@@ -732,6 +733,22 @@ export function useCommonLogsColumns(
           if (!isDisplayableLogType(log.type)) return null
 
           const other = parseLogOther(log.other)
+
+          const meteredQuantity = formatMeteredUsageQuantity(other, t)
+          if (meteredQuantity) {
+            return (
+              <div className='flex flex-col gap-0.5'>
+                <span className='font-mono text-xs font-medium tabular-nums'>
+                  {meteredQuantity}
+                </span>
+                {other?.tool_call_source === 'direct' && (
+                  <span className='text-muted-foreground/70 text-[11px]'>
+                    {t('Direct API call')}
+                  </span>
+                )}
+              </div>
+            )
+          }
 
           const promptTokens = log.prompt_tokens || 0
           const completionTokens = log.completion_tokens || 0

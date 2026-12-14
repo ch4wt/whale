@@ -1,7 +1,7 @@
 package controller
 
 import (
-	"encoding/json"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -19,15 +19,13 @@ import (
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 )
 
-// perYuanQuota 返回「1 元人民币对应多少额度」
+// perYuanQuota 返回「1 元人民币对应多少额度」。
+// 系统底层额度已统一锚定人民币：¥1.00 = common.QuotaPerUnit (500,000)。
 func perYuanQuota() float64 {
-	rate := operation_setting.USDExchangeRate
-	if rate <= 0 {
-		rate = 7.3
-	}
-	return common.QuotaPerUnit / rate
+	return common.QuotaPerUnit
 }
 
 func toCNY(quota float64) float64 {
@@ -36,6 +34,36 @@ func toCNY(quota float64) float64 {
 		return 0
 	}
 	return math.Round(quota/per*100) / 100
+}
+
+func toCNYExact(quota float64) float64 {
+	per := perYuanQuota()
+	if per <= 0 {
+		return 0
+	}
+	return math.Round(quota/per*1e6) / 1e6
+}
+
+func cnyToWalletQuota(amountCNY float64) (int, error) {
+	if math.IsNaN(amountCNY) || math.IsInf(amountCNY, 0) {
+		return 0, fmt.Errorf("invalid CNY amount")
+	}
+	sign := 1
+	absVal := amountCNY
+	if absVal < 0 {
+		sign = -1
+		absVal = -absVal
+	}
+	if absVal == 0 {
+		return 0, nil
+	}
+	q, err := common.WalletQuotaFromDecimalStrict(
+		decimal.NewFromFloat(absVal).Mul(decimal.NewFromFloat(perYuanQuota())),
+	)
+	if err != nil {
+		return 0, err
+	}
+	return sign * q, nil
 }
 
 // GetUpstreamBalance 用启用中的渠道 Key 查询上游账户余额（仅管理员）
@@ -80,43 +108,121 @@ func GetUpstreamBalance(c *gin.Context) {
 	c.Data(http.StatusOK, "application/json; charset=utf-8", body)
 }
 
-// GetFundsOverview 账号资金总览，金额一律用人民币（仅管理员）
+// GetFundsOverview 账号资金总览，金额一律用人民币（仅管理员）。
+// 支持服务端数据库层过滤（keyword）、排序（sort_by / sort_order）与分页（p / page_size）。
 func GetFundsOverview(c *gin.Context) {
-	type userRow struct {
-		Id            int     `json:"id"`
-		Username      string  `json:"username"`
-		Role          int     `json:"role"`
-		Status        int     `json:"status"`
-		RequestCount  int     `json:"request_count"`
-		Phone         *string `json:"-"`
-		AuthingId     *string `json:"-"`
-		WeChatUnionId *string `json:"-" gorm:"column:wechat_unionid"`
-		Quota         int     `json:"-"`
-		UsedQuota     int     `json:"-"`
+	keyword := strings.TrimSpace(c.Query("keyword"))
+	sortBy := strings.ToLower(strings.TrimSpace(c.Query("sort_by")))
+	sortOrder := strings.ToLower(strings.TrimSpace(c.Query("sort_order")))
+	includeAdmins := c.Query("include_admins") == "true"
+
+	page, _ := strconv.Atoi(c.Query("p"))
+	pageSize, _ := strconv.Atoi(c.Query("page_size"))
+	paginate := page > 0 || pageSize > 0
+	if paginate {
+		if page < 1 {
+			page = 1
+		}
+		if pageSize <= 0 {
+			pageSize = 20
+		}
+		if pageSize > 200 {
+			pageSize = 200
+		}
 	}
 
-	var users []userRow
-	if err := model.DB.Table("users").
-		Select("id, username, role, status, phone, authing_id, wechat_unionid, used_quota, quota, request_count").
-		Find(&users).Error; err != nil {
+	dir := "DESC"
+	if sortOrder == "asc" {
+		dir = "ASC"
+	} else {
+		sortOrder = "desc"
+	}
+
+	topupSubquery := fmt.Sprintf(
+		"LEFT JOIN (SELECT user_id, COALESCE(SUM(money), 0) AS topped_up FROM top_ups WHERE status = '%s' GROUP BY user_id) t ON t.user_id = users.id",
+		common.TopUpStatusSuccess,
+	)
+
+	baseQuery := model.DB.Table("users").
+		Joins(topupSubquery).
+		Where("users.deleted_at IS NULL")
+
+	if !includeAdmins {
+		baseQuery = baseQuery.Where("users.role < ?", common.RoleAdminUser)
+	}
+
+	if keyword != "" {
+		likePattern := "%" + strings.ToLower(keyword) + "%"
+		if idVal, err := strconv.Atoi(keyword); err == nil && idVal > 0 {
+			baseQuery = baseQuery.Where(
+				"(users.id = ? OR LOWER(users.username) LIKE ? OR LOWER(COALESCE(users.phone, '')) LIKE ? OR LOWER(COALESCE(users.authing_id, '')) LIKE ? OR LOWER(COALESCE(users.wechat_unionid, '')) LIKE ?)",
+				idVal, likePattern, likePattern, likePattern, likePattern,
+			)
+		} else {
+			baseQuery = baseQuery.Where(
+				"(LOWER(users.username) LIKE ? OR LOWER(COALESCE(users.phone, '')) LIKE ? OR LOWER(COALESCE(users.authing_id, '')) LIKE ? OR LOWER(COALESCE(users.wechat_unionid, '')) LIKE ?)",
+				likePattern, likePattern, likePattern, likePattern,
+			)
+		}
+	}
+
+	var total int64
+	if err := baseQuery.Count(&total).Error; err != nil {
 		common.ApiError(c, err)
 		return
 	}
 
-	type topupSum struct {
-		UserId int     `json:"user_id"`
-		Money  float64 `json:"money"`
-	}
-	var sums []topupSum
-	model.DB.Table("top_ups").
-		Select("user_id, SUM(money) as money").
-		Where("status = ?", common.TopUpStatusSuccess).
-		Group("user_id").
-		Scan(&sums)
+	giftExpr := fmt.Sprintf(
+		"CASE WHEN ((users.quota + users.used_quota) * 1.0 / %.1f - COALESCE(t.topped_up, 0)) > 0 THEN ((users.quota + users.used_quota) * 1.0 / %.1f - COALESCE(t.topped_up, 0)) ELSE 0 END",
+		perYuanQuota(), perYuanQuota(),
+	)
 
-	paid := make(map[int]float64, len(sums))
-	for _, item := range sums {
-		paid[item.UserId] = math.Round(item.Money*100) / 100
+	var orderClause string
+	switch sortBy {
+	case "balance":
+		orderClause = fmt.Sprintf("users.quota %s, users.id DESC", dir)
+	case "used":
+		orderClause = fmt.Sprintf("users.used_quota %s, users.id DESC", dir)
+	case "topped_up":
+		orderClause = fmt.Sprintf("COALESCE(t.topped_up, 0) %s, users.id DESC", dir)
+	case "gift":
+		orderClause = fmt.Sprintf("%s %s, users.id DESC", giftExpr, dir)
+	case "created_at":
+		orderClause = fmt.Sprintf("users.created_at %s, users.id DESC", dir)
+	case "id":
+		orderClause = fmt.Sprintf("users.id %s", dir)
+	default:
+		sortBy = ""
+		sortOrder = ""
+		orderClause = "users.id DESC"
+	}
+
+	type userRow struct {
+		Id            int     `gorm:"column:id"`
+		Username      string  `gorm:"column:username"`
+		Role          int     `gorm:"column:role"`
+		Status        int     `gorm:"column:status"`
+		RequestCount  int     `gorm:"column:request_count"`
+		CreatedAt     int64   `gorm:"column:created_at"`
+		Phone         *string `gorm:"column:phone"`
+		AuthingId     *string `gorm:"column:authing_id"`
+		WeChatUnionId *string `gorm:"column:wechat_unionid"`
+		Quota         int     `gorm:"column:quota"`
+		UsedQuota     int     `gorm:"column:used_quota"`
+		ToppedUp      float64 `gorm:"column:topped_up"`
+	}
+
+	dataQuery := baseQuery.
+		Select("users.id, users.username, users.role, users.status, users.phone, users.authing_id, users.wechat_unionid, users.used_quota, users.quota, users.request_count, users.created_at, COALESCE(t.topped_up, 0) AS topped_up").
+		Order(orderClause)
+	if paginate {
+		dataQuery = dataQuery.Offset((page - 1) * pageSize).Limit(pageSize)
+	}
+
+	var users []userRow
+	if err := dataQuery.Find(&users).Error; err != nil {
+		common.ApiError(c, err)
+		return
 	}
 
 	type outRow struct {
@@ -128,7 +234,9 @@ func GetFundsOverview(c *gin.Context) {
 		AuthingId     string  `json:"authing_id"`
 		WeChatUnionId string  `json:"wechat_unionid"`
 		RequestCount  int     `json:"request_count"`
+		CreatedAt     int64   `json:"created_at"`
 		ToppedUp      float64 `json:"topped_up"`
+		Gift          float64 `json:"gift"`
 		Balance       float64 `json:"balance"`
 		Used          float64 `json:"used"`
 		Total         float64 `json:"total"`
@@ -136,8 +244,14 @@ func GetFundsOverview(c *gin.Context) {
 
 	out := make([]outRow, 0, len(users))
 	for _, user := range users {
-		balance := toCNY(float64(user.Quota))
-		used := toCNY(float64(user.UsedQuota))
+		toppedUp := math.Round(user.ToppedUp*100) / 100
+		balanceExact := float64(user.Quota) / perYuanQuota()
+		usedExact := float64(user.UsedQuota) / perYuanQuota()
+		totalExact := balanceExact + usedExact
+		balance := math.Round(balanceExact*100) / 100
+		used := math.Round(usedExact*100) / 100
+		totalCNY := math.Round(totalExact*100) / 100
+		gift := math.Round(math.Max(0, totalExact-toppedUp)*100) / 100
 		out = append(out, outRow{
 			Id:            user.Id,
 			Username:      user.Username,
@@ -147,14 +261,24 @@ func GetFundsOverview(c *gin.Context) {
 			AuthingId:     derefString(user.AuthingId),
 			WeChatUnionId: derefString(user.WeChatUnionId),
 			RequestCount:  user.RequestCount,
-			ToppedUp:      paid[user.Id],
+			CreatedAt:     user.CreatedAt,
+			ToppedUp:      toppedUp,
+			Gift:          gift,
 			Balance:       balance,
 			Used:          used,
-			Total:         math.Round((balance+used)*100) / 100,
+			Total:         totalCNY,
 		})
 	}
 
-	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{"users": out}})
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{
+		"users":         out,
+		"total":         total,
+		"page":          page,
+		"page_size":     pageSize,
+		"sort_by":       sortBy,
+		"sort_order":    sortOrder,
+		"base_currency": operation_setting.BaseCurrencyCNY,
+	}})
 }
 
 // AdjustUserQuota 管理员直接用人民币设置用户余额
@@ -172,12 +296,22 @@ func AdjustUserQuota(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	quota := int(math.Round(req.Amount * perYuanQuota()))
-	delta := quota - user.Quota
-	if err := model.DB.Model(&model.User{}).Where("id = ?", req.UserId).
-		Update("quota", quota).Error; err != nil {
-		common.ApiError(c, err)
+	quota, err := cnyToWalletQuota(req.Amount)
+	if err != nil {
+		common.ApiErrorT(c, "Invalid parameters")
 		return
+	}
+	delta := quota - user.Quota
+	if delta > 0 {
+		if err := model.IncreaseUserQuota(req.UserId, delta, true); err != nil {
+			common.ApiError(c, err)
+			return
+		}
+	} else if delta < 0 {
+		if err := model.DecreaseUserQuota(req.UserId, -delta, true); err != nil {
+			common.ApiError(c, err)
+			return
+		}
 	}
 	model.RecordLog(req.UserId, model.LogTypeManage,
 		common.NewMessage("Quota changed by admin: {{delta}}", map[string]any{
@@ -223,7 +357,7 @@ func GetUsageDetail(c *gin.Context) {
 			ModelName:        log.ModelName,
 			PromptTokens:     log.PromptTokens,
 			CompletionTokens: log.CompletionTokens,
-			Cost:             toCNY(float64(log.Quota)),
+			Cost:             toCNYExact(float64(log.Quota)),
 		})
 	}
 
@@ -254,7 +388,7 @@ func GetPlatformOverview(c *gin.Context) {
 		Role      int `json:"role"`
 	}
 	var rows []row
-	model.DB.Table("users").Select("quota, used_quota, role").Find(&rows)
+	model.DB.Table("users").Select("quota, used_quota, role").Where("deleted_at IS NULL").Find(&rows)
 
 	type sumRow struct {
 		UserId int     `json:"user_id"`
@@ -268,17 +402,19 @@ func GetPlatformOverview(c *gin.Context) {
 		paidTotal += item.Money
 	}
 
-	userPaid, userUsed, userBalance, userTotal := 0.0, 0.0, 0.0, 0.0
-	allUsedQuota := 0
+	userPaid := 0.0
+	var allUsedQuota, userUsedQuota, userBalanceQuota int64
 	for _, r := range rows {
-		allUsedQuota += r.UsedQuota
-		if r.Role >= 100 {
+		allUsedQuota += int64(r.UsedQuota)
+		if r.Role >= common.RoleAdminUser {
 			continue // 管理员额度不计入用户汇总
 		}
-		userUsed += toCNY(float64(r.UsedQuota))
-		userBalance += toCNY(float64(r.Quota))
-		userTotal += toCNY(float64(r.Quota + r.UsedQuota))
+		userUsedQuota += int64(r.UsedQuota)
+		userBalanceQuota += int64(r.Quota)
 	}
+	userUsed := float64(userUsedQuota) / perYuanQuota()
+	userBalance := float64(userBalanceQuota) / perYuanQuota()
+	userTotal := float64(userBalanceQuota+userUsedQuota) / perYuanQuota()
 
 	// 平台消耗 = 全部用户已消耗额度 ÷ 倍率（倍率是官方成本的加成）
 	ratio := ratio_setting.GetGroupRatio("default")
@@ -352,7 +488,11 @@ func UpdatePlatformSettings(c *gin.Context) {
 			common.ApiErrorT(c, "Invalid parameters")
 			return
 		}
-		quota := int(math.Round(*req.NewUserGift * perYuanQuota()))
+		quota, err := cnyToWalletQuota(*req.NewUserGift)
+		if err != nil {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
 		if err := model.UpdateOption("QuotaForNewUser", strconv.Itoa(quota)); err != nil {
 			common.ApiError(c, err)
 			return
@@ -363,7 +503,7 @@ func UpdatePlatformSettings(c *gin.Context) {
 			common.ApiErrorT(c, "Invalid parameters")
 			return
 		}
-		payload, _ := json.Marshal(map[string]float64{"default": *req.GroupRatio})
+		payload, _ := common.Marshal(map[string]float64{"default": *req.GroupRatio})
 		if err := model.UpdateOption("GroupRatio", string(payload)); err != nil {
 			common.ApiError(c, err)
 			return
@@ -413,11 +553,34 @@ func upstreamBalance(channel *model.Channel) float64 {
 	defer resp.Body.Close()
 	var body struct {
 		BalanceInfos []struct {
+			Currency     string `json:"currency"`
 			TotalBalance string `json:"total_balance"`
 		} `json:"balance_infos"`
 	}
-	if json.NewDecoder(resp.Body).Decode(&body) != nil || len(body.BalanceInfos) == 0 {
+	if common.DecodeJson(resp.Body, &body) != nil || len(body.BalanceInfos) == 0 {
 		return 0
+	}
+	var usdFallback float64
+	hasUSD := false
+	for _, info := range body.BalanceInfos {
+		v, err := strconv.ParseFloat(info.TotalBalance, 64)
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+			continue
+		}
+		if strings.EqualFold(info.Currency, "CNY") {
+			return v
+		}
+		if strings.EqualFold(info.Currency, "USD") && !hasUSD {
+			usdFallback = v
+			hasUSD = true
+		}
+	}
+	if hasUSD {
+		rate := operation_setting.USDExchangeRate
+		if rate <= 0 {
+			rate = operation_setting.DefaultUSDToCNYRate
+		}
+		return math.Round(usdFallback*rate*100) / 100
 	}
 	v, _ := strconv.ParseFloat(body.BalanceInfos[0].TotalBalance, 64)
 	return v
@@ -544,6 +707,7 @@ func SavePlatformKey(c *gin.Context) {
 		}
 	}
 	model.InitChannelCache()
+	_ = model.EnsureConfiguredDeepSeekModelMetadata()
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": ""})
 }
 
@@ -560,6 +724,7 @@ func DeletePlatformKey(c *gin.Context) {
 		return
 	}
 	model.InitChannelCache()
+	_ = model.EnsureConfiguredDeepSeekModelMetadata()
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": ""})
 }
 
@@ -597,7 +762,7 @@ func GetChatLogs(c *gin.Context) {
 			Username:  l.Username,
 			ModelName: l.ModelName,
 			Quota:     l.Quota,
-			Cost:      math.Round(toCNY(float64(l.Quota))*100) / 100,
+			Cost:      toCNYExact(float64(l.Quota)),
 			Content:   l.Content,
 			CreatedAt: l.CreatedAt,
 		})
@@ -615,17 +780,21 @@ func AddUserQuota(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	delta := int(math.Round(req.Amount * perYuanQuota()))
+	delta, err := cnyToWalletQuota(req.Amount)
+	if err != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
 	if delta == 0 {
 		c.JSON(http.StatusOK, gin.H{"success": true, "message": ""})
 		return
 	}
 	if delta > 0 {
-		if err := model.IncreaseUserQuota(req.UserId, delta, false); err != nil {
+		if err := model.IncreaseUserQuota(req.UserId, delta, true); err != nil {
 			common.ApiError(c, err)
 			return
 		}
-	} else if err := model.DecreaseUserQuota(req.UserId, -delta, false); err != nil {
+	} else if err := model.DecreaseUserQuota(req.UserId, -delta, true); err != nil {
 		common.ApiError(c, err)
 		return
 	}
@@ -771,4 +940,133 @@ func GetSelfGiftRecords(c *gin.Context) {
 		})
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{"items": out}})
+}
+
+// GetToolUsageStats 汇总工具调用量，严格区分「服务端调用量（LLM 内触发）」与「非服务端调用量（独立 API）」。
+func GetToolUsageStats(c *gin.Context) {
+	type toolStat struct {
+		Name       string  `json:"name"`
+		ServerCnt  int64   `json:"server_count"`
+		ServerCost float64 `json:"server_cost_cny"`
+		DirectCnt  int64   `json:"direct_count"`
+		DirectCost float64 `json:"direct_cost_cny"`
+	}
+
+	statsMap := map[string]*toolStat{
+		"deepseek_search": {Name: "deepseek_search"},
+		"deepseek_fetch":  {Name: "deepseek_fetch"},
+	}
+	ensureTool := func(name string) *toolStat {
+		if st, ok := statsMap[name]; ok {
+			return st
+		}
+		st := &toolStat{Name: name}
+		statsMap[name] = st
+		return st
+	}
+
+	// 1. 服务端工具调用：解析消耗日志 other.tool_surcharges
+	var serverLogs []struct {
+		Other string `gorm:"column:other"`
+	}
+	model.LOG_DB.Table("logs").
+		Select("other").
+		Where("type = ? AND other LIKE ?", model.LogTypeConsume, "%tool_surcharges%").
+		Find(&serverLogs)
+
+	type surchargePayload struct {
+		GroupRatio     float64 `json:"group_ratio"`
+		ToolSurcharges []struct {
+			Name   string  `json:"name"`
+			Count  int     `json:"count"`
+			Price  float64 `json:"price"`
+			Source string  `json:"source"`
+		} `json:"tool_surcharges"`
+	}
+	for _, row := range serverLogs {
+		var payload surchargePayload
+		if err := common.UnmarshalJsonStr(row.Other, &payload); err != nil {
+			continue
+		}
+		groupRatio := payload.GroupRatio
+		if groupRatio <= 0 {
+			groupRatio = 1
+		}
+		for _, item := range payload.ToolSurcharges {
+			if item.Name == "" || item.Count <= 0 {
+				continue
+			}
+			st := ensureTool(item.Name)
+			costCNY := (item.Price * float64(item.Count) / 1000.0) * groupRatio
+			if item.Source == "direct" {
+				st.DirectCnt += int64(item.Count)
+				st.DirectCost += costCNY
+			} else {
+				st.ServerCnt += int64(item.Count)
+				st.ServerCost += costCNY
+			}
+		}
+	}
+
+	// 2. 非服务端（独立 API）工具调用：deepseek-search / deepseek-fetch
+	var directLogs []struct {
+		ModelName string `gorm:"column:model_name"`
+		Quota     int    `gorm:"column:quota"`
+		Other     string `gorm:"column:other"`
+	}
+	model.LOG_DB.Table("logs").
+		Select("model_name, quota, other").
+		Where("type = ? AND model_name IN ?", model.LogTypeConsume, []string{
+			constant.DeepSeekSearchModel,
+			constant.DeepSeekFetchModel,
+		}).
+		Find(&directLogs)
+
+	for _, row := range directLogs {
+		if row.Quota <= 0 && !strings.Contains(row.Other, `"billing_quantity"`) {
+			continue
+		}
+		toolName := "deepseek_search"
+		if row.ModelName == constant.DeepSeekFetchModel {
+			toolName = "deepseek_fetch"
+		}
+		st := ensureTool(toolName)
+		qty := int64(1)
+		var extra struct {
+			BillingQuantity *float64 `json:"billing_quantity"`
+		}
+		if err := common.UnmarshalJsonStr(row.Other, &extra); err == nil && extra.BillingQuantity != nil && *extra.BillingQuantity > 0 {
+			qty = int64(math.Round(*extra.BillingQuantity))
+		}
+		st.DirectCnt += qty
+		st.DirectCost += float64(row.Quota) / perYuanQuota()
+	}
+
+	keys := make([]string, 0, len(statsMap))
+	for k := range statsMap {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+
+	items := make([]toolStat, 0, len(keys))
+	var totalServerCnt, totalDirectCnt int64
+	var totalServerCost, totalDirectCost float64
+	for _, k := range keys {
+		st := statsMap[k]
+		st.ServerCost = math.Round(st.ServerCost*1e4) / 1e4
+		st.DirectCost = math.Round(st.DirectCost*1e4) / 1e4
+		totalServerCnt += st.ServerCnt
+		totalServerCost += st.ServerCost
+		totalDirectCnt += st.DirectCnt
+		totalDirectCost += st.DirectCost
+		items = append(items, *st)
+	}
+
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{
+		"items":                 items,
+		"total_server_count":    totalServerCnt,
+		"total_server_cost_cny": math.Round(totalServerCost*1e4) / 1e4,
+		"total_direct_count":    totalDirectCnt,
+		"total_direct_cost_cny": math.Round(totalDirectCost*1e4) / 1e4,
+	}})
 }

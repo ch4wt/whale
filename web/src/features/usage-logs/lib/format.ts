@@ -24,6 +24,12 @@ import {
   splitBillingExprAndRequestRules,
   type ParsedTier,
 } from '@/features/pricing/lib/billing-expr'
+import {
+  isMeteredBillingUnit,
+  isNonTokenBillingUnit,
+  type MeteredBillingUnit,
+} from '@/features/pricing/lib/billing-expression/types'
+import { getMeteredUnitPriceLabel } from '@/features/pricing/lib/dynamic-price'
 import { translateServerText } from '@/lib/server-error-message'
 
 import type { UsageLog } from '../data/schema'
@@ -319,7 +325,13 @@ export interface TieredBillingSummary {
     field: string
     shortLabel: string
     price: number
-    unit?: 'request' | 'image'
+    unit?:
+      | 'request'
+      | 'image'
+      | '1K requests'
+      | '1K pages'
+      | '10K chars'
+      | 'audio hour'
   }>
 }
 
@@ -342,6 +354,36 @@ export function hasAnyCacheTokens(
   )
 }
 
+const METERED_UNIT_SHORT_KEY: Record<
+  MeteredBillingUnit,
+  '1K requests' | '1K pages' | '10K chars' | 'audio hour'
+> = {
+  per_1k_requests: '1K requests',
+  per_1k_pages: '1K pages',
+  per_10k_chars: '10K chars',
+  per_audio_hour: 'audio hour',
+}
+
+export function formatMeteredUsageQuantity(
+  other: LogOtherData | null | undefined,
+  t: (key: string, options?: Record<string, unknown>) => string
+): string | null {
+  if (!other || typeof other.billing_quantity !== 'number') return null
+  const count = other.billing_quantity.toLocaleString()
+  switch (other.billing_quantity_unit) {
+    case 'request':
+      return t('{{count}} successful requests', { count })
+    case 'page':
+      return t('{{count}} pages', { count })
+    case 'char':
+      return t('{{count}} chars', { count })
+    case 'second':
+      return t('{{count}}s audio', { count })
+    default:
+      return null
+  }
+}
+
 export function getTieredBillingSummary(
   other: LogOtherData | null
 ): TieredBillingSummary | null {
@@ -352,6 +394,40 @@ export function getTieredBillingSummary(
     splitBillingExprAndRequestRules(exprStr).billingExpr
   )
   const tier = resolveMatchedTier(tiers, other.matched_tier)
+  if (
+    isMeteredBillingUnit(other.billing_unit) &&
+    typeof other.unit_price === 'number' &&
+    Number.isFinite(other.unit_price) &&
+    other.unit_price >= 0
+  ) {
+    const unit = other.billing_unit
+    const unitPrice = other.unit_price
+    const labels = getMeteredUnitPriceLabel(unit)
+    const actualTier = tiers.find(
+      (entry) =>
+        normalizeTierLabel(entry.label) ===
+          normalizeTierLabel(other.matched_tier) &&
+        entry.billingUnit === unit &&
+        entry.fixedPrice === unitPrice
+    ) ?? {
+      label: other.matched_tier || '',
+      conditions: [],
+      billingUnit: unit,
+      fixedPrice: unitPrice,
+    }
+    return {
+      tiers,
+      tier: actualTier,
+      priceEntries: [
+        {
+          field: 'fixedPrice',
+          shortLabel: labels.shortLabel,
+          price: unitPrice,
+          unit: METERED_UNIT_SHORT_KEY[unit],
+        },
+      ],
+    }
+  }
   if (
     other.billing_unit === 'request' &&
     typeof other.fixed_price === 'number' &&
@@ -386,7 +462,25 @@ export function getTieredBillingSummary(
     }
   }
   if (!tier) return null
-  if (tier.billingUnit === 'request' && typeof tier.fixedPrice === 'number') {
+  if (
+    isNonTokenBillingUnit(tier.billingUnit) &&
+    typeof tier.fixedPrice === 'number'
+  ) {
+    if (isMeteredBillingUnit(tier.billingUnit)) {
+      const labels = getMeteredUnitPriceLabel(tier.billingUnit)
+      return {
+        tiers,
+        tier,
+        priceEntries: [
+          {
+            field: 'fixedPrice',
+            shortLabel: labels.shortLabel,
+            price: tier.fixedPrice,
+            unit: METERED_UNIT_SHORT_KEY[tier.billingUnit],
+          },
+        ],
+      }
+    }
     return {
       tiers,
       tier,

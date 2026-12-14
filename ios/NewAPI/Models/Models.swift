@@ -20,6 +20,7 @@ struct UserProfile: Decodable {
 
 struct ServerStatus: Decodable {
     let systemName: String?
+    let baseCurrency: String?
     let quotaPerUnit: Double?
     let quotaDisplayType: String?
     let usdExchangeRate: Double?
@@ -28,6 +29,7 @@ struct ServerStatus: Decodable {
 
     enum CodingKeys: String, CodingKey {
         case systemName = "system_name"
+        case baseCurrency = "base_currency"
         case quotaPerUnit = "quota_per_unit"
         case quotaDisplayType = "quota_display_type"
         case usdExchangeRate = "usd_exchange_rate"
@@ -35,20 +37,29 @@ struct ServerStatus: Decodable {
         case customCurrencyExchangeRate = "custom_currency_exchange_rate"
     }
 
-    /// Formats a quota value the way the web console's display setting asks for.
+    /// Formats a quota value using the server's base currency (CNY by default) and display setting.
     func format(quota: Int) -> String {
         let perUnit = (quotaPerUnit ?? 0) > 0 ? quotaPerUnit! : 500_000
-        let usd = Double(quota) / perUnit
+        let isCNYBase = (baseCurrency?.uppercased() ?? "CNY") == "CNY"
+        let baseAmount = Double(quota) / perUnit
+        let usdRate = (usdExchangeRate ?? 0) > 0 ? usdExchangeRate! : 7.3
         switch quotaDisplayType?.uppercased() {
         case "TOKENS":
             return quota.formatted()
         case "CNY":
-            return "¥" + (usd * (usdExchangeRate ?? 7.3)).formatted(.number.precision(.fractionLength(2)))
+            let cny = isCNYBase ? baseAmount : baseAmount * usdRate
+            return "¥" + cny.formatted(.number.precision(.fractionLength(2)))
         case "CUSTOM":
             let symbol = customCurrencySymbol ?? "¤"
-            return symbol + (usd * (customCurrencyExchangeRate ?? 1)).formatted(.number.precision(.fractionLength(2)))
-        default:
+            return symbol + (baseAmount * (customCurrencyExchangeRate ?? 1)).formatted(.number.precision(.fractionLength(2)))
+        case "USD":
+            let usd = isCNYBase ? baseAmount / usdRate : baseAmount
             return "$" + usd.formatted(.number.precision(.fractionLength(2)))
+        default:
+            if isCNYBase {
+                return "¥" + baseAmount.formatted(.number.precision(.fractionLength(2)))
+            }
+            return "$" + baseAmount.formatted(.number.precision(.fractionLength(2)))
         }
     }
 }

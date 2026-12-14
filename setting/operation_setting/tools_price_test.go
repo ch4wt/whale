@@ -29,19 +29,19 @@ func TestToolPriceHardcodedFallbacksSurviveMissingOperatorConfig(t *testing.T) {
 		model string
 		want  float64
 	}{
-		{"web_search", "", 10},
-		{"web_search_preview", "", 10},
-		{"file_search", "", 2.5},
-		{"google_search", "", 14},
-		{"image_generation", "", 150},
-		{"web_search_preview", "gpt-4o-2024-11-20", 25},
-		{"web_search_preview", "gpt-4.1-mini", 25},
+		{"web_search", "", 73},
+		{"web_search_preview", "", 73},
+		{"file_search", "", 18.25},
+		{"google_search", "", 102.2},
+		{"image_generation", "", 1095},
+		{"web_search_preview", "gpt-4o-2024-11-20", 182.5},
+		{"web_search_preview", "gpt-4.1-mini", 182.5},
 		// Gemini 3 bills each search query; 2.5 and older bill the grounded prompt.
-		{"google_search", "gemini-3.7-flash", 14},
+		{"google_search", "gemini-3.7-flash", 102.2},
 		{"google_search_grounded_prompt", "gemini-3.7-flash", 0},
 		{"google_search", "gemini-2.5-flash", 0},
-		{"google_search_grounded_prompt", "gemini-2.5-flash", 35},
-		// Vendor search tiers in the vendor's list currency.
+		{"google_search_grounded_prompt", "gemini-2.5-flash", 255.5},
+		// Vendor search tiers in CNY per 1K calls.
 		{"search_std", "", 10},
 		{"search_pro", "", 30},
 		{"search_pro_sogou", "", 50},
@@ -50,13 +50,13 @@ func TestToolPriceHardcodedFallbacksSurviveMissingOperatorConfig(t *testing.T) {
 		{"search_strategy_max", "", 4},
 		{"search_strategy_agent", "", 4},
 		{"search_strategy_agent_max", "", 4},
-		{"bing_web_search", "", 14},
-		{"web_search", "grok-4", 5},
-		{"x_search_posts", "", 5},
-		{"x_search_profiles", "", 10},
-		{"deepseek_search", "", 0.75},
-		{"deepseek_fetch", "", 0.75},
-		{"deepseek_search", "claude-sonnet-4-5", 0.75},
+		{"bing_web_search", "", 102.2},
+		{"web_search", "grok-4", 36.5},
+		{"x_search_posts", "", 36.5},
+		{"x_search_profiles", "", 73},
+		{"deepseek_search", "", 5},
+		{"deepseek_fetch", "", 5},
+		{"deepseek_search", "claude-sonnet-4-5", 5},
 	}
 	for _, tt := range tests {
 		assert.Equal(t, tt.want, GetToolPriceForModel(tt.tool, tt.model), "%s for %q", tt.tool, tt.model)
@@ -83,16 +83,16 @@ func TestToolPriceOperatorOverridePrecedenceAndExplicitZero(t *testing.T) {
 	assert.Equal(t, 0.0, GetToolPriceForModel("web_search_preview", "o1"))
 	assert.Equal(t, 30.0, GetToolPriceForModel("web_search_preview", "gpt-4o"))
 	assert.Equal(t, 0.0, GetToolPriceForModel("web_search_preview", "gpt-4o-mini"))
-	assert.Equal(t, 25.0, GetToolPriceForModel("web_search_preview", "gpt-4.1"))
+	assert.Equal(t, 182.5, GetToolPriceForModel("web_search_preview", "gpt-4.1"))
 	assert.Equal(t, 7.0, GetToolPriceForModel("web_search_preview", "custom-model-v2"))
 
 	delete(toolPriceSetting.Prices, "web_search_preview:gpt-4o*")
 	RebuildToolPriceIndex()
-	assert.Equal(t, 25.0, GetToolPriceForModel("web_search_preview", "gpt-4o"))
+	assert.Equal(t, 182.5, GetToolPriceForModel("web_search_preview", "gpt-4o"))
 
 	delete(toolPriceSetting.Prices, "web_search")
 	RebuildToolPriceIndex()
-	assert.Equal(t, 10.0, GetToolPrice("web_search"))
+	assert.Equal(t, 73.0, GetToolPrice("web_search"))
 }
 
 func TestToolPriceCustomFunctionHasNoHardcodedFallback(t *testing.T) {
@@ -153,15 +153,15 @@ func TestLoadToolPricesFromJSONStringReplacesMapAndKeepsValidSiblings(t *testing
 	assert.Equal(t, 3.0, toolPriceSetting.Prices["custom_fn"])
 	assert.Equal(t, 0.0, GetToolPrice("web_search"))
 	assert.Equal(t, 3.0, GetToolPrice("custom_fn"))
-	assert.Equal(t, 2.5, GetToolPrice("file_search"))
-	assert.Equal(t, 14.0, GetToolPrice("google_search"))
-	assert.Equal(t, 150.0, GetToolPrice("image_generation"))
+	assert.Equal(t, 18.25, GetToolPrice("file_search"))
+	assert.Equal(t, 102.2, GetToolPrice("google_search"))
+	assert.Equal(t, 1095.0, GetToolPrice("image_generation"))
 
 	LoadToolPricesFromJSONString(`{"image_generation":0}`)
 	require.Len(t, toolPriceSetting.Prices, 1)
 	assert.NotContains(t, toolPriceSetting.Prices, "web_search")
 	assert.NotContains(t, toolPriceSetting.Prices, "custom_fn")
-	assert.Equal(t, 10.0, GetToolPrice("web_search"))
+	assert.Equal(t, 73.0, GetToolPrice("web_search"))
 	assert.Equal(t, 0.0, GetToolPrice("custom_fn"))
 	assert.Equal(t, 0.0, GetToolPrice("image_generation"))
 }
@@ -176,8 +176,8 @@ func TestRebuildToolPriceIndexIgnoresInvalidDirectValues(t *testing.T) {
 	}
 	RebuildToolPriceIndex()
 
-	assert.Equal(t, 10.0, GetToolPrice("web_search"))
-	assert.Equal(t, 2.5, GetToolPrice("file_search"))
-	assert.Equal(t, 150.0, GetToolPrice("image_generation"))
+	assert.Equal(t, 73.0, GetToolPrice("web_search"))
+	assert.Equal(t, 18.25, GetToolPrice("file_search"))
+	assert.Equal(t, 1095.0, GetToolPrice("image_generation"))
 	assert.Equal(t, 0.0, GetToolPrice("custom_fn"))
 }

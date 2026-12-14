@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQuery } from '@tanstack/react-query'
 import { Code2, Copy, Eye, Plus, Trash2 } from 'lucide-react'
 import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -27,27 +28,44 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Field, FieldError } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
+import { api } from '@/lib/api'
 
 import { useUpdateOption } from '../hooks/use-update-option'
 
 const OPTION_KEY = 'tool_price_setting.prices'
 
+interface ToolUsageStatItem {
+  name: string
+  server_count: number
+  server_cost_cny: number
+  direct_count: number
+  direct_cost_cny: number
+}
+
+interface ToolUsageStatsResponse {
+  items: ToolUsageStatItem[]
+  total_server_count: number
+  total_server_cost_cny: number
+  total_direct_count: number
+  total_direct_cost_cny: number
+}
+
 const DEFAULT_PRICES: Record<string, number> = {
-  web_search: 10.0,
-  web_search_preview: 10.0,
-  'web_search_preview:gpt-4o*': 25.0,
-  'web_search_preview:gpt-4.1*': 25.0,
-  'web_search_preview:gpt-4o-mini*': 25.0,
-  'web_search_preview:gpt-4.1-mini*': 25.0,
-  file_search: 2.5,
-  google_search: 14.0,
+  web_search: 73.0,
+  web_search_preview: 73.0,
+  'web_search_preview:gpt-4o*': 182.5,
+  'web_search_preview:gpt-4.1*': 182.5,
+  'web_search_preview:gpt-4o-mini*': 182.5,
+  'web_search_preview:gpt-4.1-mini*': 182.5,
+  file_search: 18.25,
+  google_search: 102.2,
   'google_search:gemini-2.5*': 0.0,
   'google_search:gemini-2.0*': 0.0,
   'google_search:gemini-1.5*': 0.0,
-  'google_search_grounded_prompt:gemini-2.5*': 35.0,
-  'google_search_grounded_prompt:gemini-2.0*': 35.0,
-  'google_search_grounded_prompt:gemini-1.5*': 35.0,
-  image_generation: 150.0,
+  'google_search_grounded_prompt:gemini-2.5*': 255.5,
+  'google_search_grounded_prompt:gemini-2.0*': 255.5,
+  'google_search_grounded_prompt:gemini-1.5*': 255.5,
+  image_generation: 1095.0,
   search_std: 10.0,
   search_pro: 30.0,
   search_pro_sogou: 50.0,
@@ -56,12 +74,12 @@ const DEFAULT_PRICES: Record<string, number> = {
   search_strategy_max: 4.0,
   search_strategy_agent: 4.0,
   search_strategy_agent_max: 4.0,
-  bing_web_search: 14.0,
-  'web_search:grok*': 5.0,
-  x_search_posts: 5.0,
-  x_search_profiles: 10.0,
-  deepseek_search: 0.75,
-  deepseek_fetch: 0.75,
+  bing_web_search: 102.2,
+  'web_search:grok*': 36.5,
+  x_search_posts: 36.5,
+  x_search_profiles: 73.0,
+  deepseek_search: 5.0,
+  deepseek_fetch: 5.0,
 }
 
 type ToolPriceRow = {
@@ -259,13 +277,26 @@ export const ToolPriceSettings = memo(function ToolPriceSettings({
     setEditMode((prev) => (prev === 'visual' ? 'json' : 'visual'))
   }, [])
 
+  const toolUsageQuery = useQuery({
+    queryKey: ['tool-usage-stats'],
+    queryFn: async () => {
+      const res = await api.get<{
+        success: boolean
+        data?: ToolUsageStatsResponse
+      }>('/api/user/platform/tool-usage-stats', { skipErrorHandler: true })
+      return res.data?.data ?? null
+    },
+    staleTime: 30_000,
+  })
+  const toolStats = toolUsageQuery.data
+
   return (
     <div className='space-y-4'>
       <Alert>
         <AlertDescription className='space-y-1 text-sm'>
           <div>
             {t(
-              'Configure per-tool unit prices ($/1K calls). Per-request models do not incur additional tool fees.'
+              'Configure per-tool unit prices (¥/1K calls). Per-request models do not incur additional tool fees.'
             )}
           </div>
           <div>
@@ -281,6 +312,63 @@ export const ToolPriceSettings = memo(function ToolPriceSettings({
           </div>
         </AlertDescription>
       </Alert>
+
+      {toolStats && (
+        <div className='rounded-lg border p-4 space-y-3'>
+          <div className='flex flex-wrap items-center justify-between gap-2'>
+            <div className='text-sm font-medium'>
+              {t('Tool call volume breakdown')}
+            </div>
+            <div className='text-muted-foreground flex flex-wrap gap-4 text-xs tabular-nums'>
+              <span>
+                {t('Server-side tool calls')}:{' '}
+                <strong className='text-foreground'>
+                  {toolStats.total_server_count.toLocaleString()}
+                </strong>{' '}
+                (¥{toolStats.total_server_cost_cny.toFixed(4)})
+              </span>
+              <span>
+                {t('Direct API calls')}:{' '}
+                <strong className='text-foreground'>
+                  {toolStats.total_direct_count.toLocaleString()}
+                </strong>{' '}
+                (¥{toolStats.total_direct_cost_cny.toFixed(4)})
+              </span>
+            </div>
+          </div>
+          {toolStats.items.length > 0 && (
+            <StaticDataTable
+              data={toolStats.items}
+              getRowKey={(item) => item.name}
+              columns={[
+                {
+                  id: 'name',
+                  header: t('Tool identifier'),
+                  cell: (item) => (
+                    <span className='font-mono text-xs'>{item.name}</span>
+                  ),
+                },
+                {
+                  id: 'server_count',
+                  header: t('Server-side tool calls'),
+                  className: 'text-right',
+                  cellClassName: 'text-right font-mono text-xs tabular-nums',
+                  cell: (item) =>
+                    `${item.server_count.toLocaleString()} (¥${item.server_cost_cny.toFixed(4)})`,
+                },
+                {
+                  id: 'direct_count',
+                  header: t('Direct API calls'),
+                  className: 'text-right',
+                  cellClassName: 'text-right font-mono text-xs tabular-nums',
+                  cell: (item) =>
+                    `${item.direct_count.toLocaleString()} (¥${item.direct_cost_cny.toFixed(4)})`,
+                },
+              ]}
+            />
+          )}
+        </div>
+      )}
 
       <div className='flex flex-wrap items-center justify-between gap-2'>
         <div className='flex flex-wrap items-center gap-2'>
@@ -341,7 +429,7 @@ export const ToolPriceSettings = memo(function ToolPriceSettings({
             },
             {
               id: 'price',
-              header: t('Price ($/1K calls)'),
+              header: t('Price (¥/1K calls)'),
               className: 'w-[200px]',
               cell: (row) => {
                 const isInvalid = invalidRowIds.has(row.id)
@@ -353,7 +441,7 @@ export const ToolPriceSettings = memo(function ToolPriceSettings({
                       step={0.0001}
                       value={row.price}
                       aria-invalid={isInvalid}
-                      aria-label={`${t('Price ($/1K calls)')}: ${row.key || t('Tool identifier')}`}
+                      aria-label={`${t('Price (¥/1K calls)')}: ${row.key || t('Tool identifier')}`}
                       onChange={(e) =>
                         updateRow(row.id, 'price', e.target.value)
                       }

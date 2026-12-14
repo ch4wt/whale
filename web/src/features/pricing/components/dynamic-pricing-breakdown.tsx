@@ -47,9 +47,16 @@ import {
 } from '../lib/billing-expr'
 import { formatBillingCondition } from '../lib/billing-expression/condition-display'
 import { compileBillingExpression } from '../lib/billing-expression/parser'
+import {
+  isMeteredBillingUnit,
+  isNonTokenBillingUnit,
+  type MeteredBillingUnit,
+  type TierBillingUnit,
+} from '../lib/billing-expression/types'
 import { isBreakdownTierMatched } from '../lib/breakdown-tier-match'
 import {
   formatTaskUsageUnitPrice,
+  getMeteredUnitPriceLabel,
   type DynamicPriceLabelKind,
   type DynamicPriceOptions,
 } from '../lib/dynamic-price'
@@ -70,7 +77,7 @@ type DynamicPricingBreakdownProps = {
    * the usage-log details dialog to show which tier the engine selected.
    */
   matchedTierLabel?: string | null
-  matchedBillingUnit?: 'token' | 'request'
+  matchedBillingUnit?: TierBillingUnit
   matchedFixedPrice?: number
   /** Request-rule traces emitted by the settlement run. */
   requestRules?: RequestRuleTrace[] | null
@@ -105,7 +112,7 @@ type BreakdownPriceField = {
   id: string
   label: string
   labelKind: DynamicPriceLabelKind
-  unit: BillingUsageUnit | 'request' | 'token' | 'image'
+  unit: BillingUsageUnit | 'request' | 'token' | 'image' | MeteredBillingUnit
   unitLabel?: string | Record<string, string>
   showTokenUnit?: boolean
   value: (tier: BreakdownTier) => number
@@ -206,7 +213,8 @@ function formatBreakdownPrice(
   const amount =
     field.labelKind === 'schema' ||
     field.unit === 'request' ||
-    field.unit === 'image'
+    field.unit === 'image' ||
+    isMeteredBillingUnit(field.unit)
       ? formatTaskUsageUnitPrice(value, { tokenUnit: 'M', ...taskPriceOptions })
       : `${symbol}${(value * rate).toFixed(4)}`
   if (field.unit === 'second') return `${amount}/${t('s')}`
@@ -219,6 +227,10 @@ function formatBreakdownPrice(
   }
   if (field.unit === 'request') return `${amount}/${t('request')}`
   if (field.unit === 'image') return `${amount}/${t('image')}`
+  if (field.unit === 'per_1k_requests') return `${amount}/${t('1K requests')}`
+  if (field.unit === 'per_1k_pages') return `${amount}/${t('1K pages')}`
+  if (field.unit === 'per_10k_chars') return `${amount}/${t('10K chars')}`
+  if (field.unit === 'per_audio_hour') return `${amount}/${t('audio hour')}`
   return amount
 }
 
@@ -296,8 +308,10 @@ export function DynamicPricingBreakdown({
   const currency = useSystemConfigStore((s) => s.config.currency)
 
   const { symbol, rate } = useMemo(() => {
+    const isCNYBase = (currency.baseCurrency ?? 'CNY') === 'CNY'
+    const usdRate = currency.usdExchangeRate > 0 ? currency.usdExchangeRate : 7.3
     if (currency.quotaDisplayType === 'CNY') {
-      return { symbol: '¥', rate: currency.usdExchangeRate || 7 }
+      return { symbol: '¥', rate: isCNYBase ? 1 : usdRate }
     }
     if (currency.quotaDisplayType === 'CUSTOM') {
       return {
@@ -305,7 +319,7 @@ export function DynamicPricingBreakdown({
         rate: currency.customCurrencyExchangeRate || 1,
       }
     }
-    return { symbol: '$', rate: 1 }
+    return { symbol: '$', rate: isCNYBase ? 1 / usdRate : 1 }
   }, [currency])
 
   const { tiers, ruleGroups } = useMemo(() => {
@@ -425,30 +439,44 @@ export function DynamicPricingBreakdown({
           ? 0
           : Number(tier[variable.field as string as keyof ParsedTier] || 0),
     }))
-    if (
-      tiers.some(
-        (tier) => !isTaskBreakdownTier(tier) && tier.billingUnit === 'request'
-      )
-    ) {
+    const nonTokenTier = tiers.find(
+      (tier) => !isTaskBreakdownTier(tier) && isNonTokenBillingUnit(tier.billingUnit)
+    )
+    if (nonTokenTier && !isTaskBreakdownTier(nonTokenTier)) {
       for (const field of fields) field.showTokenUnit = true
-      fields.push({
-        id: 'fixedPrice',
-        label: tiers.some(
-          (tier) => !isTaskBreakdownTier(tier) && tier.imageCount
-        )
-          ? 'Price per image'
-          : 'Price per request',
-        labelKind: 'i18n',
-        unit: tiers.some(
-          (tier) => !isTaskBreakdownTier(tier) && tier.imageCount
-        )
-          ? 'image'
-          : 'request',
-        value: (tier) =>
-          !isTaskBreakdownTier(tier) && tier.billingUnit === 'request'
-            ? Number(tier.fixedPrice)
-            : Number.NaN,
-      })
+      const unit = nonTokenTier.billingUnit
+      if (isMeteredBillingUnit(unit)) {
+        const labels = getMeteredUnitPriceLabel(unit)
+        fields.push({
+          id: 'fixedPrice',
+          label: labels.label,
+          labelKind: 'i18n',
+          unit,
+          value: (tier) =>
+            !isTaskBreakdownTier(tier) && tier.billingUnit === unit
+              ? Number(tier.fixedPrice)
+              : Number.NaN,
+        })
+      } else {
+        fields.push({
+          id: 'fixedPrice',
+          label: tiers.some(
+            (tier) => !isTaskBreakdownTier(tier) && tier.imageCount
+          )
+            ? 'Price per image'
+            : 'Price per request',
+          labelKind: 'i18n',
+          unit: tiers.some(
+            (tier) => !isTaskBreakdownTier(tier) && tier.imageCount
+          )
+            ? 'image'
+            : 'request',
+          value: (tier) =>
+            !isTaskBreakdownTier(tier) && tier.billingUnit === 'request'
+              ? Number(tier.fixedPrice)
+              : Number.NaN,
+        })
+      }
     }
     return fields
   })()
@@ -675,7 +703,9 @@ export function DynamicPricingBreakdown({
                 cell: (tier: BreakdownTier) => {
                   const value = field.value(tier)
                   return value > 0 ||
-                    ((field.unit === 'request' || field.unit === 'image') &&
+                    ((field.unit === 'request' ||
+                      field.unit === 'image' ||
+                      isMeteredBillingUnit(field.unit)) &&
                       Number.isFinite(value)) ? (
                     <span className={cn(!compact && 'font-semibold')}>
                       {formatBreakdownPrice(

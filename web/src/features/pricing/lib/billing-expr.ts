@@ -34,6 +34,10 @@ import {
   readTimeTokenPricing,
   type TokenTier,
 } from './billing-expression/display'
+import {
+  isNonTokenBillingUnit,
+  type TierBillingUnit,
+} from './billing-expression/types'
 import { compileBillingExpression } from './billing-expression/parser'
 import {
   splitExpressionAtTopLevel,
@@ -272,7 +276,7 @@ export type TierCondition = {
 }
 
 export type ParsedTier = {
-  billingUnit?: 'token' | 'request'
+  billingUnit?: TierBillingUnit
   fixedPrice?: number
   conditionText?: string
   label: string
@@ -304,7 +308,7 @@ function mapTokenTier(
     label: tier.label,
     ...(tier.imageCount ? { imageCount: true } : {}),
     conditions: tier.conditions,
-    ...(tier.billingUnit === 'request'
+    ...(isNonTokenBillingUnit(tier.billingUnit)
       ? { billingUnit: tier.billingUnit, fixedPrice: tier.fixedPrice }
       : {}),
     ...(tier.conditionText ? { conditionText: tier.conditionText } : {}),

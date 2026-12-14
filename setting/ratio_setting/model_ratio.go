@@ -2,6 +2,7 @@ package ratio_setting
 
 import (
 	"maps"
+	"math"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -12,8 +13,8 @@ import (
 
 // from songquanpeng/one-api
 const (
-	USD2RMB = 7.3 // 暂定 1 USD = 7.3 RMB
-	USD     = 500 // $0.002 = 1 -> $1 = 500
+	USD2RMB = operation_setting.DefaultUSDToCNYRate // 1 USD = 7.3 CNY
+	USD     = 500                                   // $0.002 = 1 -> $1 = 500 (legacy USD ratio base)
 	RMB     = USD / USD2RMB
 )
 
@@ -239,9 +240,7 @@ var defaultModelRatio = map[string]float64{
 	"command-r-plus":         1.5,
 	"command-r-08-2024":      0.075,
 	"command-r-plus-08-2024": 1.25,
-	"deepseek-chat":          0.27 / 2,
 	"deepseek-coder":         0.27 / 2,
-	"deepseek-reasoner":      0.55 / 2, // 0.55 / 1k tokens
 	// Perplexity online 模型对搜索额外收费，有需要应自行调整，此处不计入搜索费用
 	"llama-3-sonar-small-32k-chat":   0.2 / 1000 * USD,
 	"llama-3-sonar-small-32k-online": 0.2 / 1000 * USD,
@@ -330,6 +329,19 @@ var defaultCompletionRatio = map[string]float64{
 	"gpt-4o-gizmo-*": 3,
 	"gpt-4-all":      2,
 	"gpt-image-1":    8,
+}
+
+func init() {
+	// Convert legacy USD-denominated default ratios and per-call prices into the
+	// unified CNY base (¥1.00 = QuotaPerUnit) using USD2RMB (7.3). Native RMB
+	// entries defined with the RMB constant cancel out USD2RMB and restore their
+	// exact CNY list prices.
+	for name, ratio := range defaultModelRatio {
+		defaultModelRatio[name] = math.Round(ratio*USD2RMB*1e6) / 1e6
+	}
+	for name, price := range defaultModelPrice {
+		defaultModelPrice[name] = math.Round(price*USD2RMB*1e6) / 1e6
+	}
 }
 
 // InitRatioSettings initializes all model related settings maps

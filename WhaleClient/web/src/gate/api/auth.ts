@@ -15,6 +15,7 @@ export const PAT_SCOPES = [
   'profile:write',
   'usage:read',
   'wallet:read',
+  'wallet:write',
   'account_security:write',
 ]
 const PAT_LIFETIME_SECONDS = 90 * 24 * 3600

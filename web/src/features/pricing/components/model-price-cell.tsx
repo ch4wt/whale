@@ -118,7 +118,13 @@ export function ModelPriceCell(props: {
       )
     }
     const hasRequestPrice = dynamic.primaryEntries.some(
-      (entry) => entry.unit === 'request' || entry.unit === 'image'
+      (entry) =>
+        entry.unit === 'request' ||
+        entry.unit === 'image' ||
+        entry.unit === 'per_1k_requests' ||
+        entry.unit === 'per_1k_pages' ||
+        entry.unit === 'per_10k_chars' ||
+        entry.unit === 'per_audio_hour'
     )
     metrics = dynamic.primaryEntries
       .slice(0, hasRequestPrice ? 3 : 2)

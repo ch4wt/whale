@@ -879,10 +879,8 @@ func validateDeepSeekToolsTestResponse(info *relaycommon.RelayInfo, contentType 
 		if ttsReq != nil {
 			billedChars = ttsReq.BilledChars
 		}
-		return &dto.Usage{
-			PromptTokens: billedChars,
-			TotalTokens:  billedChars,
-		}, billedChars > 0, nil
+		info.SetBillingQuantity(float64(billedChars))
+		return &dto.Usage{}, billedChars > 0, nil
 	}
 
 	if bodyErr := detectErrorFromTestResponseBody(respBody); bodyErr != nil {
@@ -899,13 +897,17 @@ func validateDeepSeekToolsTestResponse(info *relaycommon.RelayInfo, contentType 
 			fallbackSec = asrReq.AudioDurationSec
 		}
 		billedSec := relay.ResolveDeepSeekASRBilledSeconds(trimmed, fallbackSec)
-		return &dto.Usage{
-			PromptTokens: billedSec,
-			TotalTokens:  billedSec,
-		}, billedSec > 0, nil
+		info.SetBillingQuantity(float64(billedSec))
+		return &dto.Usage{}, billedSec > 0, nil
 	}
 
-	return &dto.Usage{}, relay.IsDeepSeekToolsJSONBillable(info.RelayMode, trimmed), nil
+	billable := relay.IsDeepSeekToolsJSONBillable(info.RelayMode, trimmed)
+	if billable {
+		info.SetBillingQuantity(1)
+	} else {
+		info.SetBillingQuantity(0)
+	}
+	return &dto.Usage{}, billable, nil
 }
 
 func settleTestQuota(info *relaycommon.RelayInfo, priceData hosttypes.PriceData, usage *dto.Usage) (int, *billingexpr.TieredResult) {

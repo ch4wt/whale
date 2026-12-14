@@ -361,6 +361,15 @@ func InjectTieredBillingInfo(other *model.LogOther, relayInfo *relaycommon.Relay
 		if result.FixedPrice != nil {
 			other.SetPublic("fixed_price", *result.FixedPrice)
 		}
+		if result.UnitPrice != nil {
+			other.SetPublic("unit_price", *result.UnitPrice)
+		}
+		if result.BillingQuantity != nil {
+			other.SetPublic("billing_quantity", *result.BillingQuantity)
+			if unitName := result.BillingUnit.QuantityUnitName(); unitName != "" {
+				other.SetPublic("billing_quantity_unit", unitName)
+			}
+		}
 		if len(result.RequestRules) > 0 {
 			other.SetPublic("request_rules", result.RequestRules)
 		}
@@ -372,6 +381,15 @@ func InjectTieredBillingInfo(other *model.LogOther, relayInfo *relaycommon.Relay
 		other.SetPublic("billing_unit", snap.EstimatedBillingUnit)
 		if snap.EstimatedFixedPrice != nil {
 			other.SetPublic("fixed_price", *snap.EstimatedFixedPrice)
+		}
+		if snap.EstimatedUnitPrice != nil {
+			other.SetPublic("unit_price", *snap.EstimatedUnitPrice)
+		}
+		if snap.EstimatedBillingQuantity != nil {
+			other.SetPublic("billing_quantity", *snap.EstimatedBillingQuantity)
+			if unitName := snap.EstimatedBillingUnit.QuantityUnitName(); unitName != "" {
+				other.SetPublic("billing_quantity_unit", unitName)
+			}
 		}
 	}
 }

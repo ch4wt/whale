@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { compileBillingExpression } from '@/features/pricing/lib/billing-expression/parser'
 import {
   expressionDependencies,
+  isNonTokenBillingUnit,
   type ExpressionNode,
 } from '@/features/pricing/lib/billing-expression/types'
 import {
@@ -93,7 +94,7 @@ export function adjustSyncPrice(
     )
     if (!document || document.root.kind !== 'tier') return unsupported
     const tier = document.root
-    if (tier.billingUnit === 'request') {
+    if (isNonTokenBillingUnit(tier.billingUnit)) {
       const price = adjustPriceAmount(Number(tier.fixedPrice), mode, rate)
       if (price === null) {
         return { error: 'The adjusted price is outside the supported range.' }

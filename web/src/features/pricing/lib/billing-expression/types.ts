@@ -41,9 +41,39 @@ export const TIME_FUNCTIONS = [
   'day',
 ] as const
 export type TimeFunction = (typeof TIME_FUNCTIONS)[number]
+export const METERED_BILLING_UNITS = [
+  'per_1k_requests',
+  'per_1k_pages',
+  'per_10k_chars',
+  'per_audio_hour',
+] as const
+export type MeteredBillingUnit = (typeof METERED_BILLING_UNITS)[number]
+export type TierBillingUnit = 'token' | 'request' | MeteredBillingUnit
+
+export function isMeteredBillingUnit(
+  unit: string | undefined | null
+): unit is MeteredBillingUnit {
+  return (
+    unit === 'per_1k_requests' ||
+    unit === 'per_1k_pages' ||
+    unit === 'per_10k_chars' ||
+    unit === 'per_audio_hour'
+  )
+}
+
+export function isNonTokenBillingUnit(
+  unit: string | undefined | null
+): unit is 'request' | MeteredBillingUnit {
+  return unit === 'request' || isMeteredBillingUnit(unit)
+}
+
 export const BILLING_FUNCTIONS: Readonly<Record<string, number>> = {
   tier: 2,
   fixed: 1,
+  per_1k_requests: 1,
+  per_1k_pages: 1,
+  per_10k_chars: 1,
+  per_audio_hour: 1,
   param: 1,
   header: 1,
   has: 2,
@@ -127,6 +157,7 @@ export type ExpressionFailure = {
 export type CompilationResult = CompiledBillingExpression | ExpressionFailure
 export type BillingSimulationContext = {
   imageCount?: number
+  billingQuantity?: number
   /** Already normalized billable counts; no implicit cache subtraction. */
   tokens?: Partial<Record<TokenVariable, number>>
   /** Absent means unknown. An explicitly provided empty request means empty. */
@@ -140,7 +171,7 @@ export type BillingEvaluationResult =
       status: 'success'
       /** Token expressions are unscaled; task expressions already return cost. */
       cost: number
-      billingUnit: 'token' | 'request'
+      billingUnit: TierBillingUnit
       fixedPrice?: number
       imageCount?: number
       matchedTier: string

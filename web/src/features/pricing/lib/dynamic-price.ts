@@ -36,6 +36,11 @@ import {
   type ParsedTier,
 } from './billing-expr'
 import { compileBillingExpression } from './billing-expression/parser'
+import {
+  isMeteredBillingUnit,
+  isNonTokenBillingUnit,
+  type MeteredBillingUnit,
+} from './billing-expression/types'
 import { getDisplayGroupRatio } from './model-helpers'
 import { withPluginPricing } from './plugin-pricing'
 import {
@@ -70,7 +75,7 @@ export type DynamicPriceEntry = {
   formattedRange?: string
   minValue?: number
   maxValue?: number
-  unit: 'token' | BillingUsageUnit | 'request' | 'image'
+  unit: 'token' | BillingUsageUnit | 'request' | 'image' | MeteredBillingUnit
   unitLabel?: string | Record<string, string>
   variable?: BillingVar
   description?: string | Record<string, string>
@@ -129,7 +134,27 @@ export function getDynamicPriceUnitLabelKey(
   if (entry.unit === 'token' && !entry.variable) return '1M token'
   if (entry.unit === 'request') return 'request'
   if (entry.unit === 'image') return 'image'
+  if (entry.unit === 'per_1k_requests') return '1K requests'
+  if (entry.unit === 'per_1k_pages') return '1K pages'
+  if (entry.unit === 'per_10k_chars') return '10K chars'
+  if (entry.unit === 'per_audio_hour') return 'audio hour'
   return null
+}
+
+export function getMeteredUnitPriceLabel(unit: MeteredBillingUnit): {
+  label: string
+  shortLabel: string
+} {
+  switch (unit) {
+    case 'per_1k_requests':
+      return { label: 'Price per 1K requests', shortLabel: 'Per 1K requests' }
+    case 'per_1k_pages':
+      return { label: 'Price per 1K pages', shortLabel: 'Per 1K pages' }
+    case 'per_10k_chars':
+      return { label: 'Price per 10K chars', shortLabel: 'Per 10K chars' }
+    case 'per_audio_hour':
+      return { label: 'Price per audio hour', shortLabel: 'Per audio hour' }
+  }
 }
 
 const PRIMARY_DYNAMIC_FIELDS = new Set(['inputPrice', 'outputPrice'])
@@ -286,9 +311,24 @@ export function getDynamicPriceEntries(
   if (!tier) return []
   if (
     !isTaskPricingTier(tier) &&
-    tier.billingUnit === 'request' &&
+    isNonTokenBillingUnit(tier.billingUnit) &&
     typeof tier.fixedPrice === 'number'
   ) {
+    if (isMeteredBillingUnit(tier.billingUnit)) {
+      const labels = getMeteredUnitPriceLabel(tier.billingUnit)
+      return [
+        {
+          key: tier.billingUnit,
+          field: 'fixedPrice',
+          label: labels.label,
+          shortLabel: labels.shortLabel,
+          labelKind: 'i18n',
+          value: tier.fixedPrice,
+          formatted: formatTaskUsageUnitPrice(tier.fixedPrice, options),
+          unit: tier.billingUnit,
+        },
+      ]
+    }
     return [
       {
         key: 'fixed',
@@ -517,10 +557,12 @@ export function getDynamicPricingSummary(
   let isMixedBilling = false
   if (!isTaskUsage) {
     const tokenTier = summaryTiers.find(
-      (item) => !isTaskPricingTier(item) && item.billingUnit !== 'request'
+      (item) =>
+        !isTaskPricingTier(item) && !isNonTokenBillingUnit(item.billingUnit)
     )
     const requestTier = summaryTiers.find(
-      (item) => !isTaskPricingTier(item) && item.billingUnit === 'request'
+      (item) =>
+        !isTaskPricingTier(item) && isNonTokenBillingUnit(item.billingUnit)
     )
     if (tokenTier && requestTier) {
       isMixedBilling = true

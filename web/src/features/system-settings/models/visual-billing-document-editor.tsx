@@ -37,6 +37,12 @@ import {
 import { BILLING_VARS } from '@/features/pricing/lib/billing-expr'
 import { formatBillingCondition } from '@/features/pricing/lib/billing-expression/condition-display'
 import {
+  isMeteredBillingUnit,
+  isNonTokenBillingUnit,
+  type MeteredBillingUnit,
+} from '@/features/pricing/lib/billing-expression/types'
+import { getMeteredUnitPriceLabel } from '@/features/pricing/lib/dynamic-price'
+import {
   visualConditionExpression,
   visualNodeId,
   createEmptyVisualCondition,
@@ -48,6 +54,35 @@ import {
 
 import { TierPriceFields } from './tier-price-fields'
 import { VisualConditionTree } from './visual-condition-tree'
+
+const METERED_UNIT_LABEL_KEY: Record<MeteredBillingUnit, string> = {
+  per_1k_requests: '1K requests',
+  per_1k_pages: '1K pages',
+  per_10k_chars: '10K chars',
+  per_audio_hour: 'audio hour',
+}
+
+function formatNonTokenTierLabel(
+  unit: 'request' | MeteredBillingUnit,
+  imageCount: boolean | undefined,
+  t: (key: string) => string
+): string {
+  if (isMeteredBillingUnit(unit)) {
+    return t(getMeteredUnitPriceLabel(unit).label)
+  }
+  return imageCount ? t('Price per image') : t('Price per request')
+}
+
+function formatNonTokenTierUnit(
+  unit: 'request' | MeteredBillingUnit,
+  imageCount: boolean | undefined,
+  t: (key: string) => string
+): string {
+  if (isMeteredBillingUnit(unit)) {
+    return t(METERED_UNIT_LABEL_KEY[unit])
+  }
+  return imageCount ? t('image') : t('request')
+}
 
 type PricingNodeProps = {
   imageCount?: boolean
@@ -250,15 +285,12 @@ function PricingRuleCard(
             </span>
             {tier.kind === 'tier' && (
               <span className='flex flex-wrap gap-x-4 gap-y-1 text-xs tabular-nums'>
-                {tier.billingUnit === 'request' ? (
+                {isNonTokenBillingUnit(tier.billingUnit) ? (
                   <span>
-                    {props.imageCount
-                      ? t('Price per image')
-                      : t('Price per request')}
-                    :{' '}
+                    {formatNonTokenTierLabel(tier.billingUnit, props.imageCount, t)}:{' '}
                     {formatPricingAmount(tier.fixedPrice, props.currency) ||
                       '—'}
-                    /{props.imageCount ? t('image') : t('request')}
+                    /{formatNonTokenTierUnit(tier.billingUnit, props.imageCount, t)}
                   </span>
                 ) : (
                   <>

@@ -46,9 +46,7 @@ export function FundsPanel() {
     }
   }, [])
 
-  const unit = funds?.quota_per_unit || 500000
-  const rate = funds?.usd_exchange_rate || 7.3
-  const cny = (quota: number) => `¥${((quota / unit) * rate).toFixed(2)}`
+  const formatCny = (amount: number) => `¥${(amount ?? 0).toFixed(2)}`
   const users = funds?.users ?? []
   const balancePlaceholder = balanceError ? '—' : '读取中…'
 
@@ -74,7 +72,7 @@ export function FundsPanel() {
           <span>账号</span>
           <span className='text-right'>充值</span>
           <span className='text-right'>消耗</span>
-          <span className='text-right'>剩余</span>
+          <span className='text-right'>余额</span>
         </div>
         <div className='max-h-64 overflow-auto'>
           {users.length === 0 ? (
@@ -89,11 +87,11 @@ export function FundsPanel() {
               >
                 <span className='truncate'>{user.username}</span>
                 <span className='text-right'>
-                  {cny((user.topped_up || 0) * unit)}
+                  {formatCny(user.topped_up ?? 0)}
                 </span>
-                <span className='text-right'>{cny(user.used_quota)}</span>
+                <span className='text-right'>{formatCny(user.used ?? 0)}</span>
                 <span className='text-right font-medium'>
-                  {cny(user.quota)}
+                  {formatCny(user.balance ?? 0)}
                 </span>
               </div>
             ))

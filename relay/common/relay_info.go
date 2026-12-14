@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -177,6 +178,11 @@ type RelayInfo struct {
 	TieredBillingSnapshot *billingexpr.BillingSnapshot
 	BillingRequestInput   *billingexpr.RequestInput
 	BillingImageCount     *int
+	// BillingQuantity holds the measured non-token billing quantity (successful
+	// requests, document pages, billed characters, or audio seconds) for metered
+	// non-token models. Stored separately from PromptTokens to avoid distorting
+	// token statistics and logs.
+	BillingQuantity *float64
 	// ImageRequestCount is the effective quantity sent on the current attempt;
 	// ImageQuotaBeforeGroup is the frozen legacy estimate before request ratios.
 	ImageRequestCount     int
@@ -235,6 +241,16 @@ type RelayInfo struct {
 	*ResponsesUsageInfo
 	*ChannelMeta
 	*TaskRelayInfo
+}
+
+// SetBillingQuantity records a validated non-token usage quantity (requests,
+// pages, characters, or audio seconds) for metered expression billing.
+func (info *RelayInfo) SetBillingQuantity(qty float64) {
+	if info == nil || math.IsNaN(qty) || math.IsInf(qty, 0) || qty < 0 {
+		return
+	}
+	v := qty
+	info.BillingQuantity = &v
 }
 
 // UpdateImageCount replaces the billable quantity without changing the frozen

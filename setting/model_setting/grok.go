@@ -10,7 +10,7 @@ type GrokSettings struct {
 
 var defaultGrokSettings = GrokSettings{
 	ViolationDeductionEnabled: true,
-	ViolationDeductionAmount:  0.05,
+	ViolationDeductionAmount:  0.365, // $0.05 * 7.3 CNY
 }
 
 var grokSettings = defaultGrokSettings

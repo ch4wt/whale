@@ -3,6 +3,7 @@ package relay
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -47,6 +49,34 @@ func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.N
 			message := fmt.Sprintf("user sensitive words detected: %s", strings.Join(words, ", "))
 			logger.LogWarn(c, message)
 			return types.NewError(errors.New(message), types.ErrorCodeSensitiveWordsDetected)
+		}
+	}
+
+	switch info.RelayMode {
+	case relayconstant.RelayModeToolsSearch, relayconstant.RelayModeToolsFetch:
+		info.SetBillingQuantity(1)
+	case relayconstant.RelayModeToolsASR:
+		if asrReq, ok := info.Request.(*dto.DeepSeekToolsASRRequest); ok && asrReq != nil {
+			duration := asrReq.AudioDurationSec
+			if !math.IsNaN(duration) && !math.IsInf(duration, 0) && duration > 0 {
+				if duration > helper.DeepSeekASRMaxDurationSeconds {
+					duration = helper.DeepSeekASRMaxDurationSeconds
+				}
+				info.SetBillingQuantity(float64(common.QuotaRound(math.Ceil(duration))))
+			} else {
+				info.SetBillingQuantity(0)
+			}
+		}
+	case relayconstant.RelayModeToolsTTS:
+		if ttsReq, ok := info.Request.(*dto.DeepSeekToolsTTSRequest); ok && ttsReq != nil {
+			billedChars := ttsReq.BilledChars
+			if billedChars < 0 {
+				billedChars = 0
+			}
+			if billedChars > helper.DeepSeekTTSMaxBilledChars {
+				billedChars = helper.DeepSeekTTSMaxBilledChars
+			}
+			info.SetBillingQuantity(float64(billedChars))
 		}
 	}
 

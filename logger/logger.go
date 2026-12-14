@@ -122,16 +122,14 @@ func logHelper(ctx context.Context, level string, msg string) {
 }
 
 // LogQuota formats a quota for a server log line.
+// Internal quota is CNY-denominated (¥1.00 = QuotaPerUnit).
 func LogQuota(quota int) string {
-	// 新逻辑：根据额度展示类型输出
 	q := float64(quota)
+	cny := q / common.QuotaPerUnit
 	switch operation_setting.GetQuotaDisplayType() {
 	case operation_setting.QuotaDisplayTypeCNY:
-		usd := q / common.QuotaPerUnit
-		cny := usd * operation_setting.USDExchangeRate
 		return common.LogText("¥%.6f quota", cny)
 	case operation_setting.QuotaDisplayTypeCustom:
-		usd := q / common.QuotaPerUnit
 		rate := operation_setting.GetGeneralSetting().CustomCurrencyExchangeRate
 		symbol := operation_setting.GetGeneralSetting().CustomCurrencySymbol
 		if symbol == "" {
@@ -140,24 +138,25 @@ func LogQuota(quota int) string {
 		if rate <= 0 {
 			rate = 1
 		}
-		v := usd * rate
-		return common.LogText("%s%.6f quota", symbol, v)
+		return common.LogText("%s%.6f quota", symbol, cny*rate)
 	case operation_setting.QuotaDisplayTypeTokens:
 		return common.LogText("%d quota points", quota)
 	default: // USD
-		return common.LogText("＄%.6f quota", q/common.QuotaPerUnit)
+		rate := operation_setting.USDExchangeRate
+		if rate <= 0 {
+			rate = operation_setting.DefaultUSDToCNYRate
+		}
+		return common.LogText("＄%.6f quota", cny/rate)
 	}
 }
 
 func FormatQuota(quota int) string {
 	q := float64(quota)
+	cny := q / common.QuotaPerUnit
 	switch operation_setting.GetQuotaDisplayType() {
 	case operation_setting.QuotaDisplayTypeCNY:
-		usd := q / common.QuotaPerUnit
-		cny := usd * operation_setting.USDExchangeRate
 		return fmt.Sprintf("¥%.6f", cny)
 	case operation_setting.QuotaDisplayTypeCustom:
-		usd := q / common.QuotaPerUnit
 		rate := operation_setting.GetGeneralSetting().CustomCurrencyExchangeRate
 		symbol := operation_setting.GetGeneralSetting().CustomCurrencySymbol
 		if symbol == "" {
@@ -166,12 +165,15 @@ func FormatQuota(quota int) string {
 		if rate <= 0 {
 			rate = 1
 		}
-		v := usd * rate
-		return fmt.Sprintf("%s%.6f", symbol, v)
+		return fmt.Sprintf("%s%.6f", symbol, cny*rate)
 	case operation_setting.QuotaDisplayTypeTokens:
 		return fmt.Sprintf("%d", quota)
 	default:
-		return fmt.Sprintf("＄%.6f", q/common.QuotaPerUnit)
+		rate := operation_setting.USDExchangeRate
+		if rate <= 0 {
+			rate = operation_setting.DefaultUSDToCNYRate
+		}
+		return fmt.Sprintf("＄%.6f", cny/rate)
 	}
 }
 
