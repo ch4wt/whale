@@ -182,6 +182,8 @@ func SetApiRouter(router *gin.Engine) {
 				adminRoute.GET("/platform/settings", controller.GetPlatformSettings)
 				adminRoute.PUT("/platform/settings", controller.UpdatePlatformSettings)
 				adminRoute.GET("/platform/tool-usage-stats", controller.GetToolUsageStats)
+				adminRoute.GET("/platform/usage/stats", controller.GetLiteUsageStats)
+				adminRoute.GET("/platform/usage/export", controller.ExportLiteUsageStats)
 				adminRoute.GET("/topup", controller.GetAllTopUps)
 				adminRoute.POST("/topup/complete", controller.AdminCompleteTopUp)
 				adminRoute.GET("/search", controller.SearchUsers)

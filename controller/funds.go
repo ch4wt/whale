@@ -143,9 +143,19 @@ func GetFundsOverview(c *gin.Context) {
 		common.TopUpStatusSuccess,
 	)
 
+	sameLogDB := model.LOG_DB != nil && model.LOG_DB == model.DB
+
 	baseQuery := model.DB.Table("users").
 		Joins(topupSubquery).
 		Where("users.deleted_at IS NULL")
+
+	if sameLogDB {
+		apiCallSubquery := fmt.Sprintf(
+			"LEFT JOIN (SELECT user_id, COUNT(*) AS api_call_count FROM logs WHERE type = %d AND token_name NOT IN ('Model test', 'AutoTitle') AND COALESCE(other, '') NOT LIKE '%%\"is_system_cost\":true%%' AND COALESCE(other, '') NOT LIKE '%%\"is_system_cost\": true%%' GROUP BY user_id) lc ON lc.user_id = users.id",
+			model.LogTypeConsume,
+		)
+		baseQuery = baseQuery.Joins(apiCallSubquery)
+	}
 
 	if !includeAdmins {
 		baseQuery = baseQuery.Where("users.role < ?", common.RoleAdminUser)
@@ -187,6 +197,12 @@ func GetFundsOverview(c *gin.Context) {
 		orderClause = fmt.Sprintf("COALESCE(t.topped_up, 0) %s, users.id DESC", dir)
 	case "gift":
 		orderClause = fmt.Sprintf("%s %s, users.id DESC", giftExpr, dir)
+	case "api_calls":
+		if sameLogDB {
+			orderClause = fmt.Sprintf("COALESCE(lc.api_call_count, 0) %s, users.id DESC", dir)
+		} else {
+			orderClause = "users.id DESC"
+		}
 	case "created_at":
 		orderClause = fmt.Sprintf("users.created_at %s, users.id DESC", dir)
 	case "id":
@@ -210,12 +226,19 @@ func GetFundsOverview(c *gin.Context) {
 		Quota         int     `gorm:"column:quota"`
 		UsedQuota     int     `gorm:"column:used_quota"`
 		ToppedUp      float64 `gorm:"column:topped_up"`
+		ApiCallCount  int64   `gorm:"column:api_call_count"`
 	}
 
+	selectCols := "users.id, users.username, users.role, users.status, users.phone, users.authing_id, users.wechat_unionid, users.used_quota, users.quota, users.request_count, users.created_at, COALESCE(t.topped_up, 0) AS topped_up"
+	if sameLogDB {
+		selectCols += ", COALESCE(lc.api_call_count, 0) AS api_call_count"
+	}
+
+	sortInGo := !sameLogDB && sortBy == "api_calls"
 	dataQuery := baseQuery.
-		Select("users.id, users.username, users.role, users.status, users.phone, users.authing_id, users.wechat_unionid, users.used_quota, users.quota, users.request_count, users.created_at, COALESCE(t.topped_up, 0) AS topped_up").
+		Select(selectCols).
 		Order(orderClause)
-	if paginate {
+	if paginate && !sortInGo {
 		dataQuery = dataQuery.Offset((page - 1) * pageSize).Limit(pageSize)
 	}
 
@@ -223,6 +246,71 @@ func GetFundsOverview(c *gin.Context) {
 	if err := dataQuery.Find(&users).Error; err != nil {
 		common.ApiError(c, err)
 		return
+	}
+
+	if !sameLogDB && model.LOG_DB != nil && len(users) > 0 {
+		userIDs := make([]int, len(users))
+		for i, u := range users {
+			userIDs[i] = u.Id
+		}
+		callCounts := make(map[int]int64, len(users))
+		const chunkSize = 500
+		for start := 0; start < len(userIDs); start += chunkSize {
+			end := min(start+chunkSize, len(userIDs))
+			var countRows []struct {
+				UserId int   `gorm:"column:user_id"`
+				Cnt    int64 `gorm:"column:cnt"`
+			}
+			err := model.LOG_DB.Table("logs").
+				Select("user_id, COUNT(*) AS cnt").
+				Where("type = ? AND user_id IN ? AND token_name NOT IN ? AND COALESCE(other, '') NOT LIKE ? AND COALESCE(other, '') NOT LIKE ?",
+					model.LogTypeConsume, userIDs[start:end], []string{"Model test", "AutoTitle"}, `%"is_system_cost":true%`, `%"is_system_cost": true%`).
+				Group("user_id").
+				Scan(&countRows).Error
+			if err != nil {
+				common.ApiError(c, err)
+				return
+			}
+			for _, cr := range countRows {
+				callCounts[cr.UserId] = cr.Cnt
+			}
+		}
+		for i := range users {
+			users[i].ApiCallCount = callCounts[users[i].Id]
+		}
+	}
+
+	if sortInGo {
+		slices.SortFunc(users, func(a, b userRow) int {
+			if a.ApiCallCount != b.ApiCallCount {
+				if sortOrder == "asc" {
+					if a.ApiCallCount < b.ApiCallCount {
+						return -1
+					}
+					return 1
+				}
+				if a.ApiCallCount > b.ApiCallCount {
+					return -1
+				}
+				return 1
+			}
+			if a.Id > b.Id {
+				return -1
+			}
+			if a.Id < b.Id {
+				return 1
+			}
+			return 0
+		})
+		if paginate {
+			offset := (page - 1) * pageSize
+			if offset >= len(users) {
+				users = nil
+			} else {
+				end := min(offset+pageSize, len(users))
+				users = users[offset:end]
+			}
+		}
 	}
 
 	type outRow struct {
@@ -234,6 +322,7 @@ func GetFundsOverview(c *gin.Context) {
 		AuthingId     string  `json:"authing_id"`
 		WeChatUnionId string  `json:"wechat_unionid"`
 		RequestCount  int     `json:"request_count"`
+		ApiCallCount  int64   `json:"api_call_count"`
 		CreatedAt     int64   `json:"created_at"`
 		ToppedUp      float64 `json:"topped_up"`
 		Gift          float64 `json:"gift"`
@@ -261,6 +350,7 @@ func GetFundsOverview(c *gin.Context) {
 			AuthingId:     derefString(user.AuthingId),
 			WeChatUnionId: derefString(user.WeChatUnionId),
 			RequestCount:  user.RequestCount,
+			ApiCallCount:  user.ApiCallCount,
 			CreatedAt:     user.CreatedAt,
 			ToppedUp:      toppedUp,
 			Gift:          gift,
