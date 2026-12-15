@@ -499,43 +499,109 @@ func TestUserAccessTokenLimitAndOwnership(t *testing.T) {
 	owner := createAccessTokenTestUser(t, "token-owner")
 	other := createAccessTokenTestUser(t, "token-other")
 
-	var first UserAccessToken
+	baseTime := time.Now().Unix() - 100
+	var first, second UserAccessToken
 	for i := range 20 {
-		token := createTestUserAccessToken(t, owner.Id, "nap_limit_"+strconv.Itoa(i), 0)
+		token := UserAccessToken{
+			Name:      "nap_limit_" + strconv.Itoa(i),
+			TokenHash: AccessTokenFingerprint("nap_limit_" + strconv.Itoa(i)),
+			TokenHint: AccessTokenHint("nap_limit_" + strconv.Itoa(i)),
+			ExpiresAt: 0,
+			CreatedAt: baseTime + int64(i),
+		}
+		require.NoError(t, token.SetScopes([]string{"profile:read"}))
+		require.NoError(t, CreateUserAccessToken(owner.Id, &token, 20))
 		if i == 0 {
 			first = token
+		} else if i == 1 {
+			second = token
 		}
 	}
-	extra := UserAccessToken{TokenHash: AccessTokenFingerprint("nap_limit_extra")}
-	require.ErrorIs(t, CreateUserAccessToken(owner.Id, &extra, 20), ErrAccessTokenLimit)
+
+	// Creating the 21st token atomically evicts the oldest token (FIFO) and keeps total <= 20.
+	extra := UserAccessToken{
+		Name:      "nap_limit_extra",
+		TokenHash: AccessTokenFingerprint("nap_limit_extra"),
+		TokenHint: AccessTokenHint("nap_limit_extra"),
+		CreatedAt: baseTime + 200,
+	}
+	require.NoError(t, extra.SetScopes([]string{"profile:read"}))
+	require.NoError(t, CreateUserAccessToken(owner.Id, &extra, 20))
+
 	var count int64
 	require.NoError(t, DB.Model(&UserAccessToken{}).Where("user_id = ?", owner.Id).Count(&count).Error)
 	assert.EqualValues(t, 20, count)
 
-	_, err := UpdateUserAccessToken(other.Id, first.Id, "stolen", []string{"profile:read"})
+	_, err := GetUserAccessToken(owner.Id, first.Id)
 	require.ErrorIs(t, err, ErrAccessTokenNotFound)
-	_, err = DeleteUserAccessToken(other.Id, first.Id)
-	require.ErrorIs(t, err, ErrAccessTokenNotFound)
-	stored, err := GetUserAccessToken(owner.Id, first.Id)
+	evicted, err := FindUserAccessTokenByHash(first.TokenHash)
 	require.NoError(t, err)
-	assert.Equal(t, first.Name, stored.Name)
+	assert.Nil(t, evicted)
 
-	assert.Equal(t, first.Scopes, stored.Scopes)
+	// Expired tokens are cleaned before counting so active tokens are preserved.
+	expired := UserAccessToken{
+		UserId:    owner.Id,
+		Name:      "nap_expired_direct",
+		TokenHash: AccessTokenFingerprint("nap_expired_direct"),
+		TokenHint: AccessTokenHint("nap_expired_direct"),
+		ExpiresAt: time.Now().Unix() - 10,
+		CreatedAt: baseTime + 300,
+	}
+	require.NoError(t, expired.SetScopes([]string{"profile:read"}))
+	require.NoError(t, DB.Create(&expired).Error)
 
-	renamed, err := UpdateUserAccessToken(owner.Id, first.Id, "renamed", nil)
+	afterExpired := UserAccessToken{
+		Name:      "nap_after_expired",
+		TokenHash: AccessTokenFingerprint("nap_after_expired"),
+		TokenHint: AccessTokenHint("nap_after_expired"),
+		CreatedAt: baseTime + 301,
+	}
+	require.NoError(t, afterExpired.SetScopes([]string{"profile:read"}))
+	require.NoError(t, CreateUserAccessToken(owner.Id, &afterExpired, 20))
+
+	require.NoError(t, DB.Model(&UserAccessToken{}).Where("user_id = ?", owner.Id).Count(&count).Error)
+	assert.EqualValues(t, 20, count)
+	expiredFound, err := FindUserAccessTokenByHash(expired.TokenHash)
+	require.NoError(t, err)
+	assert.Nil(t, expiredFound)
+	_, err = GetUserAccessToken(owner.Id, second.Id)
+	require.ErrorIs(t, err, ErrAccessTokenNotFound)
+
+	// Ownership and hash checks on update/delete/self-revoke.
+	surviving, err := GetUserAccessToken(owner.Id, extra.Id)
+	require.NoError(t, err)
+	assert.Equal(t, extra.Name, surviving.Name)
+
+	_, err = UpdateUserAccessToken(other.Id, surviving.Id, "stolen", []string{"profile:read"})
+	require.ErrorIs(t, err, ErrAccessTokenNotFound)
+	_, err = DeleteUserAccessToken(other.Id, surviving.Id)
+	require.ErrorIs(t, err, ErrAccessTokenNotFound)
+	_, err = DeleteUserAccessTokenByHash(other.Id, surviving.Id, surviving.TokenHash)
+	require.ErrorIs(t, err, ErrAccessTokenNotFound)
+	_, err = DeleteUserAccessTokenByHash(owner.Id, surviving.Id, AccessTokenFingerprint("wrong-token"))
+	require.ErrorIs(t, err, ErrAccessTokenNotFound)
+
+	assert.Equal(t, extra.Scopes, surviving.Scopes)
+
+	renamed, err := UpdateUserAccessToken(owner.Id, surviving.Id, "renamed", nil)
 	require.NoError(t, err)
 	assert.Equal(t, "renamed", renamed.Name)
-	assert.Equal(t, first.Scopes, renamed.Scopes, "a rename keeps the grant")
-	regranted, err := UpdateUserAccessToken(owner.Id, first.Id, "regranted", []string{"usage:read"})
+	assert.Equal(t, extra.Scopes, renamed.Scopes, "a rename keeps the grant")
+	regranted, err := UpdateUserAccessToken(owner.Id, surviving.Id, "regranted", []string{"usage:read"})
 	require.NoError(t, err)
 	assert.Equal(t, "regranted", regranted.Name)
 	assert.Equal(t, []string{"usage:read"}, regranted.GetScopes())
-	deleted, err := DeleteUserAccessToken(owner.Id, first.Id)
+
+	deleted, err := DeleteUserAccessTokenByHash(owner.Id, surviving.Id, surviving.TokenHash)
 	require.NoError(t, err)
-	assert.Equal(t, first.TokenHash, deleted.TokenHash)
-	found, err := FindUserAccessTokenByHash(first.TokenHash)
+	assert.Equal(t, surviving.TokenHash, deleted.TokenHash)
+	found, err := FindUserAccessTokenByHash(surviving.TokenHash)
 	require.NoError(t, err)
 	assert.Nil(t, found)
+
+	deletedOther, err := DeleteUserAccessToken(owner.Id, afterExpired.Id)
+	require.NoError(t, err)
+	assert.Equal(t, afterExpired.TokenHash, deletedOther.TokenHash)
 }
 
 func TestDisablingUserKeepsAccessTokensAndDeletingRemovesThem(t *testing.T) {

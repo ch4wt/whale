@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   authingLogin,
   fetchStatus,
@@ -79,6 +79,7 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
   const [fieldError, setFieldError] = useState<FieldError | null>(null)
   const [notice, setNotice] = useState<Notice | null>(null)
   const [busy, setBusy] = useState(false)
+  const submittingRef = useRef(false)
   const [turnstileToken, setTurnstileToken] = useState('')
   /** 换 key 让验证框重新挂载，拿一个新 token */
   const [turnstileKey, setTurnstileKey] = useState(0)
@@ -136,27 +137,36 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
     setMode(next)
     clearMessages()
     setCode('')
+    if (turnstileSiteKey) resetTurnstile()
   }
 
   const submit = async () => {
+    if (submittingRef.current) return
+    submittingRef.current = true
     setBusy(true)
     clearMessages()
+    let completed = false
     try {
       localStorage.setItem(LAST_SERVER, server.trim())
 
       if (step?.kind === 'loginCode') {
-        advance(await submitLoginCode(server, step.flowToken, code.trim(), viaWechat ? null : password))
+        const next = await submitLoginCode(server, step.flowToken, code.trim(), viaWechat ? null : password)
+        advance(next)
+        completed = next.kind === 'done'
         return
       }
       if (step?.kind === 'stepUpCode') {
         onDone(await submitStepUpCode(step.pending, step.method, code.trim()))
+        completed = true
         return
       }
 
       if (mode === 'wechat') {
         if (!code.trim()) throw new InputError('code', '请输入微信验证码')
         setViaWechat(true)
-        advance(await wechatLogin(server, code.trim()))
+        const next = await wechatLogin(server, code.trim())
+        advance(next)
+        completed = next.kind === 'done'
         return
       }
 
@@ -180,16 +190,18 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
           switchMode('login')
           setConfirm('')
           setNotice({ tone: 'success', text: '注册成功，请完成人机验证后登录' })
-          setBusy(false)
           return
         }
         setNotice({ tone: 'success', text: '注册成功，正在登录…' })
         onDone(await expectAuth(login(server, username.trim(), password)))
+        completed = true
         return
       }
 
       setViaWechat(false)
-      advance(await login(server, username.trim(), password, turnstile))
+      const next = await login(server, username.trim(), password, turnstile)
+      advance(next)
+      completed = next.kind === 'done'
     } catch (e) {
       const field =
         e instanceof InputError ? e.field : e instanceof ApiError && e.key ? FIELD_BY_KEY[e.key] : undefined
@@ -200,7 +212,11 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
       }
       if (field) setFieldError({ field, message })
       else setError(message)
-      setBusy(false)
+    } finally {
+      if (!completed) {
+        submittingRef.current = false
+        setBusy(false)
+      }
     }
   }
 
@@ -217,14 +233,23 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
 
         {status?.authing_enabled && !step && <>
           <button type="button" className="primary" disabled={busy} onClick={async () => {
+            if (submittingRef.current) return
+            submittingRef.current = true
             clearMessages()
             setBusy(true)
             setViaWechat(true)
+            let completed = false
             try {
-              advance(await authingLogin(server))
+              const next = await authingLogin(server)
+              advance(next)
+              completed = next.kind === 'done'
             } catch (err) {
               setError((err as Error).message)
-              setBusy(false)
+            } finally {
+              if (!completed) {
+                submittingRef.current = false
+                setBusy(false)
+              }
             }
           }}>{t('authingLogin')}</button>
           {showPassword && <p className="wechat-hint">{t('authingExisting')}</p>}
@@ -391,6 +416,7 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
               setStep(null)
               setCode('')
               clearMessages()
+              if (turnstileSiteKey) resetTurnstile()
             }}
           >
             返回

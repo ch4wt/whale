@@ -3,7 +3,7 @@
  * 支付完成后易支付会跳回 new-api 主站，客户端靠轮询订单状态得知到账。
  */
 import type { StoredAuth } from './auth.js'
-import { ApiError, request, requestRaw, responseError, type ApiEnvelope } from './http.js'
+import { ApiError, handleUnauthorizedResponse, request, requestRaw, responseError, type ApiEnvelope } from './http.js'
 
 export type GiftRecord = {
   id: number
@@ -71,6 +71,9 @@ const paymentRequest = async (auth: StoredAuth, path: string, json: unknown): Pr
     })
   } catch (error) {
     throw new ApiError(`连不上服务器：${(error as Error).message}`)
+  }
+  if (response.status === 401) {
+    handleUnauthorizedResponse(response.status, auth.token)
   }
   if (response.status === 403) throw new ApiError(SCOPE_DENIED_MESSAGE, 403)
 

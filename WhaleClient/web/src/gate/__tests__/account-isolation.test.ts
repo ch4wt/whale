@@ -321,8 +321,29 @@ test('signOut dispatches signout cleanup before clearing auth and resets chat st
     resetChatStore()
   })
 
-  signOut()
+  const called: Array<{ url: string; method: string; auth: string | null }> = []
+  let authPresentDuringServerRevoke = false
+  Object.defineProperty(globalThis, 'fetch', {
+    value: async (input: string | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      const headers = new Headers(init?.headers)
+      called.push({ url, method, auth: headers.get('Authorization') })
+      if (url.endsWith('/api/user/access_tokens/current')) {
+        authPresentDuringServerRevoke = Boolean(localStorage.getItem(AUTH_STORAGE_KEY))
+      }
+      return Response.json({ success: true, data: null })
+    },
+    configurable: true,
+  })
 
+  await signOut()
+
+  assert.deepEqual(called, [
+    { url: 'https://api.example.com/api/user/access_tokens/current', method: 'DELETE', auth: 'Bearer pat-a' },
+    { url: 'https://api.example.com/api/user/auth/logout', method: 'POST', auth: 'Bearer pat-a' },
+  ])
+  assert.equal(authPresentDuringServerRevoke, true)
   assert.equal(authPresentDuringSignOutEvent, true)
   assert.equal(reloaded, true)
   assert.equal(streamController.signal.aborted, true)
@@ -402,4 +423,92 @@ test('login syncs granted wallet:write scope and clears previous account caches'
   assert.equal(localStorage.getItem('whaleclient:apikey'), null)
   assert.equal(localStorage.getItem('chat-demo:api-key'), null)
   assert.equal(readSession()?.username, 'bob')
+})
+
+test('signOut still clears local storage and reloads when revoke fails with network error or 401', async () => {
+  for (const mode of ['network-error', 'unauthorized'] as const) {
+    saveAuth({
+      server: 'https://api.example.com',
+      token: 'pat-expired',
+      expiresAt: 9999999999,
+      user: { id: 10, username: 'alice' },
+    })
+    rememberUser('alice')
+    saveAvatar('/avatars/alice.png')
+    localStorage.setItem('whaleclient:apikey', JSON.stringify({ server: 'https://api.example.com', userId: 10, key: 'sk-a' }))
+    localStorage.setItem('chat-demo:api-key', 'sk-a')
+
+    let reloaded = false
+    Object.defineProperty(globalThis, 'location', {
+      value: {
+        origin: 'https://chat.example.com',
+        reload: () => {
+          reloaded = true
+        },
+      },
+      configurable: true,
+    })
+    Object.defineProperty(globalThis, 'fetch', {
+      value: async () => {
+        if (mode === 'network-error') {
+          throw new Error('network down')
+        }
+        return Response.json({ success: false, message: 'Unauthorized' }, { status: 401 })
+      },
+      configurable: true,
+    })
+
+    await signOut()
+
+    assert.equal(reloaded, true, mode)
+    assert.equal(loadAuth(), null, mode)
+    assert.equal(localStorage.getItem('whaleclient:user'), null, mode)
+    assert.equal(localStorage.getItem('whaleclient:avatar'), null, mode)
+    assert.equal(localStorage.getItem('whaleclient:apikey'), null, mode)
+    assert.equal(localStorage.getItem('chat-demo:api-key'), null, mode)
+  }
+})
+
+test('401 on stored PAT clears local auth once and notifies expiration without retrying', async () => {
+  saveAuth({
+    server: 'https://api.example.com',
+    token: 'pat-revoked',
+    expiresAt: 9999999999,
+    user: { id: 10, username: 'alice' },
+  })
+  rememberUser('alice')
+  saveAvatar('/avatars/alice.png')
+  localStorage.setItem('whaleclient:apikey', JSON.stringify({ server: 'https://api.example.com', userId: 10, key: 'sk-a' }))
+  localStorage.setItem('chat-demo:api-key', 'sk-a')
+
+  let fetchCount = 0
+  let expiredEvents = 0
+  const onExpired = () => {
+    expiredEvents += 1
+  }
+  window.addEventListener('whaleclient:auth-expired', onExpired)
+  Object.defineProperty(globalThis, 'fetch', {
+    value: async () => {
+      fetchCount += 1
+      return Response.json(
+        { success: false, message: 'Unauthorized, invalid access token', message_key: 'Unauthorized, invalid access token' },
+        { status: 401 }
+      )
+    },
+    configurable: true,
+  })
+
+  try {
+    const { fetchSelf } = await import('../api/auth.js')
+    await assert.rejects(() => fetchSelf(loadAuth()!), { status: 401 })
+    assert.equal(fetchCount, 1)
+    assert.equal(expiredEvents, 1)
+    assert.equal(loadAuth(), null)
+    assert.equal(localStorage.getItem('whaleclient:user'), null)
+    assert.equal(localStorage.getItem('whaleclient:avatar'), null)
+    assert.equal(localStorage.getItem('whaleclient:apikey'), null)
+    assert.equal(localStorage.getItem('chat-demo:api-key'), null)
+  } finally {
+    window.removeEventListener('whaleclient:auth-expired', onExpired)
+  }
 })

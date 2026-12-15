@@ -57,24 +57,6 @@ const pickAuthUser = (raw: AuthUser | null | undefined): AuthUser | undefined =>
   return Object.keys(user).length > 0 ? user : undefined
 }
 
-/** 删除本客户端遗留的访问令牌（只按名称前缀匹配，不动别的客户端） */
-const pruneOldTokens = async (server: string, sessionToken: string): Promise<void> => {
-  const list = await request<{ items?: { id: number; name?: string }[] }>(
-    server,
-    '/api/user/access_tokens',
-    { method: 'GET', bearer: sessionToken }
-  ).catch(() => null)
-  const items = list?.items ?? []
-  for (const item of items) {
-    if (item.name && item.name.startsWith('小虎鲸 Web')) {
-      await request(server, `/api/user/access_tokens/${item.id}`, {
-        method: 'DELETE',
-        bearer: sessionToken,
-      }).catch(() => undefined)
-    }
-  }
-}
-
 export const loadAuth = (): StoredAuth | null => {
   try {
     const raw = localStorage.getItem(AUTH_STORAGE_KEY)
@@ -291,9 +273,6 @@ const createAccessToken = async (
           json: { scope: 'access_token.generate', context, ...verification },
         })
 
-  // 先清掉本客户端之前建的令牌，避免撞到每用户令牌上限
-  await pruneOldTokens(server, sessionToken).catch(() => undefined)
-
   const created = await request<{ token: string; item?: { scopes?: string[] } }>(server, '/api/user/access_tokens', {
     method: 'POST',
     bearer: sessionToken,
@@ -333,6 +312,31 @@ const endSession = async ({ server, sessionToken }: PendingSession): Promise<voi
     method: 'POST',
     bearer: sessionToken,
   }).catch(() => undefined)
+}
+
+/** 退出登录时销毁当前 PAT，并同步通知服务端注销会话 */
+export const revokeSessionOnSignOut = async (auth: StoredAuth | null): Promise<void> => {
+  if (!auth?.server || !auth.token || auth.token === 'demo' || auth.keyOnly) return
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 3000)
+  try {
+    await Promise.allSettled([
+      request(auth.server, '/api/user/access_tokens/current', {
+        method: 'DELETE',
+        bearer: auth.token,
+        signal: controller.signal,
+        skipUnauthorizedHandler: true,
+      }),
+      request(auth.server, '/api/user/auth/logout', {
+        method: 'POST',
+        bearer: auth.token,
+        signal: controller.signal,
+        skipUnauthorizedHandler: true,
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 export const fetchSelf = async (auth: StoredAuth): Promise<StoredAuth['user']> => {

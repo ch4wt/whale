@@ -1,6 +1,40 @@
 /** 统一的 HTTP 封装：处理 new-api 的 {success, message, data} 包装 */
 import { rateLimitMessage, translateServerMessage } from './messages.js'
 
+export const AUTH_EXPIRED_EVENT = 'whaleclient:auth-expired'
+const AUTH_STORAGE_KEY = 'whaleclient:auth'
+const STORED_AUTH_CLEANUP_KEYS = [
+  AUTH_STORAGE_KEY,
+  'whaleclient:avatar',
+  'whaleclient:user',
+  'whaleclient:apikey',
+  'chat-demo:api-key',
+]
+
+export const handleUnauthorizedResponse = (
+  status: number,
+  bearer?: string,
+  skipUnauthorizedHandler?: boolean
+): void => {
+  if (skipUnauthorizedHandler || status !== 401 || !bearer || typeof localStorage === 'undefined') {
+    return
+  }
+  try {
+    const raw = localStorage.getItem(AUTH_STORAGE_KEY)
+    if (!raw) return
+    const parsed = JSON.parse(raw) as { token?: string } | null
+    if (!parsed || parsed.token !== bearer) return
+    for (const key of STORED_AUTH_CLEANUP_KEYS) {
+      localStorage.removeItem(key)
+    }
+  } catch {
+    return
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(AUTH_EXPIRED_EVENT))
+  }
+}
+
 export type ApiEnvelope<T> = {
   success?: boolean
   message?: string
@@ -46,9 +80,9 @@ export const normalizeServer = (input: string): string => {
 export const request = async <T>(
   server: string,
   path: string,
-  init: RequestInit & { bearer?: string; json?: unknown } = {}
+  init: RequestInit & { bearer?: string; json?: unknown; skipUnauthorizedHandler?: boolean } = {}
 ): Promise<T> => {
-  const { bearer, json, headers, ...rest } = init
+  const { bearer, json, headers, skipUnauthorizedHandler, ...rest } = init
   const finalHeaders = new Headers(headers)
   if (json !== undefined) finalHeaders.set('Content-Type', 'application/json')
   if (bearer) finalHeaders.set('Authorization', `Bearer ${bearer}`)
@@ -72,11 +106,13 @@ export const request = async <T>(
     body = text ? (JSON.parse(text) as ApiEnvelope<T>) : null
   } catch {
     if (response.status === 429) throw responseError(response, null)
+    handleUnauthorizedResponse(response.status, bearer, skipUnauthorizedHandler)
     throw new ApiError(text.slice(0, 200) || `HTTP ${response.status}`, response.status)
   }
 
   if (!response.ok || body?.success === false) {
     if (response.status === 429) throw responseError(response, body)
+    handleUnauthorizedResponse(response.status, bearer, skipUnauthorizedHandler)
     const translated = translateServerMessage(body?.message_key, body?.message_params)
     const fallback =
       response.status === 401

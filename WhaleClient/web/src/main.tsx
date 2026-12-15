@@ -13,6 +13,7 @@ import './demo/app/global.css'
 setupTheme()
 ensureKatex()
 import { ensureApiKey } from './gate/api/chat.js'
+import { AUTH_EXPIRED_EVENT, ApiError } from './gate/api/http.js'
 import {
   AUTH_STORAGE_KEY,
   DEMO_API_KEY_STORAGE,
@@ -95,11 +96,18 @@ const Root = () => {
   const needsUserIdentity = Boolean(!demo && auth && !auth.keyOnly && !hasStableUserId(auth))
   const chatScope = demo ? 'demo' : accountStorageScope(auth)
 
-  // 同标签页退出登录，以及其他标签页切换/退出账号时，立即清理内存态与缓存
+  // 同标签页退出登录、登录凭证 401 失效，以及其他标签页切换/退出账号时，立即清理内存态与缓存
   useEffect(() => {
     const onSignOut = () => {
       resetChatStore()
       setApiKey(null)
+    }
+    const onAuthExpired = () => {
+      resetChatStore()
+      setApiKey(null)
+      setKey(null)
+      setError('')
+      setAuth(null)
     }
     const onStorage = (event: StorageEvent) => {
       if (demo || (event.key !== AUTH_STORAGE_KEY && event.key !== null)) return
@@ -118,9 +126,11 @@ const Root = () => {
       }
     }
     window.addEventListener(SIGN_OUT_EVENT, onSignOut)
+    window.addEventListener(AUTH_EXPIRED_EVENT, onAuthExpired)
     window.addEventListener('storage', onStorage)
     return () => {
       window.removeEventListener(SIGN_OUT_EVENT, onSignOut)
+      window.removeEventListener(AUTH_EXPIRED_EVENT, onAuthExpired)
       window.removeEventListener('storage', onStorage)
     }
   }, [auth?.token, chatScope, demo])
@@ -141,6 +151,9 @@ const Root = () => {
           }
         } catch (err) {
           if (!alive) return
+          if (err instanceof ApiError && err.status === 401) {
+            return
+          }
           if (needsUserIdentity) {
             setError((err as Error).message)
             return

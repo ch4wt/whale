@@ -303,6 +303,29 @@ func DeleteAccessToken(c *gin.Context) {
 	common.ApiSuccess(c, nil)
 }
 
+// RevokeCurrentAccessToken revokes only the scoped access token presented in
+// the current request's Authorization header, verifying ownership before deletion.
+func RevokeCurrentAccessToken(c *gin.Context) {
+	if !c.GetBool("use_access_token") || c.GetBool("access_token_legacy") {
+		writeAccessTokenError(c, http.StatusBadRequest, "ACCESS_TOKEN_REQUIRED", "Unauthorized, not logged in and no access token provided")
+		return
+	}
+	userID := c.GetInt("id")
+	tokenID := c.GetInt("access_token_id")
+	tokenRef := c.GetString("access_token_ref")
+	token, err := model.DeleteUserAccessTokenByHash(userID, tokenID, tokenRef)
+	if errors.Is(err, model.ErrAccessTokenNotFound) {
+		writeAccessTokenError(c, http.StatusNotFound, "ACCESS_TOKEN_NOT_FOUND", model.ErrAccessTokenNotFound.Error())
+		return
+	}
+	if err != nil {
+		writeSecurityOperationError(c, err)
+		return
+	}
+	recordUserSecurityAudit(c, userID, "access_token.revoke", map[string]any{"token_id": token.Id, "name": token.Name, "token_ref": token.TokenHash})
+	common.ApiSuccess(c, nil)
+}
+
 // RevokeLegacyAccessToken removes the pre-scope users.access_token credential.
 // After the transition deadline the legacy token no longer exists for callers.
 func RevokeLegacyAccessToken(c *gin.Context) {

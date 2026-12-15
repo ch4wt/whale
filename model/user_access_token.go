@@ -116,14 +116,23 @@ func ListUserAccessTokens(userID int) ([]UserAccessToken, error) {
 }
 
 // CreateUserAccessToken inserts a token while holding the owner's users row, so
-// concurrent creates cannot exceed limit. Expired rows awaiting cleanup count.
+// concurrent creates cannot exceed limit. Expired rows are deleted first; if
+// active tokens still reach limit, the oldest tokens (created_at ASC, id ASC)
+// are evicted in FIFO order to make room for the new token.
 func CreateUserAccessToken(userID int, token *UserAccessToken, limit int) error {
 	if userID <= 0 || token == nil || token.TokenHash == "" {
 		return ErrAccessTokenNotFound
 	}
+	if limit <= 0 {
+		return ErrAccessTokenLimit
+	}
 	return DB.Transaction(func(tx *gorm.DB) error {
 		var user User
 		if err := lockForUpdate(tx).Select("id").First(&user, userID).Error; err != nil {
+			return err
+		}
+		now := common.GetTimestamp()
+		if err := tx.Where("user_id = ? AND expires_at > 0 AND expires_at < ?", userID, now).Delete(&UserAccessToken{}).Error; err != nil {
 			return err
 		}
 		var count int64
@@ -131,12 +140,26 @@ func CreateUserAccessToken(userID int, token *UserAccessToken, limit int) error 
 			return err
 		}
 		if count >= int64(limit) {
-			return ErrAccessTokenLimit
+			evictCount := int(count) - limit + 1
+			var evictIDs []int
+			if err := tx.Model(&UserAccessToken{}).
+				Where("user_id = ?", userID).
+				Order("created_at ASC").
+				Order("id ASC").
+				Limit(evictCount).
+				Pluck("id", &evictIDs).Error; err != nil {
+				return err
+			}
+			if len(evictIDs) > 0 {
+				if err := tx.Where("user_id = ? AND id IN ?", userID, evictIDs).Delete(&UserAccessToken{}).Error; err != nil {
+					return err
+				}
+			}
 		}
 		token.Id = 0
 		token.UserId = userID
 		if token.CreatedAt == 0 {
-			token.CreatedAt = common.GetTimestamp()
+			token.CreatedAt = now
 		}
 		return tx.Create(token).Error
 	})
@@ -167,15 +190,36 @@ func UpdateUserAccessToken(userID, id int, name string, scopes []string) (*UserA
 // DeleteUserAccessToken hard-deletes one token owned by userID and returns the
 // deleted row for auditing.
 func DeleteUserAccessToken(userID, id int) (*UserAccessToken, error) {
+	return deleteUserAccessToken(userID, id, "")
+}
+
+// DeleteUserAccessTokenByHash hard-deletes one token owned by userID matching
+// both id and tokenHash, ensuring self-revocation only removes the presented token.
+func DeleteUserAccessTokenByHash(userID, id int, tokenHash string) (*UserAccessToken, error) {
+	if userID <= 0 || id <= 0 || tokenHash == "" {
+		return nil, ErrAccessTokenNotFound
+	}
+	return deleteUserAccessToken(userID, id, tokenHash)
+}
+
+func deleteUserAccessToken(userID, id int, tokenHash string) (*UserAccessToken, error) {
 	var token UserAccessToken
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		if err := lockForUpdate(tx).Where("id = ? AND user_id = ?", id, userID).First(&token).Error; err != nil {
+		query := tx.Where("id = ? AND user_id = ?", id, userID)
+		if tokenHash != "" {
+			query = query.Where("token_hash = ?", tokenHash)
+		}
+		if err := lockForUpdate(query).First(&token).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrAccessTokenNotFound
 			}
 			return err
 		}
-		return tx.Where("id = ? AND user_id = ?", id, userID).Delete(&UserAccessToken{}).Error
+		del := tx.Where("id = ? AND user_id = ?", id, userID)
+		if tokenHash != "" {
+			del = del.Where("token_hash = ?", tokenHash)
+		}
+		return del.Delete(&UserAccessToken{}).Error
 	})
 	if err != nil {
 		return nil, err

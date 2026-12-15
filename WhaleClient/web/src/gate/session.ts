@@ -1,5 +1,12 @@
 /** 登录会话（new-api 账号 + PAT），供侧栏账号块与按账号存储隔离使用 */
-import { DEMO_API_KEY_STORAGE, USER_STORAGE_KEY, clearAuth, loadAuth, type StoredAuth } from './api/auth.js'
+import {
+  DEMO_API_KEY_STORAGE,
+  USER_STORAGE_KEY,
+  clearAuth,
+  loadAuth,
+  revokeSessionOnSignOut,
+  type StoredAuth,
+} from './api/auth.js'
 import { forgetApiKey } from './api/chat.js'
 
 export const SIGN_OUT_EVENT = 'whaleclient:signout'
@@ -91,13 +98,25 @@ export const rememberUser = (username: string): void => {
 /** 服务器地址去掉协议，便于在窄侧栏显示 */
 export const shortServer = (server: string): string => server.replace(/^https?:\/\//, '')
 
-export const signOut = (): void => {
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new Event(SIGN_OUT_EVENT))
-  }
-  clearAuth()
-  forgetApiKey()
-  localStorage.removeItem(USER_STORAGE_KEY)
-  localStorage.removeItem(DEMO_API_KEY_STORAGE)
-  location.reload()
+let signOutPromise: Promise<void> | null = null
+
+export const signOut = (): Promise<void> => {
+  if (signOutPromise) return signOutPromise
+  signOutPromise = (async () => {
+    const auth = loadAuth()
+    try {
+      await revokeSessionOnSignOut(auth)
+    } finally {
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event(SIGN_OUT_EVENT))
+      }
+      clearAuth()
+      forgetApiKey()
+      localStorage.removeItem(USER_STORAGE_KEY)
+      localStorage.removeItem(DEMO_API_KEY_STORAGE)
+      signOutPromise = null
+      location.reload()
+    }
+  })()
+  return signOutPromise
 }

@@ -90,6 +90,7 @@ func newAccessTokenTestRouter() *gin.Engine {
 	tokenRoute.POST("", CreateAccessToken)
 	tokenRoute.PATCH("/:id", UpdateAccessToken)
 	tokenRoute.DELETE("/:id", DeleteAccessToken)
+	tokenRoute.DELETE("/current", RevokeCurrentAccessToken)
 	tokenRoute.DELETE("/legacy", RevokeLegacyAccessToken)
 	adminRoute := userRoute.Group("/", middleware.AdminAuth())
 	adminRoute.DELETE("/:id", DeleteUser)
@@ -1256,3 +1257,113 @@ CREATE TABLE IF NOT EXISTS logs (
 ENGINE = MergeTree()
 PARTITION BY toYYYYMM(toDateTime(created_at))
 ORDER BY (created_at, request_id)`
+
+func TestAccessTokenFullAccountRotationSelfRevokeAndSecurityGuards(t *testing.T) {
+	user, legacy := setupAccessTokenAudit(t)
+	hashedPassword, err := common.Password2Hash("secret-pass-123")
+	require.NoError(t, err)
+	require.NoError(t, model.DB.Model(user).Update("password", hashedPassword).Error)
+
+	router := newAccessTokenTestRouter()
+	router.POST("/api/user/login", middleware.TurnstileCheck(), Login)
+	identity, browser := createAccessTokenTestSession(t, user.Id, "rotation-session")
+
+	// Seed 20 active access tokens with ascending creation timestamps.
+	baseTime := time.Now().Unix() - 100
+	var oldestRaw, secondRaw string
+	for i := range service.AccessTokenMaxPerUser {
+		suffix, genErr := common.GenerateRandomCharsKey(43)
+		require.NoError(t, genErr)
+		raw := model.AccessTokenPrefix + suffix
+		token := &model.UserAccessToken{
+			Name:      fmt.Sprintf("seed-%d", i),
+			TokenHash: model.AccessTokenFingerprint(raw),
+			TokenHint: model.AccessTokenHint(raw),
+			ExpiresAt: time.Now().Add(24 * time.Hour).Unix(),
+			CreatedAt: baseTime + int64(i),
+		}
+		require.NoError(t, token.SetScopes([]string{"profile:read"}))
+		require.NoError(t, model.CreateUserAccessToken(user.Id, token, service.AccessTokenMaxPerUser))
+		if i == 0 {
+			oldestRaw = raw
+		} else if i == 1 {
+			secondRaw = raw
+		}
+	}
+
+	// Failed Turnstile or wrong password must still block login and must not mutate tokens.
+	prevTurnstile := common.TurnstileCheckEnabled
+	prevPassLogin := common.PasswordLoginEnabled
+	prevPassEnc := common.PasswordLoginEncryptionEnabled
+	common.TurnstileCheckEnabled = true
+	common.PasswordLoginEnabled = true
+	common.PasswordLoginEncryptionEnabled = false
+	t.Cleanup(func() {
+		common.TurnstileCheckEnabled = prevTurnstile
+		common.PasswordLoginEnabled = prevPassLogin
+		common.PasswordLoginEncryptionEnabled = prevPassEnc
+	})
+
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/user/login", strings.NewReader(fmt.Sprintf(`{"username":"%s","password":"secret-pass-123"}`, user.Username)))
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginResp := httptest.NewRecorder()
+	router.ServeHTTP(loginResp, loginReq)
+	assert.Contains(t, loginResp.Body.String(), `"Turnstile token is empty"`)
+
+	common.TurnstileCheckEnabled = false
+	badPassReq := httptest.NewRequest(http.MethodPost, "/api/user/login", strings.NewReader(fmt.Sprintf(`{"username":"%s","password":"wrong-password"}`, user.Username)))
+	badPassReq.Header.Set("Content-Type", "application/json")
+	badPassResp := httptest.NewRecorder()
+	router.ServeHTTP(badPassResp, badPassReq)
+	assert.Contains(t, badPassResp.Body.String(), `"success":false`)
+
+	noProofResp := accessTokenRequest(router, http.MethodPost, "/api/user/access_tokens", browser, "", `{"name":"unverified","scopes":["profile:read"],"expires_at":0}`)
+	assert.Equal(t, http.StatusForbidden, noProofResp.Code)
+	tokensBefore, err := model.ListUserAccessTokens(user.Id)
+	require.NoError(t, err)
+	assert.Len(t, tokensBefore, service.AccessTokenMaxPerUser)
+
+	// Creating a 21st token succeeds, evicts the oldest token, and keeps count at 20.
+	proof := issueAccessTokenGenerateProof(t, identity, 0, "profile:read")
+	createResp := accessTokenRequest(router, http.MethodPost, "/api/user/access_tokens", browser, proof, `{"name":"client-21","scopes":["profile:read"],"expires_at":0}`)
+	require.Equal(t, http.StatusOK, createResp.Code, createResp.Body.String())
+
+	var created struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Token string `json:"token"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(createResp.Body.Bytes(), &created))
+	require.True(t, created.Success)
+	newestRaw := created.Data.Token
+	require.NotEmpty(t, newestRaw)
+
+	tokensAfterCreate, err := model.ListUserAccessTokens(user.Id)
+	require.NoError(t, err)
+	assert.Len(t, tokensAfterCreate, service.AccessTokenMaxPerUser)
+	assert.Equal(t, http.StatusUnauthorized, accessTokenRequest(router, http.MethodGet, "/api/user/self", oldestRaw, "", "").Code)
+	assert.Equal(t, http.StatusOK, accessTokenRequest(router, http.MethodGet, "/api/user/self", newestRaw, "", "").Code)
+
+	// Browser session and legacy token cannot call /current.
+	assert.Equal(t, http.StatusBadRequest, accessTokenRequest(router, http.MethodDelete, "/api/user/access_tokens/current", browser, "", "").Code)
+	assert.Equal(t, http.StatusBadRequest, accessTokenRequest(router, http.MethodDelete, "/api/user/access_tokens/current", legacy, "", "").Code)
+
+	// Self-revocation deletes only the presented PAT and leaves the rest intact.
+	revokeResp := accessTokenRequest(router, http.MethodDelete, "/api/user/access_tokens/current", newestRaw, "", "")
+	require.Equal(t, http.StatusOK, revokeResp.Code, revokeResp.Body.String())
+
+	tokensAfterRevoke, err := model.ListUserAccessTokens(user.Id)
+	require.NoError(t, err)
+	assert.Len(t, tokensAfterRevoke, service.AccessTokenMaxPerUser-1)
+	assert.Equal(t, http.StatusUnauthorized, accessTokenRequest(router, http.MethodGet, "/api/user/self", newestRaw, "", "").Code)
+	assert.Equal(t, http.StatusUnauthorized, accessTokenRequest(router, http.MethodDelete, "/api/user/access_tokens/current", newestRaw, "", "").Code)
+	assert.Equal(t, http.StatusOK, accessTokenRequest(router, http.MethodGet, "/api/user/self", secondRaw, "", "").Code)
+
+	var revoked []model.AuditLog
+	require.NoError(t, model.LOG_DB.Where("action = ?", "access_token.revoke").Find(&revoked).Error)
+	require.Len(t, revoked, 1)
+	encoded, err := common.Marshal(revoked)
+	require.NoError(t, err)
+	assert.NotContains(t, string(encoded), newestRaw)
+}
