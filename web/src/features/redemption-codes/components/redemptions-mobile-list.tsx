@@ -34,7 +34,11 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { formatQuota } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
-import { REDEMPTION_STATUS, REDEMPTION_STATUSES } from '../constants'
+import {
+  REDEMPTION_FUND_TYPES,
+  REDEMPTION_STATUS,
+  REDEMPTION_STATUSES,
+} from '../constants'
 import { isRedemptionExpired } from '../lib'
 import type { Redemption } from '../types'
 import { DataTableRowActions } from './data-table-row-actions'
@@ -163,8 +167,28 @@ export function RedemptionsMobileList(props: RedemptionsMobileListProps) {
 
             <div className='flex items-center justify-between gap-2 text-xs'>
               <span className='text-muted-foreground'>{t('Quota')}</span>
-              <span className='font-medium tabular-nums'>
-                {formatQuota(redemption.quota)}
+              <span className='flex items-center gap-2 font-medium tabular-nums'>
+                <StatusBadge
+                  label={t(
+                    REDEMPTION_FUND_TYPES[
+                      redemption.fund_type === 'mixed' ||
+                      redemption.fund_type === 'gift'
+                        ? redemption.fund_type
+                        : 'paid'
+                    ].labelKey
+                  )}
+                  variant={
+                    REDEMPTION_FUND_TYPES[
+                      redemption.fund_type === 'mixed' ||
+                      redemption.fund_type === 'gift'
+                        ? redemption.fund_type
+                        : 'paid'
+                    ].variant
+                  }
+                  size='sm'
+                  copyable={false}
+                />
+                <span>{formatQuota(redemption.quota)}</span>
               </span>
             </div>
           </div>

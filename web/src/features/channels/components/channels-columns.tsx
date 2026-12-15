@@ -1172,6 +1172,36 @@ export function useChannelsColumns(
         enableSorting: false,
       },
 
+      // Cost Ratio column
+      {
+        accessorKey: 'cost_ratio',
+        header: t('Cost Ratio'),
+        meta: { mobileHidden: true },
+        cell: ({ row }) => {
+          if (isTagAggregateRow(row.original)) {
+            return <span className='text-muted-foreground text-xs'>-</span>
+          }
+          const ratio = row.original.cost_ratio ?? 1
+          let ratioVariant: StatusBadgeProps['variant'] = 'neutral'
+          if (ratio === 0) {
+            ratioVariant = 'success'
+          } else if (ratio < 1) {
+            ratioVariant = 'info'
+          }
+          return (
+            <StatusBadge
+              label={`${ratio.toFixed(2)}×`}
+              variant={ratioVariant}
+              size='sm'
+              copyable={false}
+              className='-ml-1.5 font-mono tabular-nums'
+            />
+          )
+        },
+        size: 96,
+        enableSorting: false,
+      },
+
       // Balance column (Used/Remaining)
       {
         accessorKey: 'balance',

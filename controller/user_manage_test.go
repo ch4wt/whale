@@ -69,7 +69,7 @@ func setupManageUserTestDB(t *testing.T) *gorm.DB {
 			}
 		}
 	})
-	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.CasbinRule{}, &model.AuthzRole{}, &model.AuthFlow{}, &model.TwoFA{}, &model.PasskeyCredential{}, &model.UserAccessToken{}))
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.GiftRecord{}, &model.WalletAdjustment{}, &model.UserSession{}, &model.CasbinRule{}, &model.AuthzRole{}, &model.AuthFlow{}, &model.TwoFA{}, &model.PasskeyCredential{}, &model.UserAccessToken{}))
 	require.NoError(t, logDB.AutoMigrate(&model.Log{}, &model.AuditLog{}))
 	versionQuery := "SELECT version()"
 	if dialect == "sqlite" {
@@ -240,16 +240,11 @@ func createQuotaTestOperator(t *testing.T, db *gorm.DB, role int) model.User {
 
 func TestManageUserQuotaRecordsTopupAndAudit(t *testing.T) {
 	for _, tc := range []struct {
-		name, mode, action, content string
-		value, wantQuota            int
+		name, mode, adjustType, walletTarget, action, content string
+		value, wantQuota, wantDelta                           int
 	}{
-		{"add", "add", "user.quota_add", "Increased user quota by 500", 500, 1500},
-		{"subtract", "subtract", "user.quota_subtract", "Decreased user quota by 500", 500, 500},
-		{"override_up", "override", "user.quota_override", "Overrode user quota from 1000 to 1500", 1500, 1500},
-		{"override_down", "override", "user.quota_override", "Overrode user quota from 1000 to 500", 500, 500},
-		{"override_unchanged", "override", "user.quota_override", "Overrode user quota from 1000 to 1000", 1000, 1000},
-		{"override_zero", "override", "user.quota_override", "Overrode user quota from 1000 to 0", 0, 0},
-		{"override_negative", "override", "user.quota_override", "Overrode user quota from 1000 to -1", -1, -1},
+		{"add", "add", model.WalletAdjustOfflineTopup, "", "user.quota_add", "Increased user quota by 500", 500, 1500, 500},
+		{"subtract", "subtract", model.WalletAdjustErrorCorrection, model.WalletTargetPaid, "user.quota_subtract", "Decreased user quota by -500", 500, 500, -500},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := setupManageUserTestDB(t)
@@ -257,11 +252,12 @@ func TestManageUserQuotaRecordsTopupAndAudit(t *testing.T) {
 			require.NoError(t, db.Create(&user).Error)
 			createQuotaTestOperator(t, db, common.RoleRootUser)
 
-			recorder := performManageUserRequest(t, fmt.Sprintf(`{"id":%d,"action":"add_quota","mode":%q,"value":%d}`, user.Id, tc.mode, tc.value))
+			recorder := performManageUserRequest(t, fmt.Sprintf(`{"id":%d,"action":"add_quota","mode":%q,"adjust_type":%q,"wallet_target":%q,"value":%d,"note":"audit reason"}`, user.Id, tc.mode, tc.adjustType, tc.walletTarget, tc.value))
 			assert.Equal(t, http.StatusOK, recorder.Code)
 			require.Contains(t, recorder.Body.String(), `"success":true`)
 			require.NoError(t, db.First(&user, user.Id).Error)
 			assert.Equal(t, tc.wantQuota, user.Quota)
+			assert.Equal(t, tc.wantQuota, user.PaidQuota)
 
 			logs, total, err := model.GetAllLogs(model.LogFilter{Type: model.LogTypeTopup}, 0, 20)
 			require.NoError(t, err)
@@ -286,9 +282,17 @@ func TestManageUserQuotaRecordsTopupAndAudit(t *testing.T) {
 			assert.Equal(t, tc.action, other.Op.Action)
 			params, err := common.Marshal(other.Op.Params)
 			require.NoError(t, err)
-			expectedParams := model.AuditFields{"target_user_id": user.Id, "target_username": user.Username, "mode": tc.mode, "requested_quota": tc.value, "from": 1000, "to": tc.wantQuota}
-			if tc.mode != "override" {
-				expectedParams["quota"] = tc.value
+			expectedParams := model.AuditFields{
+				"target_user_id":  user.Id,
+				"target_username": user.Username,
+				"mode":            tc.mode,
+				"adjust_type":     tc.adjustType,
+				"wallet_target":   tc.walletTarget,
+				"requested_quota": tc.value,
+				"from":            1000,
+				"to":              tc.wantQuota,
+				"quota":           tc.wantDelta,
+				"note":            "audit reason",
 			}
 			expected, err := common.Marshal(expectedParams)
 			require.NoError(t, err)
@@ -313,20 +317,34 @@ func TestManageUserQuotaRecordsTopupAndAudit(t *testing.T) {
 			assert.Equal(t, "quota-test-request", audits[0].RequestId)
 		})
 	}
+
+	t.Run("override_is_banned", func(t *testing.T) {
+		db := setupManageUserTestDB(t)
+		user := model.User{Username: "quota-owner", Role: common.RoleCommonUser, Quota: 1000, AffCode: "quota-owner-aff"}
+		require.NoError(t, db.Create(&user).Error)
+		createQuotaTestOperator(t, db, common.RoleRootUser)
+
+		recorder := performManageUserRequest(t, fmt.Sprintf(`{"id":%d,"action":"add_quota","mode":"override","value":1500,"adjust_type":"error_correction","wallet_target":"paid","note":"should fail"}`, user.Id))
+		assert.Equal(t, http.StatusBadRequest, recorder.Code)
+		assert.Contains(t, recorder.Body.String(), `"success":false`)
+		require.NoError(t, db.First(&user, user.Id).Error)
+		assert.Equal(t, 1000, user.Quota)
+	})
 }
 
 func TestManageUserQuotaFailuresDoNotRecordTopup(t *testing.T) {
 	for _, tc := range []struct {
-		name, mode string
-		value      int
-		failUpdate bool
+		name, mode, adjustType, walletTarget, note, wantReason string
+		value                                                  int
+		failUpdate                                             bool
 	}{
-		{"zero_add", "add", 0, false},
-		{"negative_subtract", "subtract", -1, false},
-		{"invalid_mode", "invalid", 500, false},
-		{"add_update_error", "add", 500, true},
-		{"subtract_update_error", "subtract", 500, true},
-		{"override_update_error", "override", 500, true},
+		{"zero_add", "add", model.WalletAdjustOfflineTopup, "", "note", "invalid_parameters", 0, false},
+		{"negative_subtract", "subtract", model.WalletAdjustOfflineTopup, "", "note", "invalid_parameters", -1, false},
+		{"missing_note", "add", model.WalletAdjustOfflineTopup, "", "", "missing_adjust_type_or_note", 500, false},
+		{"missing_adjust_type", "add", "", "", "note", "missing_adjust_type_or_note", 500, false},
+		{"banned_override", "override", model.WalletAdjustErrorCorrection, model.WalletTargetPaid, "note", "raw_quota_overwrite_banned", 500, false},
+		{"add_update_error", "add", model.WalletAdjustOfflineTopup, "", "note", "database_error", 500, true},
+		{"subtract_update_error", "subtract", model.WalletAdjustErrorCorrection, model.WalletTargetPaid, "note", "database_error", 500, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := setupManageUserTestDB(t)
@@ -340,7 +358,7 @@ func TestManageUserQuotaFailuresDoNotRecordTopup(t *testing.T) {
 					}
 				}))
 			}
-			recorder := performManageUserRequest(t, fmt.Sprintf(`{"id":%d,"action":"add_quota","mode":%q,"value":%d}`, user.Id, tc.mode, tc.value))
+			recorder := performManageUserRequest(t, fmt.Sprintf(`{"id":%d,"action":"add_quota","mode":%q,"adjust_type":%q,"wallet_target":%q,"value":%d,"note":%q}`, user.Id, tc.mode, tc.adjustType, tc.walletTarget, tc.value, tc.note))
 			assert.Contains(t, recorder.Body.String(), `"success":false`)
 			require.NoError(t, db.First(&user, user.Id).Error)
 			assert.Equal(t, 1000, user.Quota)
@@ -358,11 +376,7 @@ func TestManageUserQuotaFailuresDoNotRecordTopup(t *testing.T) {
 			assert.NotContains(t, string(params), `"to"`)
 			assert.NotContains(t, string(params), `"target_username"`)
 			assert.NotContains(t, string(params), "quota update unavailable")
-			reason := "invalid_parameters"
-			if tc.failUpdate {
-				reason = "database_error"
-			}
-			assert.Contains(t, string(params), `"failure_reason":"`+reason+`"`)
+			assert.Contains(t, string(params), `"failure_reason":"`+tc.wantReason+`"`)
 			assert.Contains(t, string(params), fmt.Sprintf(`"requested_quota":%d`, tc.value))
 		})
 	}
@@ -380,7 +394,7 @@ func TestManageUserQuotaLogFailureKeepsSuccessfulAdjustment(t *testing.T) {
 					tx.AddError(errors.New("quota log unavailable"))
 				}
 			}))
-			recorder := performManageUserRequest(t, fmt.Sprintf(`{"id":%d,"action":"add_quota","mode":"add","value":500}`, user.Id))
+			recorder := performManageUserRequest(t, fmt.Sprintf(`{"id":%d,"action":"add_quota","mode":"add","adjust_type":"offline_topup","value":500,"note":"log failure test"}`, user.Id))
 			assert.Contains(t, recorder.Body.String(), `"success":true`)
 			require.NoError(t, db.First(&user, user.Id).Error)
 			assert.Equal(t, 1500, user.Quota)
@@ -400,22 +414,22 @@ func TestManageUserQuotaLogFailureKeepsSuccessfulAdjustment(t *testing.T) {
 
 func TestManageUserQuotaTargetsAndWalletBounds(t *testing.T) {
 	for _, tc := range []struct {
-		name, mode, reason                                string
+		name, mode, adjustType, walletTarget, reason      string
 		before, value, targetID, targetRole, operatorRole int
 		deleted, failRead                                 bool
 	}{
-		{name: "zero_id", mode: "add", value: 1, reason: "invalid_parameters"},
-		{name: "negative_id", mode: "subtract", value: 1, targetID: -1, reason: "invalid_parameters"},
-		{name: "missing", mode: "override", value: 1, targetID: 12345, reason: "target_not_found"},
-		{name: "deleted", mode: "add", value: 1, targetID: 1, deleted: true, reason: "target_not_found"},
-		{name: "peer_admin", mode: "add", value: 1, targetID: 1, targetRole: common.RoleAdminUser, operatorRole: common.RoleAdminUser, reason: "permission_denied"},
-		{name: "higher_role", mode: "override", value: 1, targetID: 1, targetRole: common.RoleRootUser, operatorRole: common.RoleAdminUser, reason: "permission_denied"},
-		{name: "read_error", mode: "add", value: 1, targetID: 1, failRead: true, reason: "database_error"},
-		{name: "add_overflow", mode: "add", before: common.MaxWalletQuota, value: 1, targetID: 1, reason: "quota_limit_exceeded"},
-		{name: "subtract_underflow", mode: "subtract", before: -common.MaxWalletQuota, value: 1, targetID: 1, reason: "quota_limit_exceeded"},
-		{name: "oversized_add", mode: "add", value: common.MaxWalletQuota + 1, targetID: 1, reason: "quota_limit_exceeded"},
-		{name: "oversized_subtract", mode: "subtract", value: common.MaxWalletQuota + 1, targetID: 1, reason: "quota_limit_exceeded"},
-		{name: "oversized_override", mode: "override", value: -common.MaxWalletQuota - 1, targetID: 1, reason: "quota_limit_exceeded"},
+		{name: "zero_id", mode: "add", adjustType: model.WalletAdjustOfflineTopup, value: 1, reason: "invalid_parameters"},
+		{name: "negative_id", mode: "subtract", adjustType: model.WalletAdjustErrorCorrection, walletTarget: model.WalletTargetPaid, value: 1, targetID: -1, reason: "invalid_parameters"},
+		{name: "missing", mode: "add", adjustType: model.WalletAdjustOfflineTopup, value: 1, targetID: 12345, reason: "target_not_found"},
+		{name: "deleted", mode: "add", adjustType: model.WalletAdjustOfflineTopup, value: 1, targetID: 1, deleted: true, reason: "target_not_found"},
+		{name: "peer_admin", mode: "add", adjustType: model.WalletAdjustOfflineTopup, value: 1, targetID: 1, targetRole: common.RoleAdminUser, operatorRole: common.RoleAdminUser, reason: "permission_denied"},
+		{name: "higher_role", mode: "add", adjustType: model.WalletAdjustOfflineTopup, value: 1, targetID: 1, targetRole: common.RoleRootUser, operatorRole: common.RoleAdminUser, reason: "permission_denied"},
+		{name: "read_error", mode: "add", adjustType: model.WalletAdjustOfflineTopup, value: 1, targetID: 1, failRead: true, reason: "database_error"},
+		{name: "add_overflow", mode: "add", adjustType: model.WalletAdjustOfflineTopup, before: common.MaxWalletQuota, value: 1, targetID: 1, reason: "quota_limit_exceeded"},
+		{name: "subtract_underflow", mode: "subtract", adjustType: model.WalletAdjustErrorCorrection, walletTarget: model.WalletTargetPaid, before: -common.MaxWalletQuota, value: 1, targetID: 1, reason: "quota_limit_exceeded"},
+		{name: "oversized_add", mode: "add", adjustType: model.WalletAdjustOfflineTopup, value: common.MaxWalletQuota + 1, targetID: 1, reason: "quota_limit_exceeded"},
+		{name: "oversized_subtract", mode: "subtract", adjustType: model.WalletAdjustErrorCorrection, walletTarget: model.WalletTargetPaid, value: common.MaxWalletQuota + 1, targetID: 1, reason: "quota_limit_exceeded"},
+		{name: "banned_override", mode: "override", adjustType: model.WalletAdjustErrorCorrection, walletTarget: model.WalletTargetPaid, value: 100, targetID: 1, reason: "raw_quota_overwrite_banned"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := setupManageUserTestDB(t)
@@ -434,7 +448,7 @@ func TestManageUserQuotaTargetsAndWalletBounds(t *testing.T) {
 			}
 			recorder := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(recorder)
-			c.Request = httptest.NewRequest(http.MethodPost, "/api/user/manage", strings.NewReader(fmt.Sprintf(`{"id":%d,"action":"add_quota","mode":%q,"value":%d}`, tc.targetID, tc.mode, tc.value)))
+			c.Request = httptest.NewRequest(http.MethodPost, "/api/user/manage", strings.NewReader(fmt.Sprintf(`{"id":%d,"action":"add_quota","mode":%q,"adjust_type":%q,"wallet_target":%q,"value":%d,"note":"bounds test"}`, tc.targetID, tc.mode, tc.adjustType, tc.walletTarget, tc.value)))
 			role := tc.operatorRole
 			if role == 0 {
 				role = common.RoleRootUser
@@ -454,7 +468,14 @@ func TestManageUserQuotaTargetsAndWalletBounds(t *testing.T) {
 			assert.False(t, audits[0].Success)
 			params, err := common.Marshal(audits[0].Other.Op.Params)
 			require.NoError(t, err)
-			expected, err := common.Marshal(model.AuditFields{"target_user_id": tc.targetID, "mode": tc.mode, "requested_quota": tc.value, "failure_reason": tc.reason})
+			expected, err := common.Marshal(model.AuditFields{
+				"target_user_id":  tc.targetID,
+				"mode":            tc.mode,
+				"adjust_type":     tc.adjustType,
+				"wallet_target":   tc.walletTarget,
+				"requested_quota": tc.value,
+				"failure_reason":  tc.reason,
+			})
 			require.NoError(t, err)
 			assert.JSONEq(t, string(expected), string(params))
 			assert.NotContains(t, audits[0].Content, user.Username)
@@ -475,19 +496,20 @@ func TestManageUserQuotaMiddlewareKeepsOneOperationPerRequest(t *testing.T) {
 	router.POST("/api/user/manage", middleware.AdminAuth(), ManageUser)
 	for _, tc := range []struct {
 		body, action string
+		status       int
 		success      bool
 	}{
-		{`{"id":9999,"action":"add_quota","mode":"add","value":100}`, "user.quota_add", true},
-		{`{"id":9999,"action":"add_quota","mode":"subtract","value":0}`, "user.quota_subtract", false},
-		{`{"id":9999,"action":"add_quota","mode":"invalid","value":1}`, "generic", false},
-		{`{"id":`, "generic", false},
+		{`{"id":9999,"action":"add_quota","mode":"add","adjust_type":"internal_grant","value":100,"note":"root grant"}`, "user.quota_add", http.StatusOK, true},
+		{`{"id":9999,"action":"add_quota","mode":"subtract","adjust_type":"error_correction","wallet_target":"paid","value":0,"note":"zero"}`, "user.quota_subtract", http.StatusBadRequest, false},
+		{`{"id":9999,"action":"add_quota","mode":"override","adjust_type":"error_correction","wallet_target":"paid","value":1,"note":"banned"}`, "user.quota_override", http.StatusBadRequest, false},
+		{`{"id":`, "generic", http.StatusOK, false},
 	} {
 		recorder := httptest.NewRecorder()
 		request := httptest.NewRequest(http.MethodPost, "/api/user/manage", strings.NewReader(tc.body))
 		request.Header.Set("Authorization", "Bearer "+pat)
 		request.Header.Set("Content-Type", "application/json")
 		router.ServeHTTP(recorder, request)
-		assert.Equal(t, http.StatusOK, recorder.Code)
+		assert.Equal(t, tc.status, recorder.Code)
 		assert.Contains(t, recorder.Body.String(), fmt.Sprintf(`"success":%t`, tc.success))
 		requestID := recorder.Header().Get(common.RequestIdKey)
 		require.NotEmpty(t, requestID)
@@ -575,17 +597,15 @@ func TestManageUserQuotaConcurrentSnapshots(t *testing.T) {
 
 func TestManageUserQuotaCacheUsesCommittedIntegerDifference(t *testing.T) {
 	for _, tc := range []struct {
-		name, mode                               string
+		name, mode, adjustType, walletTarget     string
 		before, cached, value, after, wantCached int
 		failUpdate, failCache, missingCache      bool
 	}{
-		{name: "add_preserves_reservations", mode: "add", before: 1000, cached: 900, value: 500, after: 1500, wantCached: 1400},
-		{name: "subtract_preserves_reservations", mode: "subtract", before: 1000, cached: 900, value: 500, after: 500, wantCached: 400},
-		{name: "override_preserves_reservations", mode: "override", before: 1000, cached: 900, value: 2000, after: 2000, wantCached: 1900},
-		{name: "large_odd_difference", mode: "override", before: common.MaxWalletQuota - 1, cached: common.MaxWalletQuota - 1, value: -common.MaxWalletQuota, after: -common.MaxWalletQuota, wantCached: -common.MaxWalletQuota},
-		{name: "rollback_does_not_change_cache", mode: "subtract", before: 1000, cached: 900, value: 500, after: 1000, wantCached: 900, failUpdate: true},
-		{name: "cache_error_keeps_committed_change", mode: "add", before: 1000, value: 500, after: 1500, failCache: true},
-		{name: "missing_cache_is_not_partially_created", mode: "add", before: 1000, value: 500, after: 1500, missingCache: true},
+		{name: "add_preserves_reservations", mode: "add", adjustType: model.WalletAdjustOfflineTopup, before: 1000, cached: 900, value: 500, after: 1500, wantCached: 1400},
+		{name: "subtract_preserves_reservations", mode: "subtract", adjustType: model.WalletAdjustErrorCorrection, walletTarget: model.WalletTargetPaid, before: 1000, cached: 900, value: 500, after: 500, wantCached: 400},
+		{name: "rollback_does_not_change_cache", mode: "subtract", adjustType: model.WalletAdjustErrorCorrection, walletTarget: model.WalletTargetPaid, before: 1000, cached: 900, value: 500, after: 1000, wantCached: 900, failUpdate: true},
+		{name: "cache_error_keeps_committed_change", mode: "add", adjustType: model.WalletAdjustOfflineTopup, before: 1000, value: 500, after: 1500, failCache: true},
+		{name: "missing_cache_is_not_partially_created", mode: "add", adjustType: model.WalletAdjustOfflineTopup, before: 1000, value: 500, after: 1500, missingCache: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := setupManageUserTestDB(t)
@@ -625,7 +645,7 @@ func TestManageUserQuotaCacheUsesCommittedIntegerDifference(t *testing.T) {
 					}
 				}))
 			}
-			recorder := performManageUserRequest(t, fmt.Sprintf(`{"id":%d,"action":"add_quota","mode":%q,"value":%d}`, user.Id, tc.mode, tc.value))
+			recorder := performManageUserRequest(t, fmt.Sprintf(`{"id":%d,"action":"add_quota","mode":%q,"adjust_type":%q,"wallet_target":%q,"value":%d,"note":"cache sync test"}`, user.Id, tc.mode, tc.adjustType, tc.walletTarget, tc.value))
 			assert.Contains(t, recorder.Body.String(), fmt.Sprintf(`"success":%t`, !tc.failUpdate))
 			require.NoError(t, db.First(&user, user.Id).Error)
 			assert.Equal(t, tc.after, user.Quota)

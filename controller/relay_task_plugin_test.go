@@ -59,6 +59,7 @@ func (b *taskSubmissionTestBilling) Reserve(int) error {
 }
 
 func (b *taskSubmissionTestBilling) ReserveBeforeSubmit(quota int) error { return b.Reserve(quota) }
+func (*taskSubmissionTestBilling) WalletBreakdown() (int, int)           { return 0, 0 }
 
 func TestPresentTaskSubmissionUsesNativePresenterAfterPersistence(t *testing.T) {
 	plugin, err := pluginruntime.CompilePlugin(`

@@ -30,7 +30,11 @@ import {
 } from '@/components/ui/tooltip'
 import { formatQuota, formatTimestampToDate } from '@/lib/format'
 
-import { REDEMPTION_FILTER_EXPIRED, REDEMPTION_STATUSES } from '../constants'
+import {
+  REDEMPTION_FILTER_EXPIRED,
+  REDEMPTION_FUND_TYPES,
+  REDEMPTION_STATUSES,
+} from '../constants'
 import { isRedemptionExpired, isTimestampExpired } from '../lib'
 import type { Redemption } from '../types'
 import { DataTableRowActions } from './data-table-row-actions'
@@ -169,6 +173,54 @@ export function useRedemptionsColumns(): ColumnDef<Redemption>[] {
         )
       },
       size: 120,
+    },
+    {
+      id: 'fund_type',
+      accessorKey: 'fund_type',
+      header: t('Fund Type'),
+      meta: { mobileHidden: true },
+      cell: ({ row }) => {
+        const redemption = row.original
+        const fundType =
+          redemption.fund_type === 'mixed' || redemption.fund_type === 'gift'
+            ? redemption.fund_type
+            : 'paid'
+        const config = REDEMPTION_FUND_TYPES[fundType]
+        const hasDetails =
+          fundType === 'mixed' ||
+          (fundType === 'gift' && (redemption.gift_expire_days ?? 0) > 0)
+        const badge = (
+          <StatusBadge
+            label={t(config.labelKey)}
+            variant={config.variant}
+            copyable={false}
+            className={hasDetails ? '-ml-1.5 cursor-help' : '-ml-1.5'}
+          />
+        )
+        if (!hasDetails) return badge
+        return (
+          <Tooltip>
+            <TooltipTrigger render={badge} />
+            <TooltipContent>
+              <div className='space-y-1 text-xs tabular-nums'>
+                {fundType === 'mixed' && (
+                  <div>
+                    {t('Paid Amount (CNY)')}: ¥
+                    {(redemption.paid_amount_cny ?? 0).toFixed(2)}
+                  </div>
+                )}
+                <div>
+                  {t('Gift Expiration Days')}:{' '}
+                  {redemption.gift_expire_days
+                    ? `${redemption.gift_expire_days}d`
+                    : t('Never')}
+                </div>
+              </div>
+            </TooltipContent>
+          </Tooltip>
+        )
+      },
+      size: 110,
     },
     {
       accessorKey: 'created_time',

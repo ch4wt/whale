@@ -52,6 +52,10 @@ func (s *BillingSession) Settle(actualQuota int) error {
 	}
 	delta := actualQuota - s.preConsumedQuota
 	if delta == 0 {
+		if w, ok := s.funding.(*WalletFunding); ok {
+			s.relayInfo.WalletPaidUsed = w.ledger.PaidDeducted
+			s.relayInfo.WalletGiftUsed = w.ledger.GiftDeducted
+		}
 		s.settled = true
 		return nil
 	}
@@ -61,6 +65,10 @@ func (s *BillingSession) Settle(actualQuota int) error {
 			return err
 		}
 		s.fundingSettled = true
+	}
+	if w, ok := s.funding.(*WalletFunding); ok {
+		s.relayInfo.WalletPaidUsed = w.ledger.PaidDeducted
+		s.relayInfo.WalletGiftUsed = w.ledger.GiftDeducted
 	}
 	// 2) 调整令牌额度
 	var tokenErr error
@@ -153,6 +161,27 @@ func (s *BillingSession) needsRefundLocked() bool {
 // GetPreConsumedQuota 返回实际预扣的额度。
 func (s *BillingSession) GetPreConsumedQuota() int {
 	return s.preConsumedQuota
+}
+
+// WalletBreakdown 返回本次计费会话累计的实付/赠金扣减拆分。
+func (s *BillingSession) WalletBreakdown() (paidUsed int, giftUsed int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if w, ok := s.funding.(*WalletFunding); ok {
+		return w.ledger.PaidDeducted, w.ledger.GiftDeducted
+	}
+	return 0, 0
+}
+
+// WalletLedger 返回当前钱包扣款明细的深拷贝，用于持久化到异步任务供后续原路退款。
+func (s *BillingSession) WalletLedger() *model.WalletDeduction {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if w, ok := s.funding.(*WalletFunding); ok {
+		l := w.Ledger()
+		return &l
+	}
+	return nil
 }
 
 func (s *BillingSession) Reserve(targetQuota int) error {
@@ -276,13 +305,13 @@ func (s *BillingSession) reserveFunding(delta int, requireAvailableQuota bool) e
 			return nil
 		}
 		// 与结算补扣（SettleBilling 正差额 → WalletFunding.Settle）语义一致：
-		// 全额无条件扣减，余额不足的部分记为欠费（余额可为负），不中断请求，
-		// 保证日志记录的预扣额度与用户余额的实际变动始终对账一致。
-		// DecreaseUserQuota 仅在数据库错误时失败。
-		if err := model.DecreaseUserQuota(funding.userId, delta, false); err != nil {
+		// FEFO 扣减赠金（不低于 0），余额不足的部分仅在实付钱包上记为小额欠费，不中断请求。
+		deduction, err := model.ConsumeWalletQuotaForce(funding.userId, delta)
+		if err != nil {
 			return types.NewError(err, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
 		}
 		funding.consumed += delta
+		funding.ledger.Merge(deduction)
 		return nil
 	case *SubscriptionFunding:
 		if err := model.PostConsumeUserSubscriptionDelta(funding.subscriptionId, int64(delta)); err != nil {
@@ -303,10 +332,10 @@ func (s *BillingSession) reserveFunding(delta int, requireAvailableQuota bool) e
 func (s *BillingSession) rollbackFundingReserve(delta int) {
 	switch funding := s.funding.(type) {
 	case *WalletFunding:
-		if err := model.IncreaseUserQuota(funding.userId, delta, false); err != nil {
+		if _, _, _, err := model.RefundWalletQuota(funding.userId, delta, &funding.ledger); err != nil {
 			common.SysLog(common.LogText("error rolling back wallet funding reserve: %s", err.Error()))
 		} else {
-			funding.consumed -= delta
+			funding.consumed = max(funding.consumed-delta, 0)
 		}
 	case *SubscriptionFunding:
 		if err := model.PostConsumeUserSubscriptionDelta(funding.subscriptionId, -int64(delta)); err != nil {
@@ -367,6 +396,10 @@ func (s *BillingSession) syncRelayInfo() {
 	info.FinalPreConsumedQuota = s.preConsumedQuota
 	info.BillingSource = s.funding.Source()
 
+	if w, ok := s.funding.(*WalletFunding); ok {
+		info.WalletPaidUsed = w.ledger.PaidDeducted
+		info.WalletGiftUsed = w.ledger.GiftDeducted
+	}
 	if sub, ok := s.funding.(*SubscriptionFunding); ok {
 		info.SubscriptionId = sub.subscriptionId
 		info.SubscriptionPreConsumed = sub.preConsumed + int64(s.extraReserved)

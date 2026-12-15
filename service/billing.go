@@ -7,6 +7,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
@@ -88,6 +89,7 @@ func SettleBilling(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, actualQuo
 		if err := relayInfo.Billing.Settle(actualQuota); err != nil {
 			return err
 		}
+		relayInfo.WalletPaidUsed, relayInfo.WalletGiftUsed = relayInfo.Billing.WalletBreakdown()
 
 		// 发送额度通知（订阅计费使用订阅剩余额度）
 		if actualQuota != 0 {
@@ -106,4 +108,21 @@ func SettleBilling(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, actualQuo
 		return PostConsumeQuota(relayInfo, quotaDelta, relayInfo.FinalPreConsumedQuota, true)
 	}
 	return nil
+}
+
+// ComputeChannelActualCostQuota resolves the channel's CostRatio (preserving
+// explicit 0.0) and converts baseQuota to upstream actual_cost_quota.
+func ComputeChannelActualCostQuota(channelId int, baseQuota int) int {
+	if baseQuota == 0 {
+		return 0
+	}
+	costRatio := 1.0
+	if channelId > 0 {
+		if ch, err := model.CacheGetChannel(channelId); err == nil && ch != nil {
+			costRatio = ch.GetCostRatio()
+		} else if ch, err := model.GetChannelById(channelId, false); err == nil && ch != nil {
+			costRatio = ch.GetCostRatio()
+		}
+	}
+	return model.ComputeActualCostQuota(baseQuota, costRatio)
 }

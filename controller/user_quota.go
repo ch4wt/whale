@@ -3,6 +3,7 @@ package controller
 import (
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -15,6 +16,8 @@ func manageUserQuota(c *gin.Context, req ManageRequest) {
 	params := model.AuditFields{
 		"target_user_id":  req.Id,
 		"mode":            req.Mode,
+		"adjust_type":     req.AdjustType,
+		"wallet_target":   req.WalletTarget,
 		"requested_quota": req.Value,
 	}
 	switch req.Mode {
@@ -43,16 +46,53 @@ func manageUserQuota(c *gin.Context, req ManageRequest) {
 		markAuditLogged(c)
 	}()
 
-	adjustment, err := model.AdjustUserQuota(req.Id, c.GetInt("role"), req.Mode, req.Value)
+	if req.Mode == "override" {
+		params["failure_reason"] = "raw_quota_overwrite_banned"
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"message": model.ErrRawQuotaOverwriteBanned.Error(),
+		})
+		return
+	}
+
+	adjustType := strings.TrimSpace(req.AdjustType)
+	note := strings.TrimSpace(req.Note)
+	if adjustType == "" || note == "" {
+		params["failure_reason"] = "missing_adjust_type_or_note"
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"message": "adjust_type and note are required; use /api/user/wallet/adjust",
+		})
+		return
+	}
+
+	deltaQuota := req.Value
+	if req.Mode == "subtract" && (adjustType == model.WalletAdjustErrorCorrection || adjustType == model.WalletAdjustInternalGrant) && deltaQuota > 0 {
+		deltaQuota = -deltaQuota
+	}
+
+	adj, err := model.ApplyWalletAdjustment(model.WalletAdjustmentRequest{
+		UserId:         req.Id,
+		OperatorId:     c.GetInt("id"),
+		OperatorRole:   c.GetInt("role"),
+		AdjustType:     adjustType,
+		WalletTarget:   strings.TrimSpace(req.WalletTarget),
+		DeltaQuota:     deltaQuota,
+		GiftExpireDays: req.GiftExpireDays,
+		Note:           note,
+		RequestIp:      c.ClientIP(),
+	})
 	if err != nil {
 		switch {
-		case errors.Is(err, model.ErrInvalidUserQuotaAdjustment):
+		case errors.Is(err, model.ErrInvalidWalletAdjustment),
+			errors.Is(err, model.ErrInsufficientPaidQuota),
+			errors.Is(err, model.ErrInsufficientGiftQuota),
+			errors.Is(err, model.ErrInternalGrantRoleRequired):
 			params["failure_reason"] = "invalid_parameters"
-			if (req.Mode == "add" || req.Mode == "subtract") && req.Value <= 0 {
-				common.ApiErrorT(c, "Quota change amount cannot be zero")
-			} else {
-				common.ApiErrorT(c, "Invalid parameters")
-			}
+			c.JSON(http.StatusBadRequest, gin.H{
+				"success": false,
+				"message": err.Error(),
+			})
 		case errors.Is(err, model.ErrUserQuotaPermission):
 			params["failure_reason"] = "permission_denied"
 			common.ApiErrorT(c, "No permission to update users of same or higher permission level")
@@ -69,15 +109,15 @@ func manageUserQuota(c *gin.Context, req ManageRequest) {
 		return
 	}
 
-	params["target_username"] = adjustment.Username
-	params["from"] = adjustment.Before
-	params["to"] = adjustment.After
-	if req.Mode != "override" {
-		params["quota"] = req.Value
-	}
+	username, _ := model.GetUsernameById(adj.UserId, true)
+	params["target_username"] = username
+	params["from"] = adj.PaidBefore + adj.GiftBefore
+	params["to"] = adj.PaidAfter + adj.GiftAfter
+	params["quota"] = adj.DeltaQuota
+	params["note"] = adj.Note
 	success = true
 	operation := model.AuditOperation{Action: action, Params: params}
-	model.RecordLogWithAdminInfo(adjustment.UserID, model.LogTypeTopup,
+	model.RecordLogWithAdminInfo(adj.UserId, model.LogTypeTopup,
 		auditContentEN(action, params), auditOperatorInfo(c), &operation, c)
-	c.JSON(http.StatusOK, gin.H{"success": true, "message": ""})
+	c.JSON(http.StatusOK, gin.H{"success": true, "message": "", "data": adj})
 }

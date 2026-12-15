@@ -20,6 +20,8 @@ import type { TFunction } from 'i18next'
 
 import type { StatusBadgeProps } from '@/components/status-badge'
 
+import type { RedemptionFundType } from './types'
+
 // ============================================================================
 // Redemption Status Configuration
 // ============================================================================
@@ -83,6 +85,30 @@ export function getRedemptionStatusOptions(t: TFunction) {
   ]
 }
 
+export const REDEMPTION_FUND_TYPES: Record<
+  RedemptionFundType,
+  Pick<StatusBadgeProps, 'variant'> & {
+    labelKey: string
+    value: RedemptionFundType
+  }
+> = {
+  paid: {
+    labelKey: 'Paid',
+    variant: 'success',
+    value: 'paid',
+  },
+  mixed: {
+    labelKey: 'Mixed',
+    variant: 'info',
+    value: 'mixed',
+  },
+  gift: {
+    labelKey: 'Gift',
+    variant: 'warning',
+    value: 'gift',
+  },
+} as const
+
 // ============================================================================
 // Validation Constants
 // ============================================================================
@@ -92,6 +118,8 @@ export const REDEMPTION_VALIDATION = {
   NAME_MAX_LENGTH: 20,
   COUNT_MIN: 1,
   COUNT_MAX: 100,
+  GIFT_EXPIRE_DAYS_MIN: 0,
+  GIFT_EXPIRE_DAYS_MAX: 3650,
 } as const
 
 // ============================================================================

@@ -2,27 +2,90 @@ package model
 
 import (
 	"errors"
+	"math"
 	"strconv"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/shopspring/decimal"
 
 	"gorm.io/gorm"
 )
 
+const (
+	RedemptionFundTypePaid  = "paid"
+	RedemptionFundTypeMixed = "mixed"
+	RedemptionFundTypeGift  = "gift"
+)
+
 type Redemption struct {
-	Id           int            `json:"id"`
-	UserId       int            `json:"user_id"`
-	Key          string         `json:"key" gorm:"type:char(32);uniqueIndex"`
-	Status       int            `json:"status" gorm:"default:1"`
-	Name         string         `json:"name" gorm:"index"`
-	Quota        int            `json:"quota" gorm:"default:100"`
-	CreatedTime  int64          `json:"created_time" gorm:"bigint"`
-	RedeemedTime int64          `json:"redeemed_time" gorm:"bigint"`
-	Count        int            `json:"count" gorm:"-:all"` // only for api request
-	UsedUserId   int            `json:"used_user_id"`
-	DeletedAt    gorm.DeletedAt `gorm:"index"`
-	ExpiredTime  int64          `json:"expired_time" gorm:"bigint"` // 过期时间，0 表示不过期
+	Id             int            `json:"id"`
+	UserId         int            `json:"user_id"`
+	Key            string         `json:"key" gorm:"type:char(32);uniqueIndex"`
+	Status         int            `json:"status" gorm:"default:1"`
+	Name           string         `json:"name" gorm:"index"`
+	Quota          int            `json:"quota" gorm:"default:100"`
+	CreatedTime    int64          `json:"created_time" gorm:"bigint"`
+	RedeemedTime   int64          `json:"redeemed_time" gorm:"bigint"`
+	Count          int            `json:"count" gorm:"-:all"` // only for api request
+	UsedUserId     int            `json:"used_user_id"`
+	DeletedAt      gorm.DeletedAt `gorm:"index"`
+	ExpiredTime    int64          `json:"expired_time" gorm:"bigint"` // 过期时间，0 表示不过期
+	FundType       string         `json:"fund_type" gorm:"type:varchar(16);not null;default:'paid'"`
+	PaidAmountCNY  float64        `json:"paid_amount_cny" gorm:"type:decimal(14,4);not null;default:0"`
+	GiftExpireDays int            `json:"gift_expire_days" gorm:"type:int;not null;default:0"`
+}
+
+// NormalizeAndValidateFund validates and normalizes fund_type, paid_amount_cny,
+// and gift_expire_days against the redemption's quota.
+func (redemption *Redemption) NormalizeAndValidateFund() error {
+	if redemption.Quota <= 0 {
+		return errors.New("redemption quota must be positive")
+	}
+	if err := common.ValidateWalletQuota(redemption.Quota); err != nil {
+		return err
+	}
+	if redemption.GiftExpireDays < 0 || redemption.GiftExpireDays > 3650 {
+		return errors.New("gift_expire_days must be between 0 and 3650")
+	}
+	if math.IsNaN(redemption.PaidAmountCNY) || math.IsInf(redemption.PaidAmountCNY, 0) {
+		return errors.New("invalid paid_amount_cny")
+	}
+
+	ft := strings.ToLower(strings.TrimSpace(redemption.FundType))
+	if ft == "" {
+		ft = RedemptionFundTypePaid
+	}
+	quotaCNY := 0.0
+	if common.QuotaPerUnit > 0 {
+		quotaCNY = math.Round(float64(redemption.Quota)/common.QuotaPerUnit*1e4) / 1e4
+	}
+
+	switch ft {
+	case RedemptionFundTypePaid:
+		redemption.FundType = RedemptionFundTypePaid
+		redemption.PaidAmountCNY = quotaCNY
+		redemption.GiftExpireDays = 0
+	case RedemptionFundTypeGift:
+		redemption.FundType = RedemptionFundTypeGift
+		redemption.PaidAmountCNY = 0
+	case RedemptionFundTypeMixed:
+		if redemption.PaidAmountCNY <= 0 {
+			return errors.New("paid_amount_cny must be positive when fund_type is mixed")
+		}
+		paidQuota, err := common.WalletQuotaFromDecimalStrict(
+			decimal.NewFromFloat(redemption.PaidAmountCNY).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
+		)
+		if err != nil || paidQuota <= 0 || paidQuota >= redemption.Quota {
+			return errors.New("paid_amount_cny must be strictly between 0 and total quota amount when fund_type is mixed")
+		}
+		redemption.FundType = RedemptionFundTypeMixed
+		redemption.PaidAmountCNY = math.Round(redemption.PaidAmountCNY*1e4) / 1e4
+	default:
+		return errors.New("fund_type must be paid, mixed, or gift")
+	}
+	return nil
 }
 
 func GetAllRedemptions(startIdx int, num int) (redemptions []*Redemption, total int64, err error) {
@@ -174,7 +237,36 @@ func Redeem(key string, userId int) (quota int, err error) {
 		if result.RowsAffected == 0 {
 			return errors.New("redemption code already used")
 		}
-		return creditTopUpQuota(tx, userId, redemption.Quota, nil)
+		fundType := strings.ToLower(strings.TrimSpace(redemption.FundType))
+		if fundType == "" {
+			fundType = RedemptionFundTypePaid
+		}
+		note := "Redemption code"
+		if strings.TrimSpace(redemption.Name) != "" {
+			note = "Redemption code: " + strings.TrimSpace(redemption.Name)
+		}
+		switch fundType {
+		case RedemptionFundTypePaid:
+			return CreditPaidQuotaTx(tx, userId, redemption.Quota, nil)
+		case RedemptionFundTypeGift:
+			_, giftErr := CreditGiftQuotaTx(tx, userId, redemption.Quota, redemption.GiftExpireDays, "redemption", note)
+			return giftErr
+		case RedemptionFundTypeMixed:
+			paidQuota, qErr := common.WalletQuotaFromDecimalStrict(
+				decimal.NewFromFloat(redemption.PaidAmountCNY).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
+			)
+			if qErr != nil || paidQuota <= 0 || paidQuota >= redemption.Quota {
+				return errors.New("invalid mixed redemption paid amount")
+			}
+			giftQuota := redemption.Quota - paidQuota
+			if err := CreditPaidQuotaTx(tx, userId, paidQuota, nil); err != nil {
+				return err
+			}
+			_, giftErr := CreditGiftQuotaTx(tx, userId, giftQuota, redemption.GiftExpireDays, "redemption", note)
+			return giftErr
+		default:
+			return errors.New("invalid redemption fund_type")
+		}
 	})
 	if err != nil {
 		common.SysError(common.LogText("redemption failed: %s", err.Error()))
@@ -186,10 +278,7 @@ func Redeem(key string, userId int) (quota int, err error) {
 }
 
 func (redemption *Redemption) Insert() error {
-	if redemption.Quota <= 0 {
-		return errors.New("redemption quota must be positive")
-	}
-	if err := common.ValidateWalletQuota(redemption.Quota); err != nil {
+	if err := redemption.NormalizeAndValidateFund(); err != nil {
 		return err
 	}
 	var err error
@@ -204,14 +293,11 @@ func (redemption *Redemption) SelectUpdate() error {
 
 // Update Make sure your token's fields is completed, because this will update non-zero values
 func (redemption *Redemption) Update() error {
-	if redemption.Quota <= 0 {
-		return errors.New("redemption quota must be positive")
-	}
-	if err := common.ValidateWalletQuota(redemption.Quota); err != nil {
+	if err := redemption.NormalizeAndValidateFund(); err != nil {
 		return err
 	}
 	var err error
-	err = DB.Model(redemption).Select("name", "status", "quota", "redeemed_time", "expired_time").Updates(redemption).Error
+	err = DB.Model(redemption).Select("name", "status", "quota", "redeemed_time", "expired_time", "fund_type", "paid_amount_cny", "gift_expire_days").Updates(redemption).Error
 	return err
 }
 

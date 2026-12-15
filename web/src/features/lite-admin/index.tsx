@@ -2,10 +2,12 @@
 Copyright (C) 2023-2026 QuantumNous
 */
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
   BarChart3,
+  Info,
   LayoutGrid,
   MessageSquareText,
   Settings as SettingsIcon,
@@ -14,15 +16,12 @@ import {
 import { useCallback, useEffect, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { Dialog } from '@/components/dialog'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 import {
   Table,
   TableBody,
@@ -45,13 +44,22 @@ import { adminClearUserBinding, updateUser } from '@/features/users/api'
 import { api } from '@/lib/api'
 import { formatNumber } from '@/lib/format'
 import { AuthOperationError } from '@/lib/secure-verification'
+import { getServerErrorMessage } from '@/lib/server-error-message'
 import { cn, withOccurrenceKeys } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { LedgerHealthPanel } from './LedgerHealthPanel'
+import { ProcurementSection } from './ProcurementSection'
 import {
   LITE_ADMIN_ELEVATED_CARD_CLASS,
   LITE_ADMIN_TONAL_CARD_CLASS,
 } from './surface'
+import {
+  formatCny,
+  type PlatformKey,
+  type PlatformOverview,
+  type UserRow,
+} from './types'
 import type { UsageStatsFilters } from './usage/types'
 import {
   clearUsageUrlParams,
@@ -61,38 +69,7 @@ import {
   syncUsageUrl,
 } from './usage/url-state'
 import { UsageStatsPanel } from './usage/UsageStatsPanel'
-
-type Platform = {
-  key_masked: string
-  base_url: string
-  upstream_topped_up: number
-  upstream_balance: number
-  upstream_used: number
-  user_paid: number
-  user_used: number
-  user_balance: number
-  user_gift: number
-  gross_profit: number
-  net_profit: number
-}
-
-type UserRow = {
-  id: number
-  username: string
-  role: number
-  status: number
-  phone?: string
-  authing_id?: string
-  wechat_unionid?: string
-  request_count: number
-  api_call_count?: number
-  created_at?: number
-  topped_up: number
-  gift?: number
-  balance: number
-  used: number
-  total: number
-}
+import { WalletAdjustDialog } from './WalletAdjustDialog'
 
 type UserSortKey =
   | 'topped_up'
@@ -173,17 +150,7 @@ type PaymentInfo = {
   pay_methods: { name?: string; type?: string }[]
 }
 
-type PlatformKey = {
-  id: number
-  name: string
-  base_url: string
-  key_masked: string
-  status: number
-  balance: number
-  models: string
-}
-
-const money = (value: number) => `¥${(value ?? 0).toFixed(2)}`
+const money = (value: number | null | undefined) => formatCny(value)
 
 const parseMessages = (raw: string) => {
   let messages: { role: string; content: string }[] = [
@@ -234,15 +201,16 @@ type IdentityBindingTarget = {
 const USER_COLUMNS: UserColumnDef[] = [
   { label: '账号' },
   { label: '手机 / 绑定标识' },
-  { label: '充值', sortKey: 'topped_up' },
-  { label: '赠金', sortKey: 'gift' },
+  { label: '累计充值', sortKey: 'topped_up' },
+  { label: '充值余额' },
+  { label: '赠金余额' },
   { label: '消耗', sortKey: 'used' },
   {
     label: 'API调用次数',
     sortKey: 'api_calls',
     tooltip: '历史累计成功调用次数（type = 2，排除系统测试与自动标题记录）',
   },
-  { label: '余额', sortKey: 'balance' },
+  { label: '余额', sortKey: 'balance', tooltip: '充值余额 + 赠金余额' },
   { label: '注册时间', sortKey: 'created_at' },
   { label: '操作' },
 ]
@@ -290,26 +258,113 @@ async function getJson<T>(path: string): Promise<T> {
   return res.data as T
 }
 
-function StatCard(props: { label: string; value: string; hint?: string }) {
+function StatCard(props: {
+  label: string
+  value: string
+  hint?: React.ReactNode
+  tooltip?: React.ReactNode
+  valueClassName?: string
+}) {
   return (
     <Card className={cn(LITE_ADMIN_TONAL_CARD_CLASS, 'gap-2 py-5')}>
       <CardHeader className='px-6 pb-0'>
-        <CardTitle className='text-[14px] font-medium text-[#475569] dark:text-[#94A3B8]'>
-          {props.label}
+        <CardTitle className='flex items-center gap-1.5 text-[14px] font-medium text-[#475569] dark:text-[#94A3B8]'>
+          <span>{props.label}</span>
+          {props.tooltip ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type='button'
+                    aria-label={`${props.label}说明`}
+                    className='inline-flex items-center text-[#64748B] transition-colors hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-white'
+                  />
+                }
+              >
+                <Info className='size-3.5' aria-hidden='true' />
+              </TooltipTrigger>
+              <TooltipContent className='max-w-80 flex-col items-start gap-1 py-2 text-[12.5px] leading-relaxed'>
+                {props.tooltip}
+              </TooltipContent>
+            </Tooltip>
+          ) : null}
         </CardTitle>
       </CardHeader>
       <CardContent className='px-6'>
-        <div className='text-[28px] leading-tight font-bold tracking-[-0.025em] text-[#0F172A] tabular-nums dark:text-white'>
+        <div
+          className={cn(
+            'text-[26px] leading-tight font-bold tracking-[-0.025em] text-[#0F172A] tabular-nums dark:text-white',
+            props.valueClassName
+          )}
+        >
           {props.value}
         </div>
         {props.hint ? (
-          <div className='mt-1.5 text-[13px] text-[#526075] dark:text-[#94A3B8]'>
+          <div className='mt-1.5 text-[12.5px] leading-relaxed text-[#526075] dark:text-[#94A3B8]'>
             {props.hint}
           </div>
         ) : null}
       </CardContent>
     </Card>
   )
+}
+
+function renderPlatformKeyBalance(row: PlatformKey) {
+  if (row.balance_status === 'error') {
+    return (
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Badge variant='warning' className='text-[12px] font-medium' />
+          }
+        >
+          查询失败 (N/A)
+        </TooltipTrigger>
+        <TooltipContent className='max-w-64 text-[12.5px]'>
+          {row.balance_message || '实时余额查询失败，请稍后重试或检查渠道密钥。'}
+        </TooltipContent>
+      </Tooltip>
+    )
+  }
+  const unsupported =
+    row.balance_status === 'unsupported' || row.balance_supported === false
+  if (unsupported) {
+    return (
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Badge
+              variant='outline'
+              className='border-slate-300 bg-slate-100 text-[12px] font-medium text-slate-600 dark:border-white/15 dark:bg-white/6 dark:text-slate-300'
+            />
+          }
+        >
+          不支持自动查余 (N/A)
+        </TooltipTrigger>
+        <TooltipContent className='max-w-64 text-[12.5px]'>
+          {row.balance_message ||
+            '该上游渠道不支持自动余额查询接口，请通过上游采购台账手动对账。'}
+        </TooltipContent>
+      </Tooltip>
+    )
+  }
+  if (row.balance === null) {
+    return (
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Badge variant='warning' className='text-[12px] font-medium' />
+          }
+        >
+          查询失败 (N/A)
+        </TooltipTrigger>
+        <TooltipContent className='max-w-64 text-[12.5px]'>
+          {row.balance_message || '实时余额查询失败，请稍后重试或检查渠道密钥。'}
+        </TooltipContent>
+      </Tooltip>
+    )
+  }
+  return <span className='font-semibold tabular-nums'>{money(row.balance)}</span>
 }
 
 export function LiteAdmin() {
@@ -402,7 +457,7 @@ function AdminPanel() {
       ? parseUsageFiltersFromSearch(window.location.search)
       : { ...DEFAULT_USAGE_FILTERS }
   )
-  const [platform, setPlatform] = useState<Platform | null>(null)
+  const [platform, setPlatform] = useState<PlatformOverview | null>(null)
   const [users, setUsers] = useState<UserRow[]>([])
   const [settings, setSettings] = useState<Settings>({
     new_user_gift: 1,
@@ -415,7 +470,7 @@ function AdminPanel() {
   const [detail, setDetail] = useState<UserDetail | null>(null)
   const [payment, setPayment] = useState<PaymentInfo | null>(null)
   const [colWidths, setColWidths] = useState<number[]>([
-    130, 200, 95, 110, 95, 115, 95, 145, 95,
+    130, 190, 90, 95, 95, 90, 110, 95, 145, 135,
   ])
   const [userFilter, setUserFilter] = useState('')
   const [debouncedFilter, setDebouncedFilter] = useState('')
@@ -433,18 +488,20 @@ function AdminPanel() {
   const [clearBindingTarget, setClearBindingTarget] =
     useState<IdentityBindingTarget | null>(null)
   const verification = useSecureVerification()
-  const [giftEditing, setGiftEditing] = useState<number | null>(null)
-  const [giftDraft, setGiftDraft] = useState('')
+  const [adjustingUser, setAdjustingUser] = useState<UserRow | null>(null)
   const [logColWidths, setLogColWidths] = useState<number[]>([
     190, 120, 150, 90, 520,
   ])
   const [keys, setKeys] = useState<PlatformKey[]>([])
   const [editingKey, setEditingKey] = useState<PlatformKey | 'new' | null>(null)
+  const [deletingKey, setDeletingKey] = useState<PlatformKey | null>(null)
   const [keyForm, setKeyForm] = useState({
     name: '',
     base_url: 'https://api.deepseek.com',
     key: '',
+    cost_ratio: '1',
   })
+  const [keyFormError, setKeyFormError] = useState('')
   const [giftInput, setGiftInput] = useState('1')
   const [ratioInput, setRatioInput] = useState('1.5')
   const [saving, setSaving] = useState(false)
@@ -480,7 +537,7 @@ function AdminPanel() {
     setError('')
     try {
       const [overview, keyData, settingData] = await Promise.all([
-        getJson<{ data: Platform }>('/api/user/platform/overview'),
+        getJson<{ data: PlatformOverview }>('/api/user/platform/overview'),
         getJson<{ data: { items: PlatformKey[] } }>('/api/user/platform/keys'),
         getJson<{ data: Settings }>('/api/user/platform/settings'),
       ])
@@ -561,38 +618,63 @@ function AdminPanel() {
 
   const saveKey = async () => {
     setError('')
+    setKeyFormError('')
+    const trimmedRatio = keyForm.cost_ratio.trim()
+    let parsedCostRatio: number | undefined
+    if (trimmedRatio !== '') {
+      const value = Number(trimmedRatio)
+      if (!Number.isFinite(value) || value < 0 || value > 100) {
+        setKeyFormError('成本系数必须是 0 ~ 100 之间的有效数字（0 表示免费渠道）')
+        return
+      }
+      parsedCostRatio = value
+    } else if (editingKey === 'new') {
+      parsedCostRatio = 1
+    }
+
     try {
-      await api.post('/api/user/platform/keys', {
+      const payload: {
+        id: number
+        name: string
+        base_url: string
+        key: string
+        status: number
+        cost_ratio?: number
+      } = {
         id: editingKey && editingKey !== 'new' ? editingKey.id : 0,
         name: keyForm.name,
         base_url: keyForm.base_url,
         key: keyForm.key,
         status: 1,
-      })
+      }
+      if (parsedCostRatio !== undefined) {
+        payload.cost_ratio = parsedCostRatio
+      }
+      const res = await api.post<{ success?: boolean; message?: string }>(
+        '/api/user/platform/keys',
+        payload,
+        { skipErrorHandler: true }
+      )
+      if (res.data?.success === false) {
+        setKeyFormError(res.data.message || '保存 Key 失败')
+        return
+      }
       setEditingKey(null)
+      await reload()
+    } catch (err) {
+      setKeyFormError(getServerErrorMessage(err, '保存 Key 失败'))
+    }
+  }
+
+  const confirmRemoveKey = async () => {
+    if (!deletingKey) return
+    try {
+      await api.delete(`/api/user/platform/keys/${deletingKey.id}`)
+      setDeletingKey(null)
       await reload()
     } catch (err) {
       setError((err as Error).message)
     }
-  }
-
-  const removeKey = async (id: number) => {
-    if (!window.confirm('删除这个 Key？')) return
-    await api.delete(`/api/user/platform/keys/${id}`)
-    await reload()
-  }
-
-  const saveGift = async (row: UserRow) => {
-    const next = Number(giftDraft)
-    if (!Number.isFinite(next) || next < 0) {
-      setGiftEditing(null)
-      return
-    }
-    const delta = Math.round((next - giftOf(row)) * 100) / 100
-    setGiftEditing(null)
-    if (delta === 0) return
-    await api.post('/api/user/quota/add', { user_id: row.id, amount: delta })
-    await reload()
   }
 
   const saveSettings = async () => {
@@ -615,10 +697,15 @@ function AdminPanel() {
 
   const filteredUsers = users.filter((row) => row.role < 100)
   const totalPages = Math.max(1, Math.ceil(userTotal / USER_PAGE_SIZE))
-  const giftOf = (row: UserRow) =>
-    typeof row.gift === 'number'
-      ? row.gift
-      : Math.max(0, (row.total ?? 0) - (row.topped_up ?? 0))
+  const giftBalanceOf = (row: UserRow) => {
+    if (typeof row.gift_balance === 'number') return row.gift_balance
+    if (typeof row.gift === 'number') return row.gift
+    return Math.max(0, (row.total ?? 0) - (row.topped_up ?? 0))
+  }
+  const paidBalanceOf = (row: UserRow) => {
+    if (typeof row.paid_balance === 'number') return row.paid_balance
+    return Math.max(0, (row.balance ?? 0) - giftBalanceOf(row))
+  }
 
   const loadUserDetail = useCallback(async (userId: number) => {
     const data = await getJson<{ data: UserDetail }>(
@@ -862,6 +949,13 @@ function AdminPanel() {
 
             {tab === 'platform' ? (
               <div className='space-y-6'>
+                <LedgerHealthPanel
+                  ledgerHealth={platform?.ledger_health}
+                  auditCutoffAt={platform?.audit_cutoff_at}
+                  hasEstimatedLegacyLogs={platform?.has_estimated_legacy_logs}
+                  estimatedLegacyLogCount={platform?.estimated_legacy_log_count}
+                />
+
                 <Card
                   className={cn(LITE_ADMIN_ELEVATED_CARD_CLASS, 'gap-0 py-0')}
                 >
@@ -873,11 +967,13 @@ function AdminPanel() {
                       size='sm'
                       className='h-9 rounded-lg bg-[#0F172A] px-3.5 text-[13px] font-medium text-white hover:bg-[#1E293B] dark:bg-white dark:text-[#0F172A]'
                       onClick={() => {
+                        setKeyFormError('')
                         setEditingKey('new')
                         setKeyForm({
                           name: '',
                           base_url: 'https://api.deepseek.com',
                           key: '',
+                          cost_ratio: '1',
                         })
                       }}
                     >
@@ -898,6 +994,9 @@ function AdminPanel() {
                             Key
                           </TableHead>
                           <TableHead className='h-11 text-right text-[13px] font-semibold text-[#475569] dark:text-[#94A3B8]'>
+                            成本系数
+                          </TableHead>
+                          <TableHead className='h-11 text-right text-[13px] font-semibold text-[#475569] dark:text-[#94A3B8]'>
                             余额
                           </TableHead>
                           <TableHead className='h-11 pr-6 text-right text-[13px] font-semibold text-[#475569] dark:text-[#94A3B8]'>
@@ -909,7 +1008,7 @@ function AdminPanel() {
                         {keys.length === 0 ? (
                           <TableRow>
                             <TableCell
-                              colSpan={5}
+                              colSpan={6}
                               className='px-6 py-8 text-center text-[13px] text-[#64748B]'
                             >
                               还没有 Key
@@ -930,8 +1029,11 @@ function AdminPanel() {
                               <TableCell className='font-mono text-[13px] text-[#334155] dark:text-slate-300'>
                                 {row.key_masked}
                               </TableCell>
-                              <TableCell className='text-right font-semibold tabular-nums'>
-                                {money(row.balance)}
+                              <TableCell className='text-right font-mono text-[13px] text-[#334155] tabular-nums dark:text-slate-200'>
+                                {(row.cost_ratio ?? 1).toFixed(2)}×
+                              </TableCell>
+                              <TableCell className='text-right'>
+                                {renderPlatformKeyBalance(row)}
                               </TableCell>
                               <TableCell className='pr-6 text-right'>
                                 <div className='flex justify-end gap-1.5'>
@@ -940,11 +1042,13 @@ function AdminPanel() {
                                     variant='ghost'
                                     className='text-[13px] text-[#334155] hover:bg-[#F1F3F7] hover:text-[#0F172A]'
                                     onClick={() => {
+                                      setKeyFormError('')
                                       setEditingKey(row)
                                       setKeyForm({
                                         name: row.name,
                                         base_url: row.base_url,
                                         key: '',
+                                        cost_ratio: String(row.cost_ratio ?? 1),
                                       })
                                     }}
                                   >
@@ -954,7 +1058,7 @@ function AdminPanel() {
                                     size='sm'
                                     variant='ghost'
                                     className='text-destructive hover:bg-destructive/10 text-[13px]'
-                                    onClick={() => removeKey(row.id)}
+                                    onClick={() => setDeletingKey(row)}
                                   >
                                     删除
                                   </Button>
@@ -968,66 +1072,287 @@ function AdminPanel() {
                   </CardContent>
                 </Card>
 
-                <section className='space-y-3'>
-                  <h2 className='text-[15px] font-semibold tracking-tight text-[#0F172A] dark:text-white'>
-                    上游资金与消耗
-                  </h2>
-                  <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-3'>
-                    <StatCard
-                      label='累计充值金额'
-                      value={money(platform?.upstream_topped_up ?? 0)}
-                      hint='只在余额上涨时增加'
-                    />
-                    <StatCard
-                      label='累计消耗金额'
-                      value={money(platform?.upstream_used ?? 0)}
-                    />
-                    <StatCard
-                      label='平台当前余额'
-                      value={money(platform?.upstream_balance ?? 0)}
-                    />
-                  </div>
-                </section>
+                {(() => {
+                  const cashFlow = platform?.cash_flow
+                  const pnl = platform?.pnl
+                  const liability = platform?.balance_liability
+                  const recon = platform?.reconciliation
 
-                <section className='space-y-3'>
-                  <h2 className='text-[15px] font-semibold tracking-tight text-[#0F172A] dark:text-white'>
-                    用户资金概览
-                  </h2>
-                  <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-3'>
-                    <StatCard
-                      label='用户总充值'
-                      value={money(platform?.user_paid ?? 0)}
-                    />
-                    <StatCard
-                      label='用户总消耗'
-                      value={money(platform?.user_used ?? 0)}
-                    />
-                    <StatCard
-                      label='总余额（预售款）'
-                      value={money(platform?.user_balance ?? 0)}
-                    />
-                  </div>
-                </section>
+                  const upstreamActualPaid =
+                    cashFlow?.upstream_actual_paid_cny ?? 0
+                  const upstreamCreditedFace =
+                    cashFlow?.upstream_credited_face_cny ??
+                    platform?.upstream_topped_up ??
+                    0
+                  const liveBalance =
+                    recon?.upstream_live_balance_cny ??
+                    platform?.upstream_balance ??
+                    0
+                  const netCashFlow = cashFlow?.net_cash_flow_cny ?? 0
+                  const unsupportedChannels = recon?.unsupported_channels ?? []
 
-                <section className='space-y-3'>
-                  <h2 className='text-[15px] font-semibold tracking-tight text-[#0F172A] dark:text-white'>
-                    平台收益
-                  </h2>
-                  <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-3'>
-                    <StatCard
-                      label='总毛利'
-                      value={money(platform?.gross_profit ?? 0)}
-                    />
-                    <StatCard
-                      label='总赠金'
-                      value={money(platform?.user_gift ?? 0)}
-                    />
-                    <StatCard
-                      label='总毛利 − 总赠金'
-                      value={money(platform?.net_profit ?? 0)}
-                    />
-                  </div>
-                </section>
+                  const netUserCashIn =
+                    cashFlow?.net_user_cash_in_cny ?? platform?.user_paid ?? 0
+                  const businessPaidUsed = pnl?.business_paid_used_cny ?? 0
+                  const businessGiftUsed = pnl?.business_gift_used_cny ?? 0
+                  const userPaidBalance = liability?.user_paid_balance_cny ?? 0
+                  const userGiftBalance =
+                    liability?.user_gift_balance_cny ?? platform?.user_gift ?? 0
+
+                  const businessActualCost = pnl?.business_actual_cost_cny ?? 0
+                  const internalTotalCost =
+                    pnl?.internal_total_actual_cost_cny ?? 0
+                  const totalActualCost = businessActualCost + internalTotalCost
+                  const realizedNetProfit =
+                    pnl?.realized_net_profit_cny ?? platform?.net_profit ?? 0
+                  const maxGiftCostExposure =
+                    liability?.max_gift_cost_exposure_cny ?? 0
+
+                  return (
+                    <>
+                      <section
+                        className='space-y-4'
+                        aria-labelledby='ledger-section-upstream'
+                      >
+                        <div className='flex flex-wrap items-center justify-between gap-2'>
+                          <h2
+                            id='ledger-section-upstream'
+                            className='text-[15px] font-semibold tracking-tight text-[#0F172A] dark:text-white'
+                          >
+                            ① 上游资金与采购
+                          </h2>
+                          {recon && recon.unsupported_channel_count > 0 ? (
+                            <span className='inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-[12px] font-medium text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200'>
+                              <AlertTriangle
+                                className='size-3.5 shrink-0'
+                                aria-hidden='true'
+                              />
+                              <span>
+                                {recon.unsupported_channel_count} 个渠道不支持自动查余（N/A）：
+                                {unsupportedChannels
+                                  .map((ch) => ch.channel_name)
+                                  .join('、') || '见平台 Key 表'}
+                              </span>
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-5'>
+                          <StatCard
+                            label='上游实际采购打款'
+                            value={money(upstreamActualPaid)}
+                            hint='按有效采购台账实际打款汇总'
+                          />
+                          <StatCard
+                            label='上游到账面值'
+                            value={money(upstreamCreditedFace)}
+                            hint='含上游折扣/返点后的面值总额'
+                          />
+                          <StatCard
+                            label='支持查余渠道实时余额'
+                            value={
+                              recon && !recon.reconciliation_available
+                                ? 'N/A'
+                                : money(liveBalance)
+                            }
+                            hint={
+                              recon
+                                ? `已汇总 ${recon.supported_channel_count} 个支持查余渠道`
+                                : '仅汇总支持自动查余的上游渠道'
+                            }
+                          />
+                          <StatCard
+                            label='账面对账差异'
+                            value={
+                              recon && !recon.reconciliation_available
+                                ? 'N/A'
+                                : money(recon?.reconciliation_diff_cny ?? 0)
+                            }
+                            hint={
+                              recon && !recon.reconciliation_available
+                                ? '无支持查余渠道（N/A）'
+                                : `理论余额 ${money(recon?.expected_upstream_balance_cny ?? 0)}`
+                            }
+                            tooltip={
+                              <>
+                                <div>
+                                  公式：支持查余渠道实时余额 −（支持查余渠道到账面值 − 对应面值消耗）
+                                </div>
+                                {unsupportedChannels.length > 0 ? (
+                                  <div className='text-amber-300'>
+                                    已自动排除不支持查余渠道（
+                                    {unsupportedChannels
+                                      .map((ch) => ch.channel_name)
+                                      .join('、')}
+                                    ），不以 ¥0.00 误算差异。
+                                  </div>
+                                ) : null}
+                              </>
+                            }
+                          />
+                          <StatCard
+                            label='平台净现金流'
+                            value={money(netCashFlow)}
+                            valueClassName={
+                              netCashFlow < 0
+                                ? 'text-amber-700 dark:text-amber-400'
+                                : 'text-emerald-700 dark:text-emerald-400'
+                            }
+                            hint='用户净实付充值 − 上游实际打款'
+                          />
+                        </div>
+
+                        <ProcurementSection
+                          channels={keys}
+                          onMutated={reload}
+                        />
+                      </section>
+
+                      <section
+                        className='space-y-3'
+                        aria-labelledby='ledger-section-user'
+                      >
+                        <h2
+                          id='ledger-section-user'
+                          className='text-[15px] font-semibold tracking-tight text-[#0F172A] dark:text-white'
+                        >
+                          ② 用户资金与负债
+                        </h2>
+                        <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-5'>
+                          <StatCard
+                            label='用户净实付充值'
+                            value={money(netUserCashIn)}
+                            hint='线上 + 卡密实付 + 线下补单 − 退款'
+                            tooltip={
+                              <div className='space-y-0.5 tabular-nums'>
+                                <div>
+                                  线上充值：{money(cashFlow?.user_topup_cny ?? 0)}
+                                </div>
+                                <div>
+                                  卡密实付：
+                                  {money(cashFlow?.redemption_paid_cny ?? 0)}
+                                </div>
+                                <div>
+                                  线下补单：
+                                  {money(cashFlow?.offline_topup_cny ?? 0)}
+                                </div>
+                                <div>
+                                  现金退款：−
+                                  {money(cashFlow?.cash_refund_cny ?? 0)}
+                                </div>
+                              </div>
+                            }
+                          />
+                          <StatCard
+                            label='用户现金消耗'
+                            value={money(businessPaidUsed)}
+                            hint='来自用户实付钱包的 API 消耗'
+                          />
+                          <StatCard
+                            label='用户赠金消耗'
+                            value={money(businessGiftUsed)}
+                            hint='来自用户赠金钱包的 API 消耗'
+                          />
+                          <StatCard
+                            label='真实预收款余额'
+                            value={money(userPaidBalance)}
+                            hint='用户实付钱包尚未消耗的负债'
+                          />
+                          <StatCard
+                            label='未消耗赠金余额'
+                            value={money(userGiftBalance)}
+                            hint={`累计发放 ${money(liability?.gift_granted_total_cny ?? 0)} · 已过期回收 ${money(liability?.gift_reclaimed_total_cny ?? 0)} · 已人工回收 ${money(liability?.gift_revoked_total_cny ?? 0)}`}
+                          />
+                        </div>
+                      </section>
+
+                      <section
+                        className='space-y-3'
+                        aria-labelledby='ledger-section-pnl'
+                      >
+                        <h2
+                          id='ledger-section-pnl'
+                          className='text-[15px] font-semibold tracking-tight text-[#0F172A] dark:text-white'
+                        >
+                          ③ 经营损益与风险
+                        </h2>
+                        <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-4'>
+                          <StatCard
+                            label='已确认现金营收'
+                            value={money(businessPaidUsed)}
+                            hint='仅统计用户现金消耗（不含赠金）'
+                          />
+                          <StatCard
+                            label='上游真实成本'
+                            value={money(totalActualCost)}
+                            hint={`业务上游成本 ${money(businessActualCost)} + 系统/内部成本 ${money(internalTotalCost)}`}
+                            tooltip={
+                              <div className='space-y-0.5 tabular-nums'>
+                                <div>
+                                  业务上游面值成本：
+                                  {money(pnl?.business_base_cost_cny ?? 0)}
+                                </div>
+                                <div>
+                                  业务上游实际成本：
+                                  {money(businessActualCost)}
+                                </div>
+                                <div>
+                                  管理员内部成本：
+                                  {money(pnl?.internal_admin_cost_cny ?? 0)}
+                                </div>
+                                <div>
+                                  系统测速成本：
+                                  {money(pnl?.system_test_cost_cny ?? 0)}
+                                </div>
+                                <div>
+                                  系统功能成本：
+                                  {money(pnl?.system_feature_cost_cny ?? 0)}
+                                </div>
+                              </div>
+                            }
+                          />
+                          <StatCard
+                            label='已实现净利润'
+                            value={money(realizedNetProfit)}
+                            valueClassName={
+                              realizedNetProfit < 0
+                                ? 'text-destructive'
+                                : 'text-emerald-700 dark:text-emerald-400'
+                            }
+                            hint={`经营毛利 ${money(pnl?.gross_profit_cny ?? platform?.gross_profit ?? 0)} · 未消耗/过期赠金不扣利润`}
+                            tooltip={
+                              <div className='space-y-1'>
+                                <div>
+                                  公式一：已确认现金营收 − 业务上游成本 − 系统/内部成本
+                                </div>
+                                <div>
+                                  公式二：经营毛利（{money(pnl?.gross_profit_cny ?? 0)}）− 用户赠金消耗（{money(businessGiftUsed)}）− 系统/内部成本（{money(internalTotalCost)}）
+                                </div>
+                                <div>
+                                  说明：未消耗、已过期或已回收的赠金不会产生上游成本，不扣减净利润。
+                                </div>
+                              </div>
+                            }
+                          />
+                          <StatCard
+                            label='赠金最大潜在成本敞口'
+                            value={money(maxGiftCostExposure)}
+                            hint={`若全部消耗的最大预估成本（按倍率 ${liability?.default_group_ratio ?? settings.group_ratio} 折算）；过期未用则实际成本为 ¥0`}
+                            tooltip={
+                              <div className='space-y-1'>
+                                <div>
+                                  计算方式：未消耗赠金余额 ÷ max(默认分组倍率, 1.0)
+                                </div>
+                                <div>
+                                  仅为最大潜在风险敞口提示，不计入当期损益；若赠金过期未用，实际成本为 ¥0。
+                                </div>
+                              </div>
+                            }
+                          />
+                        </div>
+                      </section>
+                    </>
+                  )
+                })()}
               </div>
             ) : null}
 
@@ -1197,61 +1522,11 @@ function AdminPanel() {
                               <TableCell className='text-center tabular-nums'>
                                 {money(row.topped_up)}
                               </TableCell>
-                              <TableCell className='text-center tabular-nums'>
-                                {giftEditing === row.id ? (
-                                  <div className='flex items-center justify-center gap-1'>
-                                    <Input
-                                      autoFocus
-                                      type='number'
-                                      step='0.01'
-                                      min='0'
-                                      className='h-8 w-24 text-right text-[13px]'
-                                      value={giftDraft}
-                                      onChange={(event) =>
-                                        setGiftDraft(event.target.value)
-                                      }
-                                      onKeyDown={(event) => {
-                                        if (event.key === 'Escape') {
-                                          setGiftEditing(null)
-                                        }
-                                        if (event.key === 'Enter') {
-                                          void saveGift(row)
-                                        }
-                                      }}
-                                    />
-                                    <button
-                                      type='button'
-                                      className='px-1 text-sm font-semibold text-[#2563EB]'
-                                      title='保存'
-                                      onClick={() => void saveGift(row)}
-                                    >
-                                      ✓
-                                    </button>
-                                    <button
-                                      type='button'
-                                      className='px-1 text-sm text-[#64748B]'
-                                      title='取消'
-                                      onClick={() => setGiftEditing(null)}
-                                    >
-                                      ✕
-                                    </button>
-                                  </div>
-                                ) : (
-                                  <div className='flex items-center justify-center gap-1'>
-                                    <span>{money(giftOf(row))}</span>
-                                    <button
-                                      type='button'
-                                      className='px-1 text-[#64748B] hover:text-[#0F172A]'
-                                      title='修改赠金'
-                                      onClick={() => {
-                                        setGiftEditing(row.id)
-                                        setGiftDraft(giftOf(row).toFixed(2))
-                                      }}
-                                    >
-                                      ✎
-                                    </button>
-                                  </div>
-                                )}
+                              <TableCell className='text-center font-medium text-[#0F172A] tabular-nums dark:text-slate-100'>
+                                {money(paidBalanceOf(row))}
+                              </TableCell>
+                              <TableCell className='text-center text-[#475569] tabular-nums dark:text-slate-300'>
+                                {money(giftBalanceOf(row))}
                               </TableCell>
                               <TableCell className='text-center tabular-nums'>
                                 {money(row.used)}
@@ -1275,16 +1550,26 @@ function AdminPanel() {
                                 {formatCreatedAt(row.created_at)}
                               </TableCell>
                               <TableCell className='text-center'>
-                                <Button
-                                  size='sm'
-                                  variant='ghost'
-                                  className='text-[13px] text-[#334155] hover:bg-[#F1F3F7] hover:text-[#0F172A]'
-                                  onClick={() => {
-                                    window.location.href = `/lite?tab=user-logs&user_id=${row.id}&name=${encodeURIComponent(row.username)}`
-                                  }}
-                                >
-                                  聊天记录
-                                </Button>
+                                <div className='flex items-center justify-center gap-1'>
+                                  <Button
+                                    size='sm'
+                                    variant='ghost'
+                                    className='h-7 px-2 text-[12.5px] font-medium text-[#2563EB] hover:bg-blue-50 hover:text-[#1D4ED8] dark:text-blue-400 dark:hover:bg-blue-950/40'
+                                    onClick={() => setAdjustingUser(row)}
+                                  >
+                                    调账
+                                  </Button>
+                                  <Button
+                                    size='sm'
+                                    variant='ghost'
+                                    className='h-7 px-2 text-[12.5px] text-[#334155] hover:bg-[#F1F3F7] hover:text-[#0F172A]'
+                                    onClick={() => {
+                                      window.location.href = `/lite?tab=user-logs&user_id=${row.id}&name=${encodeURIComponent(row.username)}`
+                                    }}
+                                  >
+                                    聊天记录
+                                  </Button>
+                                </div>
                               </TableCell>
                             </TableRow>
                           ))
@@ -1331,30 +1616,59 @@ function AdminPanel() {
 
             <Dialog
               open={Boolean(editingKey)}
-              onOpenChange={(open) => !open && setEditingKey(null)}
+              onOpenChange={(open) => {
+                if (!open) {
+                  setEditingKey(null)
+                  setKeyFormError('')
+                }
+              }}
+              title={editingKey === 'new' ? '添加 Key' : '编辑 Key'}
+              contentClassName='sm:max-w-md'
+              footer={
+                <>
+                  <Button
+                    type='button'
+                    variant='outline'
+                    onClick={() => {
+                      setEditingKey(null)
+                      setKeyFormError('')
+                    }}
+                  >
+                    取消
+                  </Button>
+                  <Button type='button' onClick={() => void saveKey()}>
+                    保存
+                  </Button>
+                </>
+              }
             >
-              <DialogContent>
-                <DialogHeader>
-                  <DialogTitle>
-                    {editingKey === 'new' ? '添加 Key' : '编辑 Key'}
-                  </DialogTitle>
-                </DialogHeader>
-                <div className='space-y-3'>
+              <div className='space-y-3.5'>
+                <div className='space-y-1.5'>
+                  <Label htmlFor='platform-key-name'>名称</Label>
                   <Input
+                    id='platform-key-name'
                     placeholder='名称'
                     value={keyForm.name}
                     onChange={(event) =>
                       setKeyForm({ ...keyForm, name: event.target.value })
                     }
                   />
+                </div>
+                <div className='space-y-1.5'>
+                  <Label htmlFor='platform-key-base-url'>接口地址</Label>
                   <Input
+                    id='platform-key-base-url'
                     placeholder='接口地址'
                     value={keyForm.base_url}
                     onChange={(event) =>
                       setKeyForm({ ...keyForm, base_url: event.target.value })
                     }
                   />
+                </div>
+                <div className='space-y-1.5'>
+                  <Label htmlFor='platform-key-secret'>Key</Label>
                   <Input
+                    id='platform-key-secret'
                     placeholder={
                       editingKey === 'new' ? 'Key（sk-...）' : '留空则不修改'
                     }
@@ -1363,9 +1677,34 @@ function AdminPanel() {
                       setKeyForm({ ...keyForm, key: event.target.value })
                     }
                   />
-                  <Button onClick={saveKey}>保存</Button>
                 </div>
-              </DialogContent>
+                <div className='space-y-1.5'>
+                  <Label htmlFor='platform-key-cost-ratio'>
+                    成本系数 (cost_ratio)
+                  </Label>
+                  <Input
+                    id='platform-key-cost-ratio'
+                    type='number'
+                    step='0.01'
+                    min='0'
+                    max='100'
+                    placeholder='默认 1.0，支持 0（免费渠道）'
+                    value={keyForm.cost_ratio}
+                    onChange={(event) => {
+                      setKeyForm({ ...keyForm, cost_ratio: event.target.value })
+                      setKeyFormError('')
+                    }}
+                  />
+                  <p className='text-[12px] text-[#64748B]'>
+                    实际采购成本 = 上游面值成本 × 成本系数（例如 8 折填 0.8，免费额度填 0）。
+                  </p>
+                </div>
+                {keyFormError ? (
+                  <div className='text-destructive text-[13px] font-medium'>
+                    {keyFormError}
+                  </div>
+                ) : null}
+              </div>
             </Dialog>
 
             {tab === 'user-detail' ? (
@@ -1937,6 +2276,26 @@ function AdminPanel() {
             ) : null}
           </main>
         </div>
+        <WalletAdjustDialog
+          open={Boolean(adjustingUser)}
+          user={adjustingUser}
+          onOpenChange={(open) => {
+            if (!open) setAdjustingUser(null)
+          }}
+          onAdjusted={reload}
+        />
+        <ConfirmDialog
+          open={Boolean(deletingKey)}
+          onOpenChange={(open) => {
+            if (!open) setDeletingKey(null)
+          }}
+          title='删除平台 Key'
+          desc={`确认删除平台 Key「${deletingKey?.name ?? ''}」吗？`}
+          confirmText='确认删除'
+          cancelBtnText='取消'
+          destructive
+          handleConfirm={() => void confirmRemoveKey()}
+        />
         <ConfirmDialog
           open={Boolean(clearBindingTarget) && !verification.isActive}
           onOpenChange={(open) => !open && setClearBindingTarget(null)}

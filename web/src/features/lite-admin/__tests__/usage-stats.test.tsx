@@ -260,6 +260,7 @@ function createBaseUsageResponse(
       end_date: '2026-12-14',
       granularity: 'day',
       include_system: false,
+      cost_mode: 'pricing',
       currency: 'CNY',
     },
     summary: {
@@ -276,6 +277,15 @@ function createBaseUsageResponse(
       output_tokens: 30000,
       reasoning_tokens: 8000,
       cache_hit_rate: 0.625,
+      pricing_total_cny: 66.2,
+      pricing_total_cny_exact: 66.201234,
+      actual_cost_total_cny: 44.13,
+      actual_cost_total_cny_exact: 44.134156,
+      base_cost_total_cny: 48.0,
+      paid_used_cny: 50.0,
+      gift_used_cny: 16.2,
+      business_actual_cost_cny: 40.13,
+      internal_actual_cost_cny: 4.0,
     },
     cost_trend: {
       buckets: ['2026-12-01', '2026-12-02'],
@@ -811,8 +821,10 @@ it('supports include_system switch and searchable user dropdown while omitting u
     render(<LiteAdmin />)
 
     expect(
-      await screen.findByText(/业务营收口径（不含管理员与系统调用）/)
+      await screen.findByText('消费金额（平台售价）')
     ).toBeVisible()
+    expect(screen.getByText('现金消耗 ¥50.00 · 赠金消耗 ¥16.20')).toBeVisible()
+    expect(screen.getByText('仅普通用户调用')).toBeVisible()
 
     // Toggle include_system switch
     const includeSystemSwitch = screen.getByRole('switch', {
@@ -821,7 +833,7 @@ it('supports include_system switch and searchable user dropdown while omitting u
     fireEvent.click(includeSystemSwitch)
 
     expect(
-      await screen.findByText(/上游对账口径（含管理员与系统调用）/)
+      await screen.findByText('含管理员与系统调用')
     ).toBeVisible()
     await vi.waitFor(() => {
       expect(
@@ -1141,6 +1153,84 @@ it('renders the active page heading in the top header and inline token breakdown
     expect(await screen.findByText('未命中缓存')).toBeVisible()
     expect(screen.getByText('命中缓存')).toBeVisible()
     expect(screen.getByText('输出')).toBeVisible()
+  } finally {
+    auth.setUser(previousUser)
+    window.history.replaceState(null, '', previousHref)
+  }
+})
+
+it('toggles cost_mode between 平台售价口径 and 上游成本口径, syncs URL/API params, and updates summary breakdowns', async () => {
+  const auth = useAuthStore.getState().auth
+  const previousUser = auth.user
+  const previousHref = window.location.href
+  window.history.replaceState(null, '', '/lite?tab=usage')
+
+  const pricingResponse = createBaseUsageResponse()
+  const costResponse = createBaseUsageResponse({
+    meta: {
+      ...pricingResponse.meta,
+      cost_mode: 'cost',
+    },
+    summary: {
+      ...pricingResponse.summary,
+      total_cost_cny: 44.13,
+      total_cost_cny_exact: 44.134156,
+      business_actual_cost_cny: 40.13,
+      internal_actual_cost_cny: 4.0,
+    },
+  })
+
+  const getSpy = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url.startsWith('/api/user/platform/usage/stats')) {
+      const parsed = new URL(url, 'http://localhost')
+      const mode = parsed.searchParams.get('cost_mode')
+      return {
+        data: {
+          success: true,
+          data: mode === 'cost' ? costResponse : pricingResponse,
+        },
+      }
+    }
+    return { data: { data: null } }
+  })
+
+  try {
+    auth.setUser({ id: 1, username: 'admin', role: 100 })
+    render(<LiteAdmin />)
+
+    expect(await screen.findByText('消费金额（平台售价）')).toBeVisible()
+    expect(screen.getByText('现金消耗 ¥50.00 · 赠金消耗 ¥16.20')).toBeVisible()
+
+    const modeGroup = screen.getByRole('group', { name: '金额统计口径' })
+    const pricingBtn = within(modeGroup).getByRole('button', {
+      name: '平台售价口径（向用户计费）',
+    })
+    const costBtn = within(modeGroup).getByRole('button', {
+      name: '上游成本口径（真实对账）',
+    })
+    expect(pricingBtn).toHaveAttribute('aria-pressed', 'true')
+    expect(costBtn).toHaveAttribute('aria-pressed', 'false')
+
+    getSpy.mockClear()
+    fireEvent.click(costBtn)
+
+    expect(await screen.findByText('上游真实成本')).toBeVisible()
+    expect(
+      screen.getByText('业务上游成本 ¥40.13 · 系统/内部成本 ¥4.00')
+    ).toBeVisible()
+    expect(costBtn).toHaveAttribute('aria-pressed', 'true')
+    expect(window.location.search).toContain('cost_mode=cost')
+
+    await vi.waitFor(() => {
+      const statsCall = getSpy.mock.calls.find(
+        ([url]) =>
+          typeof url === 'string' &&
+          url.startsWith('/api/user/platform/usage/stats')
+      )
+      expect(statsCall).toBeDefined()
+      const parsed = new URL(statsCall?.[0] as string, 'http://localhost')
+      expect(parsed.searchParams.get('cost_mode')).toBe('cost')
+    })
   } finally {
     auth.setUser(previousUser)
     window.history.replaceState(null, '', previousHref)

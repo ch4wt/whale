@@ -154,10 +154,12 @@ export function UsageStatsPanel(props: UsageStatsPanelProps) {
           <UsageSummaryCards
             summary={data.summary}
             includeSystem={props.filters.include_system}
+            costMode={data.meta?.cost_mode ?? props.filters.cost_mode}
           />
           <CostTrendChart
             costTrend={data.cost_trend}
             totalCostCny={data.summary.total_cost_cny}
+            costMode={data.meta?.cost_mode ?? props.filters.cost_mode}
           />
           <ApiDetailSection apiDetails={data.api_details} />
         </div>

@@ -284,15 +284,21 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 		})}
 		other := service.GenerateMjOtherInfo(info, priceData)
 		service.AppendRelayLogAdminInfo(c, info, other)
+		actualCostQuota := service.ComputeChannelActualCostQuota(billingChannelId, midjourneyTask.BaseQuota)
 		model.RecordConsumeLog(c, info.UserId, model.RecordConsumeLogParams{
-			ChannelId: billingChannelId,
-			ModelName: modelName,
-			TokenName: tokenName,
-			Quota:     midjourneyTask.Quota,
-			Content:   logContent,
-			TokenId:   midjourneyTask.TokenId,
-			Group:     info.UsingGroup,
-			Other:     other,
+			ChannelId:        billingChannelId,
+			ModelName:        modelName,
+			TokenName:        tokenName,
+			Quota:            midjourneyTask.Quota,
+			BaseQuota:        midjourneyTask.BaseQuota,
+			ActualCostQuota:  actualCostQuota,
+			CostRatioApplied: true,
+			PaidQuotaUsed:    info.WalletPaidUsed,
+			GiftQuotaUsed:    info.WalletGiftUsed,
+			Content:          logContent,
+			TokenId:          midjourneyTask.TokenId,
+			Group:            info.UsingGroup,
+			Other:            other,
 		})
 		model.UpdateUserUsedQuotaAndRequestCount(info.UserId, midjourneyTask.Quota)
 		model.UpdateChannelUsedQuota(billingChannelId, midjourneyTask.Quota)
@@ -663,15 +669,21 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 		})}
 		other := service.GenerateMjOtherInfo(relayInfo, priceData)
 		service.AppendRelayLogAdminInfo(c, relayInfo, other)
+		actualCostQuota := service.ComputeChannelActualCostQuota(billingChannelId, midjourneyTask.BaseQuota)
 		model.RecordConsumeLog(c, relayInfo.UserId, model.RecordConsumeLogParams{
-			ChannelId: billingChannelId,
-			ModelName: modelName,
-			TokenName: tokenName,
-			Quota:     midjourneyTask.Quota,
-			Content:   logContent,
-			TokenId:   midjourneyTask.TokenId,
-			Group:     relayInfo.UsingGroup,
-			Other:     other,
+			ChannelId:        billingChannelId,
+			ModelName:        modelName,
+			TokenName:        tokenName,
+			Quota:            midjourneyTask.Quota,
+			BaseQuota:        midjourneyTask.BaseQuota,
+			ActualCostQuota:  actualCostQuota,
+			CostRatioApplied: true,
+			PaidQuotaUsed:    relayInfo.WalletPaidUsed,
+			GiftQuotaUsed:    relayInfo.WalletGiftUsed,
+			Content:          logContent,
+			TokenId:          midjourneyTask.TokenId,
+			Group:            relayInfo.UsingGroup,
+			Other:            other,
 		})
 		model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, midjourneyTask.Quota)
 		model.UpdateChannelUsedQuota(billingChannelId, midjourneyTask.Quota)

@@ -424,7 +424,7 @@ func TestLiteUsageStatsTop8OthersAndCSVExport(t *testing.T) {
 		"日期/时段", "调用类型", "分类", "用户ID", "用户名", "用户状态",
 		"成功次数", "失败次数", "命中缓存输入Tokens", "未命中缓存输入Tokens",
 		"缓存写入Tokens", "输出Tokens", "思考Tokens(含于输出)", "总Tokens",
-		"副计量数值", "副计量单位", "消费金额(CNY)",
+		"副计量数值", "副计量单位", "消费金额(CNY)", "计费口径", "上游实际成本(CNY)",
 	}, records[0])
 
 	foundSanitized := false
@@ -505,4 +505,116 @@ func TestLiteAdminFundsOverviewAPICallCountAndSeparateLogDB(t *testing.T) {
 	defer func() { model.LOG_DB = prevLogDB }()
 	seedLogs(separateLogDB)
 	assertOrder("separate_log_db")
+}
+
+func TestLiteUsageStatsCostModeAndBreakdowns(t *testing.T) {
+	setupCNYFundsTestDB(t)
+
+	uBiz := model.User{Username: "biz_u", Password: "p", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AffCode: "CM_BIZ"}
+	uAdm := model.User{Username: "adm_u", Password: "p", Role: common.RoleAdminUser, Status: common.UserStatusEnabled, AffCode: "CM_ADM"}
+	require.NoError(t, model.DB.Create(&uBiz).Error)
+	require.NoError(t, model.DB.Create(&uAdm).Error)
+
+	cr80 := 0.8
+	crZero := 0.0
+	chPaid := model.Channel{Name: "ds-80", Type: constant.ChannelTypeDeepSeek, Status: 1, Key: "sk-1", Models: "deepseek-chat", CostRatio: &cr80}
+	chFree := model.Channel{Name: "mindra-free", Type: constant.ChannelTypeDeepSeek, Status: 1, Key: "sk-2", Models: "deepseek-chat", CostRatio: &crZero}
+	require.NoError(t, model.DB.Create(&chPaid).Error)
+	require.NoError(t, model.DB.Create(&chFree).Error)
+
+	now := time.Now().In(shanghaiLocation).Unix()
+	logs := []model.Log{
+		// Business log on 0.8 channel: pricing=¥2.00 (1,000,000), base=¥1.00 (500,000), actual=¥0.80 (400,000)
+		// Paid=¥1.50 (750,000), Gift=¥0.50 (250,000), includes 2 server-side deepseek_search (@¥5/1K * group_ratio 2 = ¥0.02 = 10,000 pricing quota).
+		{
+			UserId: uBiz.Id, Username: uBiz.Username, CreatedAt: now, Type: model.LogTypeConsume,
+			ChannelId: chPaid.Id, ModelName: "deepseek-chat", TokenName: "prod",
+			Quota: 1000000, BaseQuota: 500000, ActualCostQuota: 400000,
+			PaidQuotaUsed: 750000, GiftQuotaUsed: 250000, CostCategory: model.LogCostCategoryBusiness,
+			PromptTokens: 1000, CompletionTokens: 200,
+			Other: `{"group_ratio":2,"tool_surcharges":[{"name":"deepseek_search","count":2,"price":5,"source":"server"}]}`,
+		},
+		// Business log on free channel (cost_ratio=0.0): pricing=¥1.00 (500,000), base=¥0.50 (250,000), actual=¥0 (0)!
+		{
+			UserId: uBiz.Id, Username: uBiz.Username, CreatedAt: now, Type: model.LogTypeConsume,
+			ChannelId: chFree.Id, ModelName: "deepseek-chat", TokenName: "prod",
+			Quota: 500000, BaseQuota: 250000, ActualCostQuota: 0,
+			PaidQuotaUsed: 500000, GiftQuotaUsed: 0, CostCategory: model.LogCostCategoryBusiness,
+			PromptTokens: 500, CompletionTokens: 100,
+		},
+		// Admin internal log on 0.8 channel: pricing=¥0.50 (250,000), base=¥0.50 (250,000), actual=¥0.40 (200,000).
+		{
+			UserId: uAdm.Id, Username: uAdm.Username, CreatedAt: now, Type: model.LogTypeConsume,
+			ChannelId: chPaid.Id, ModelName: "deepseek-chat", TokenName: "admin-key",
+			Quota: 250000, BaseQuota: 250000, ActualCostQuota: 200000,
+			PaidQuotaUsed: 250000, GiftQuotaUsed: 0, CostCategory: model.LogCostCategoryInternalAdmin,
+			PromptTokens: 200, CompletionTokens: 50,
+		},
+		// System test log on 0.8 channel: pricing=¥0.25 (125,000), base=¥0.25 (125,000), actual=¥0.20 (100,000).
+		{
+			UserId: uAdm.Id, Username: uAdm.Username, CreatedAt: now, Type: model.LogTypeConsume,
+			ChannelId: chPaid.Id, ModelName: "deepseek-chat", TokenName: "Model test",
+			Quota: 125000, BaseQuota: 125000, ActualCostQuota: 100000,
+			PaidQuotaUsed: 0, GiftQuotaUsed: 0, CostCategory: model.LogCostCategorySystemTest,
+			PromptTokens: 100, CompletionTokens: 20,
+			Other: `{"is_system_cost":true}`,
+		},
+	}
+	for i := range logs {
+		require.NoError(t, model.LOG_DB.Create(&logs[i]).Error)
+	}
+
+	// 1. Default pricing mode (include_system=false):
+	pricingStats := callLiteUsageStats(t, "range=today&cost_mode=pricing")
+	assert.Equal(t, "pricing", pricingStats.Meta.CostMode)
+	assert.InDelta(t, 3.00, pricingStats.Summary.TotalCostCNY, 1e-6)
+	assert.InDelta(t, 3.00, pricingStats.Summary.PricingTotalCNY, 1e-6)
+	assert.InDelta(t, 0.80, pricingStats.Summary.ActualCostTotalCNY, 1e-6)
+	assert.InDelta(t, 1.50, pricingStats.Summary.BaseCostTotalCNY, 1e-6)
+	assert.InDelta(t, 2.50, pricingStats.Summary.PaidUsedCNY, 1e-6)
+	assert.InDelta(t, 0.50, pricingStats.Summary.GiftUsedCNY, 1e-6)
+	assert.InDelta(t, 0.80, pricingStats.Summary.BusinessActualCostCNY, 1e-6)
+	assert.InDelta(t, 0.00, pricingStats.Summary.InternalActualCostCNY, 1e-6)
+
+	// 2. Cost mode with include_system=true:
+	// Business actual cost = ¥0.80 (400,000) + ¥0 (free channel) = ¥0.80
+	// Internal actual cost = ¥0.40 (admin) + ¥0.20 (Model test) = ¥0.60
+	// Total actual cost = ¥1.40 (700,000)
+	costStats := callLiteUsageStats(t, "range=today&include_system=true&cost_mode=cost")
+	assert.Equal(t, "cost", costStats.Meta.CostMode)
+	assert.Equal(t, int64(700000), costStats.Summary.TotalQuota)
+	assert.InDelta(t, 1.40, costStats.Summary.TotalCostCNY, 1e-6)
+	assert.InDelta(t, 1.40, costStats.Summary.ActualCostTotalCNY, 1e-6)
+	assert.InDelta(t, 3.75, costStats.Summary.PricingTotalCNY, 1e-6)
+	assert.InDelta(t, 2.25, costStats.Summary.BaseCostTotalCNY, 1e-6)
+	assert.InDelta(t, 0.80, costStats.Summary.BusinessActualCostCNY, 1e-6)
+	assert.InDelta(t, 0.60, costStats.Summary.InternalActualCostCNY, 1e-6)
+
+	// Server-tool slice scaled by actual/pricing (400,000 / 1,000,000 = 0.4):
+	// Pricing server-tool-search = 10,000 -> cost mode = 4,000 (¥0.008).
+	var foundTool bool
+	var sumApiQuota int64
+	for _, d := range costStats.ApiDetails {
+		sumApiQuota += int64(common.QuotaRound(d.TotalCostCNYExact * perYuanQuota()))
+		if d.ApiID == "server-tool-search" {
+			foundTool = true
+			assert.InDelta(t, toCNYExact(4000), d.TotalCostCNYExact, 1e-9)
+		}
+	}
+	assert.True(t, foundTool)
+	assert.Equal(t, int64(700000), sumApiQuota)
+
+	// 3. CSV export under cost_mode=cost includes both pricing column, cost mode label, and actual cost column.
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/user/platform/usage/export?range=today&cost_mode=cost", nil)
+	ExportLiteUsageStats(c)
+	require.Equal(t, http.StatusOK, rec.Code)
+	reader := csv.NewReader(bytes.NewReader(rec.Body.Bytes()[3:]))
+	records, err := reader.ReadAll()
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(records), 2)
+	assert.Equal(t, "计费口径", records[0][17])
+	assert.Equal(t, "上游实际成本(CNY)", records[0][18])
+	assert.Equal(t, "上游成本", records[1][17])
 }

@@ -26,6 +26,8 @@ export type UsageRange =
   | 'all'
   | 'custom'
 
+export type UsageCostMode = 'pricing' | 'cost'
+
 export type UsageStatsFilters = {
   range: UsageRange
   start_date: string
@@ -33,6 +35,7 @@ export type UsageStatsFilters = {
   api_ids: string[]
   user_ids: string[]
   include_system: boolean
+  cost_mode: UsageCostMode
 }
 
 export type UsageMeta = {
@@ -43,6 +46,7 @@ export type UsageMeta = {
   end_date: string
   granularity: 'hour' | 'day'
   include_system: boolean
+  cost_mode?: UsageCostMode
   currency: string
 }
 
@@ -60,6 +64,15 @@ export type UsageSummary = {
   output_tokens: number
   reasoning_tokens: number
   cache_hit_rate: number | null
+  pricing_total_cny?: number
+  pricing_total_cny_exact?: number
+  actual_cost_total_cny?: number
+  actual_cost_total_cny_exact?: number
+  base_cost_total_cny?: number
+  paid_used_cny?: number
+  gift_used_cny?: number
+  business_actual_cost_cny?: number
+  internal_actual_cost_cny?: number
 }
 
 export type CostSeriesItem = {

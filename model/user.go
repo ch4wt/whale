@@ -100,6 +100,8 @@ type User struct {
 	AccessToken          *string                    `json:"-" gorm:"type:char(32);column:access_token;uniqueIndex"` // Deprecated: 旧版面板访问令牌，仅在升级后的过渡期内使用；删除 users.access_token 列时一并移除。
 	AccessTokenCreatedAt *int64                     `json:"-" gorm:"type:bigint;column:access_token_created_at"`    // Deprecated: 旧版面板访问令牌，仅在升级后的过渡期内使用；删除 users.access_token 列时一并移除。
 	Quota                int                        `json:"quota" gorm:"type:int;default:0"`
+	PaidQuota            int                        `json:"paid_quota" gorm:"type:bigint;not null;default:0;column:paid_quota"`
+	GiftQuota            int                        `json:"gift_quota" gorm:"type:bigint;not null;default:0;column:gift_quota"`
 	UsedQuota            int                        `json:"used_quota" gorm:"type:int;default:0;column:used_quota"` // used quota
 	RequestCount         int                        `json:"request_count" gorm:"type:int;default:0;"`               // request number
 	Group                string                     `json:"group" gorm:"type:varchar(64);default:'default'"`
@@ -117,6 +119,13 @@ type User struct {
 	LastLoginAt          int64                      `json:"last_login_at" gorm:"default:0;column:last_login_at"`
 	AuthVersion          int64                      `json:"-" gorm:"type:bigint;not null;default:1;column:auth_version"`
 	AdminPermissions     map[string]map[string]bool `json:"admin_permissions,omitempty" gorm:"-:all"`
+}
+
+func (user *User) BeforeCreate(_ *gorm.DB) error {
+	if user.Quota != 0 && user.PaidQuota == 0 && user.GiftQuota == 0 {
+		user.PaidQuota = user.Quota
+	}
+	return nil
 }
 
 func (user *User) ToBaseUser() *UserBase {
@@ -537,7 +546,7 @@ func GetSelfUserById(id int) (*User, error) {
 	err := DB.Model(&User{}).Select([]string{
 		"id", "username", "display_name", "avatar", "role", "status", "email",
 		"github_id", "discord_id", "oidc_id", "wechat_id", "telegram_id",
-		"group", "quota", "used_quota", "request_count", "aff_code", "aff_count",
+		"group", "quota", "paid_quota", "gift_quota", "used_quota", "request_count", "aff_code", "aff_count",
 		"aff_quota", "aff_history", "inviter_id", "linux_do_id", "setting",
 		"stripe_customer", "auth_version",
 		"authing_id", hasPasswordSQL,
@@ -614,17 +623,23 @@ func (user *User) TransferAffQuotaToQuota(quota int) error {
 		return common.NewMessage("Invitation quota is insufficient!")
 	}
 
-	// 更新用户额度
-	user.AffQuota -= quota
-	user.Quota += quota
-
-	// 保存用户状态
-	if err := tx.Save(user).Error; err != nil {
+	// 原子扣减邀请额度并入账赠金钱包（含 GiftRecord 批次）
+	if err := tx.Model(&User{}).Where("id = ?", user.Id).Update("aff_quota", gorm.Expr("aff_quota - ?", quota)).Error; err != nil {
+		return err
+	}
+	if _, err := CreditGiftQuotaTx(tx, user.Id, quota, 0, GiftSourceAffTransfer, "Affiliate transfer"); err != nil {
 		return err
 	}
 
 	// 提交事务
-	return tx.Commit().Error
+	if err := tx.Commit().Error; err != nil {
+		return err
+	}
+	user.AffQuota -= quota
+	user.GiftQuota += quota
+	user.Quota += quota
+	syncCreditUserQuotaCache(user.Id, quota, "aff_transfer")
+	return nil
 }
 
 func (user *User) prepareForInsert(tx *gorm.DB) error {
@@ -685,6 +700,8 @@ func (user *User) Insert(inviterId int) error {
 				return err
 			}
 			user.Quota = common.QuotaForNewUser
+			user.PaidQuota = 0
+			user.GiftQuota = common.QuotaForNewUser
 			user.AffCode = common.GetRandomString(4)
 
 			// 初始化用户设置，包括默认的边栏配置
@@ -694,7 +711,27 @@ func (user *User) Insert(inviterId int) error {
 				user.SetSetting(defaultSetting)
 			}
 
-			return tx.Create(user).Error
+			if err := tx.Create(user).Error; err != nil {
+				return err
+			}
+			if common.QuotaForNewUser > 0 && tx.Migrator().HasTable(&GiftRecord{}) {
+				now := common.GetTimestamp()
+				giftRecord := &GiftRecord{
+					UserId:         user.Id,
+					Amount:         common.QuotaForNewUser,
+					RemainingQuota: common.QuotaForNewUser,
+					Source:         GiftSourceSignup,
+					Note:           "新用户赠金",
+					CreatedAt:      now,
+					ExpiresAt:      now + 7*24*3600,
+					Status:         GiftStatusActive,
+					UpdatedAt:      now,
+				}
+				if err := tx.Create(giftRecord).Error; err != nil {
+					return err
+				}
+			}
+			return nil
 		})
 	}); err != nil {
 		return err
@@ -721,12 +758,11 @@ func (user *User) finishInsert(inviterId int) {
 	}
 
 	if common.QuotaForNewUser > 0 {
-		_ = AddGiftRecord(user.Id, common.QuotaForNewUser, "新用户赠金")
 		RecordLog(user.Id, LogTypeSystem, common.NewMessage("New user sign-up bonus {{quota}}", map[string]any{"quota": logger.FormatQuota(common.QuotaForNewUser)}))
 	}
 	if inviterId != 0 && operation_setting.IsPaymentComplianceConfirmed() {
 		if common.QuotaForInvitee > 0 {
-			_ = IncreaseUserQuota(user.Id, common.QuotaForInvitee, true)
+			_, _ = CreditGiftQuota(user.Id, common.QuotaForInvitee, 0, GiftSourceInvitee, "Invitation code bonus")
 			RecordLog(user.Id, LogTypeSystem, common.NewMessage("Invitation code bonus {{quota}}", map[string]any{"quota": logger.FormatQuota(common.QuotaForInvitee)}))
 		}
 		if common.QuotaForInviter > 0 {
@@ -750,6 +786,8 @@ func (user *User) InsertWithTx(tx *gorm.DB, inviterId int) error {
 			return err
 		}
 		user.Quota = common.QuotaForNewUser
+		user.PaidQuota = 0
+		user.GiftQuota = common.QuotaForNewUser
 		if user.AuthingId != nil || user.Phone != nil {
 			user.Password = provisionedPasswordPrefix + user.Password
 			user.AffCode = rand.Text()[:16]
@@ -763,7 +801,27 @@ func (user *User) InsertWithTx(tx *gorm.DB, inviterId int) error {
 			user.SetSetting(defaultSetting)
 		}
 
-		return tx.Create(user).Error
+		if err := tx.Create(user).Error; err != nil {
+			return err
+		}
+		if common.QuotaForNewUser > 0 && tx.Migrator().HasTable(&GiftRecord{}) {
+			now := common.GetTimestamp()
+			giftRecord := &GiftRecord{
+				UserId:         user.Id,
+				Amount:         common.QuotaForNewUser,
+				RemainingQuota: common.QuotaForNewUser,
+				Source:         GiftSourceSignup,
+				Note:           "新用户赠金",
+				CreatedAt:      now,
+				ExpiresAt:      now + 7*24*3600,
+				Status:         GiftStatusActive,
+				UpdatedAt:      now,
+			}
+			if err := tx.Create(giftRecord).Error; err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 
@@ -784,12 +842,11 @@ func (user *User) FinalizeOAuthUserCreation(inviterId int) {
 	}
 
 	if common.QuotaForNewUser > 0 {
-		_ = AddGiftRecord(user.Id, common.QuotaForNewUser, "新用户赠金")
 		RecordLog(user.Id, LogTypeSystem, common.NewMessage("New user sign-up bonus {{quota}}", map[string]any{"quota": logger.FormatQuota(common.QuotaForNewUser)}))
 	}
 	if inviterId != 0 && operation_setting.IsPaymentComplianceConfirmed() {
 		if common.QuotaForInvitee > 0 {
-			_ = IncreaseUserQuota(user.Id, common.QuotaForInvitee, true)
+			_, _ = CreditGiftQuota(user.Id, common.QuotaForInvitee, 0, GiftSourceInvitee, "Invitation code bonus")
 			RecordLog(user.Id, LogTypeSystem, common.NewMessage("Invitation code bonus {{quota}}", map[string]any{"quota": logger.FormatQuota(common.QuotaForInvitee)}))
 		}
 		if common.QuotaForInviter > 0 {
@@ -848,6 +905,8 @@ func (user *User) UpdateWithTx(tx *gorm.DB, updatePassword bool) error {
 	if err = tx.Model(&current).Omit(
 		"access_token",
 		"quota",
+		"paid_quota",
+		"gift_quota",
 		"used_quota",
 		"request_count",
 		"aff_count",
@@ -1368,6 +1427,9 @@ func GetUserSetting(id int, fromDB bool) (settingMap dto.UserSetting, err error)
 	return userBase.GetSetting(), nil
 }
 
+// IncreaseUserQuota is a deprecated compatibility wrapper kept only for legacy
+// tests. Production callers MUST use CreditPaidQuota / CreditGiftQuota /
+// RefundWalletQuota / ApplyWalletAdjustment.
 func IncreaseUserQuota(id int, quota int, db bool) (err error) {
 	if quota < 0 {
 		return errors.New("quota cannot be negative")
@@ -1375,69 +1437,35 @@ func IncreaseUserQuota(id int, quota int, db bool) (err error) {
 	if err := common.ValidateWalletQuota(quota); err != nil {
 		return err
 	}
-	if !db && common.BatchUpdateEnabled {
-		addNewRecord(BatchUpdateTypeUserQuota, id, quota)
-		gopool.Go(func() {
-			if err := cacheIncrUserQuota(id, int64(quota)); err != nil {
-				common.SysLog(common.LogText("failed to increase user quota: %s", err.Error()))
-			}
-		})
+	if quota == 0 {
 		return nil
 	}
-	if err := increaseUserQuota(id, quota); err != nil {
-		return err
-	}
-	gopool.Go(func() {
-		if err := cacheIncrUserQuota(id, int64(quota)); err != nil {
-			common.SysLog(common.LogText("failed to increase user quota: %s", err.Error()))
-		}
-	})
-	return nil
+	return CreditPaidQuota(id, quota)
 }
 
-func increaseUserQuota(id int, quota int) (err error) {
-	result := DB.Model(&User{}).
-		Where("id = ? AND quota <= ?", id, common.MaxWalletQuota-quota).
-		Update("quota", gorm.Expr("quota + ?", quota))
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected == 1 {
-		return nil
-	}
-	var count int64
-	if err := DB.Model(&User{}).Where("id = ?", id).Count(&count).Error; err != nil {
-		return err
-	}
-	if count == 0 {
-		return gorm.ErrRecordNotFound
-	}
-	return ErrWalletQuotaLimitExceeded
-}
-
+// DecreaseUserQuota is a deprecated compatibility wrapper kept only for legacy
+// tests. Production callers MUST use ReserveWalletQuota /
+// ConsumeWalletQuotaForce / ApplyWalletAdjustment.
 func DecreaseUserQuota(id int, quota int, db bool) (err error) {
 	if quota < 0 {
 		return errors.New("quota cannot be negative")
 	}
-	gopool.Go(func() {
-		err := cacheDecrUserQuota(id, int64(quota))
-		if err != nil {
-			common.SysLog(common.LogText("failed to decrease user quota: %s", err.Error()))
-		}
-	})
-	if !db && common.BatchUpdateEnabled {
-		addNewRecord(BatchUpdateTypeUserQuota, id, -quota)
+	if quota == 0 {
 		return nil
 	}
-	return decreaseUserQuota(id, quota)
-}
-
-func decreaseUserQuota(id int, quota int) (err error) {
-	err = DB.Model(&User{}).Where("id = ?", id).Update("quota", gorm.Expr("quota - ?", quota)).Error
+	err = DB.Model(&User{}).Where("id = ?", id).Updates(map[string]any{
+		"paid_quota": gorm.Expr("paid_quota - ?", quota),
+		"quota":      gorm.Expr("quota - ?", quota),
+	}).Error
 	if err != nil {
 		return err
 	}
-	return err
+	gopool.Go(func() {
+		if cacheErr := cacheDecrUserQuota(id, int64(quota)); cacheErr != nil {
+			common.SysLog(common.LogText("failed to decrease user quota: %s", cacheErr.Error()))
+		}
+	})
+	return nil
 }
 
 func DeltaUpdateUserQuota(id int, delta int) (err error) {
@@ -1445,10 +1473,9 @@ func DeltaUpdateUserQuota(id int, delta int) (err error) {
 		return nil
 	}
 	if delta > 0 {
-		return IncreaseUserQuota(id, delta, false)
-	} else {
-		return DecreaseUserQuota(id, -delta, false)
+		return IncreaseUserQuota(id, delta, true)
 	}
+	return DecreaseUserQuota(id, -delta, true)
 }
 
 //func GetRootUserEmail() (email string) {
@@ -1492,28 +1519,6 @@ func updateUserUsedQuotaAndRequestCount(id int, quota int, count int) {
 	if err != nil {
 		common.SysLog(common.LogText("failed to update user used quota and request count: %s", err.Error()))
 		return
-	}
-
-	//// 更新缓存
-	//if err := invalidateUserCache(id); err != nil {
-	//	common.SysError("failed to invalidate user cache: " + err.Error())
-	//}
-}
-
-func updateUserQuotaUsedQuotaAndRequestCount(id int, quota int, usedQuota int, requestCount int) {
-	if quota == 0 && usedQuota == 0 && requestCount == 0 {
-		return
-	}
-
-	err := DB.Model(&User{}).Where("id = ?", id).Updates(
-		map[string]any{
-			"quota":         gorm.Expr("quota + ?", quota),
-			"used_quota":    gorm.Expr("used_quota + ?", usedQuota),
-			"request_count": gorm.Expr("request_count + ?", requestCount),
-		},
-	).Error
-	if err != nil {
-		common.SysLog(common.LogText("failed to batch update user quota, used quota and request count: %s", err.Error()))
 	}
 }
 

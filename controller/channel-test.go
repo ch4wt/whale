@@ -623,6 +623,7 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	milliseconds := tok.Sub(tik).Milliseconds()
 	consumedTime := float64(milliseconds) / 1000.0
 	other := buildTestLogOther(c, info, priceData, usage, tieredResult)
+	actualCostQuota := model.ComputeActualCostQuota(quota, channel.GetCostRatio())
 	model.RecordConsumeLog(c, testUserID, model.RecordConsumeLogParams{
 		ChannelId:        channel.Id,
 		PromptTokens:     usage.PromptTokens,
@@ -630,6 +631,12 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 		ModelName:        info.OriginModelName,
 		TokenName:        "Model test",
 		Quota:            quota,
+		BaseQuota:        quota,
+		ActualCostQuota:  actualCostQuota,
+		CostRatioApplied: true,
+		PaidQuotaUsed:    0,
+		GiftQuotaUsed:    0,
+		CostCategory:     model.LogCostCategorySystemTest,
 		Content:          []*common.Message{common.NewMessage("Model test")},
 		UseTimeSeconds:   int(consumedTime),
 		IsStream:         info.IsStream,
@@ -765,14 +772,20 @@ func testDeepSeekFilesChannel(c *gin.Context, channel *model.Channel, testUserID
 	emptyUsage := &dto.Usage{}
 	other := buildTestLogOther(c, info, priceData, emptyUsage, nil)
 	model.RecordConsumeLog(c, testUserID, model.RecordConsumeLogParams{
-		ChannelId:      channel.Id,
-		ModelName:      info.OriginModelName,
-		TokenName:      "Model test",
-		Quota:          0,
-		Content:        []*common.Message{common.NewMessage("Model test")},
-		UseTimeSeconds: int(consumedTime),
-		Group:          info.UsingGroup,
-		Other:          other,
+		ChannelId:        channel.Id,
+		ModelName:        info.OriginModelName,
+		TokenName:        "Model test",
+		Quota:            0,
+		BaseQuota:        0,
+		ActualCostQuota:  0,
+		CostRatioApplied: true,
+		PaidQuotaUsed:    0,
+		GiftQuotaUsed:    0,
+		CostCategory:     model.LogCostCategorySystemTest,
+		Content:          []*common.Message{common.NewMessage("Model test")},
+		UseTimeSeconds:   int(consumedTime),
+		Group:            info.UsingGroup,
+		Other:            other,
 	})
 	common.SysLog(common.LogText("testing channel #%d, response: \n%s", channel.Id, string(respBody)))
 	return testResult{
@@ -914,16 +927,25 @@ func settleTestQuota(info *relaycommon.RelayInfo, priceData hosttypes.PriceData,
 	if usage != nil && info != nil && info.TieredBillingSnapshot != nil {
 		isClaudeUsageSemantic := usage.UsageSemantic == "anthropic" || info.GetFinalRequestRelayFormat() == types.RelayFormatClaude
 		usedVars := billingexpr.UsedVars(info.TieredBillingSnapshot.ExprString)
-		if ok, quota, result := service.TryTieredSettle(info, service.BuildTieredTokenParams(usage, isClaudeUsageSemantic, usedVars)); ok {
-			return quota, result
+		if ok, _, result := service.TryTieredSettle(info, service.BuildTieredTokenParams(usage, isClaudeUsageSemantic, usedVars)); ok {
+			if result != nil {
+				return common.QuotaRound(result.ActualQuotaBeforeGroup), result
+			}
+			return common.QuotaRound(info.TieredBillingSnapshot.EstimatedQuotaBeforeGroup), nil
 		}
 	}
 
-	quota := 0
 	if !priceData.UsePrice {
-		completionQuota := common.QuotaRound(float64(usage.CompletionTokens) * priceData.CompletionRatio)
-		quota = common.QuotaRound(float64(usage.PromptTokens) + float64(completionQuota))
-		quota = common.QuotaRound(float64(quota) * priceData.ModelRatio)
+		cachedTokens := usage.PromptTokensDetails.CachedTokens
+		promptTokens := usage.PromptTokens
+		isClaudeUsageSemantic := usage.UsageSemantic == "anthropic" || (info != nil && info.GetFinalRequestRelayFormat() == types.RelayFormatClaude)
+		uncachedPrompt := promptTokens
+		if !isClaudeUsageSemantic {
+			uncachedPrompt = max(promptTokens-cachedTokens, 0)
+		}
+		promptFloat := float64(uncachedPrompt) + float64(cachedTokens)*priceData.CacheRatio
+		completionFloat := float64(usage.CompletionTokens) * priceData.CompletionRatio
+		quota := common.QuotaRound((promptFloat + completionFloat) * priceData.ModelRatio)
 		if priceData.ModelRatio != 0 && quota <= 0 {
 			quota = 1
 		}

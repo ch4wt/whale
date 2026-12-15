@@ -344,6 +344,8 @@ func (s *recordingBillingSettler) ReserveBeforeSubmit(targetQuota int) error {
 	return s.Reserve(targetQuota)
 }
 
+func (*recordingBillingSettler) WalletBreakdown() (int, int) { return 0, 0 }
+
 func TestPrepareTieredBillingForSelectedGroupUpdatesReservation(t *testing.T) {
 	const expr = `tier("base", p)`
 	billing := &recordingBillingSettler{preConsumedQuota: 50_000}
@@ -474,7 +476,7 @@ func TestPrepareTieredBillingForSelectedGroupTopUpArrearsAllowsNegativeBalance(t
 	}
 	session := &BillingSession{
 		relayInfo:        relayInfo,
-		funding:          &WalletFunding{userId: userID, consumed: 50_000},
+		funding:          &WalletFunding{userId: userID, consumed: 50_000, ledger: model.WalletDeduction{PaidDeducted: 50_000}},
 		preConsumedQuota: 50_000,
 	}
 	relayInfo.Billing = session
@@ -509,7 +511,7 @@ func TestBillingSessionReserveWalletTopUpDecrementsBalance(t *testing.T) {
 	}
 	session := &BillingSession{
 		relayInfo:        relayInfo,
-		funding:          &WalletFunding{userId: userID, consumed: 50_000},
+		funding:          &WalletFunding{userId: userID, consumed: 50_000, ledger: model.WalletDeduction{PaidDeducted: 50_000}},
 		preConsumedQuota: 50_000,
 	}
 

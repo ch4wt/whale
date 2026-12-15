@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"math/rand"
 	"slices"
 	"strings"
@@ -54,10 +55,22 @@ type Channel struct {
 	// add after v0.8.5
 	ChannelInfo ChannelInfo `json:"channel_info" gorm:"type:json"`
 
-	OtherSettings string `json:"settings" gorm:"column:settings"` // 其他设置，存储azure版本等不需要检索的信息，详见dto.ChannelOtherSettings
+	OtherSettings string   `json:"settings" gorm:"column:settings"` // 其他设置，存储azure版本等不需要检索的信息，详见dto.ChannelOtherSettings
+	CostRatio     *float64 `json:"cost_ratio" gorm:"type:decimal(10,6)"`
 
 	// cache info
 	Keys []string `json:"-" gorm:"-"`
+}
+
+func (c *Channel) GetCostRatio() float64 {
+	if c == nil || c.CostRatio == nil {
+		return 1.0
+	}
+	v := *c.CostRatio
+	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		return 1.0
+	}
+	return v
 }
 
 const ChannelStatusReasonAllKeysDisabled = "All keys are disabled"

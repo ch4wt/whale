@@ -1,6 +1,9 @@
 package controller
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -13,13 +16,14 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
+	"gorm.io/gorm"
 )
 
 // perYuanQuota 返回「1 元人民币对应多少额度」。
@@ -74,23 +78,7 @@ func GetUpstreamBalance(c *gin.Context) {
 		return
 	}
 
-	baseURL := "https://api.deepseek.com"
-	if channel.BaseURL != nil && *channel.BaseURL != "" {
-		baseURL = strings.TrimRight(*channel.BaseURL, "/")
-	}
-
-	// 忽略进程代理：本机常设 http_proxy，会导致连不上官方接口
-	transport := &http.Transport{Proxy: nil, ForceAttemptHTTP2: false}
-	client := &http.Client{Timeout: 20 * time.Second, Transport: transport}
-	req, err := http.NewRequest(http.MethodGet, baseURL+"/user/balance", nil)
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	req.Header.Set("Authorization", "Bearer "+channel.Key)
-	req.Header.Set("User-Agent", "new-api-funds/1.0")
-	req.Header.Set("Accept", "application/json")
-	resp, err := client.Do(req)
+	resp, err := doUpstreamBalanceRequest(channel, 20*time.Second)
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{"success": false, "message": "查询上游余额失败：" + err.Error()})
 		return
@@ -111,6 +99,9 @@ func GetUpstreamBalance(c *gin.Context) {
 // GetFundsOverview 账号资金总览，金额一律用人民币（仅管理员）。
 // 支持服务端数据库层过滤（keyword）、排序（sort_by / sort_order）与分页（p / page_size）。
 func GetFundsOverview(c *gin.Context) {
+	// Lazy-reclaim expired gift batches before querying so balances and sorting stay fresh.
+	_, _, _ = model.ReclaimAllExpiredGiftBatches(200)
+
 	keyword := strings.TrimSpace(c.Query("keyword"))
 	sortBy := strings.ToLower(strings.TrimSpace(c.Query("sort_by")))
 	sortOrder := strings.ToLower(strings.TrimSpace(c.Query("sort_order")))
@@ -182,21 +173,18 @@ func GetFundsOverview(c *gin.Context) {
 		return
 	}
 
-	giftExpr := fmt.Sprintf(
-		"CASE WHEN ((users.quota + users.used_quota) * 1.0 / %.1f - COALESCE(t.topped_up, 0)) > 0 THEN ((users.quota + users.used_quota) * 1.0 / %.1f - COALESCE(t.topped_up, 0)) ELSE 0 END",
-		perYuanQuota(), perYuanQuota(),
-	)
-
 	var orderClause string
 	switch sortBy {
 	case "balance":
 		orderClause = fmt.Sprintf("users.quota %s, users.id DESC", dir)
+	case "paid_balance":
+		orderClause = fmt.Sprintf("users.paid_quota %s, users.id DESC", dir)
 	case "used":
 		orderClause = fmt.Sprintf("users.used_quota %s, users.id DESC", dir)
 	case "topped_up":
 		orderClause = fmt.Sprintf("COALESCE(t.topped_up, 0) %s, users.id DESC", dir)
-	case "gift":
-		orderClause = fmt.Sprintf("%s %s, users.id DESC", giftExpr, dir)
+	case "gift", "gift_balance":
+		orderClause = fmt.Sprintf("users.gift_quota %s, users.id DESC", dir)
 	case "api_calls":
 		if sameLogDB {
 			orderClause = fmt.Sprintf("COALESCE(lc.api_call_count, 0) %s, users.id DESC", dir)
@@ -224,12 +212,14 @@ func GetFundsOverview(c *gin.Context) {
 		AuthingId     *string `gorm:"column:authing_id"`
 		WeChatUnionId *string `gorm:"column:wechat_unionid"`
 		Quota         int     `gorm:"column:quota"`
+		PaidQuota     int     `gorm:"column:paid_quota"`
+		GiftQuota     int     `gorm:"column:gift_quota"`
 		UsedQuota     int     `gorm:"column:used_quota"`
 		ToppedUp      float64 `gorm:"column:topped_up"`
 		ApiCallCount  int64   `gorm:"column:api_call_count"`
 	}
 
-	selectCols := "users.id, users.username, users.role, users.status, users.phone, users.authing_id, users.wechat_unionid, users.used_quota, users.quota, users.request_count, users.created_at, COALESCE(t.topped_up, 0) AS topped_up"
+	selectCols := "users.id, users.username, users.role, users.status, users.phone, users.authing_id, users.wechat_unionid, users.used_quota, users.quota, users.paid_quota, users.gift_quota, users.request_count, users.created_at, COALESCE(t.topped_up, 0) AS topped_up"
 	if sameLogDB {
 		selectCols += ", COALESCE(lc.api_call_count, 0) AS api_call_count"
 	}
@@ -313,6 +303,93 @@ func GetFundsOverview(c *gin.Context) {
 		}
 	}
 
+	// Ensure every returned user has expired gift batches reclaimed and fetch supplemental totals.
+	giftGrantedByUser := make(map[int]int64, len(users))
+	redemptionPaidByUser := make(map[int]float64, len(users))
+	walletNetPaidAdjByUser := make(map[int]float64, len(users))
+	if len(users) > 0 {
+		pageUserIDs := make([]int, len(users))
+		for i := range users {
+			pageUserIDs[i] = users[i].Id
+			if reclaimed, err := model.ReclaimExpiredGiftBatches(users[i].Id); err == nil && reclaimed > 0 {
+				var refreshed struct {
+					Quota     int `gorm:"column:quota"`
+					PaidQuota int `gorm:"column:paid_quota"`
+					GiftQuota int `gorm:"column:gift_quota"`
+				}
+				if err := model.DB.Table("users").Select("quota, paid_quota, gift_quota").Where("id = ?", users[i].Id).First(&refreshed).Error; err == nil {
+					users[i].Quota = refreshed.Quota
+					users[i].PaidQuota = refreshed.PaidQuota
+					users[i].GiftQuota = refreshed.GiftQuota
+				}
+			}
+		}
+
+		const chunkSize = 500
+		for start := 0; start < len(pageUserIDs); start += chunkSize {
+			end := min(start+chunkSize, len(pageUserIDs))
+			chunk := pageUserIDs[start:end]
+
+			if model.DB.Migrator().HasTable(&model.GiftRecord{}) {
+				var gRows []struct {
+					UserId  int   `gorm:"column:user_id"`
+					Granted int64 `gorm:"column:granted"`
+				}
+				if err := model.DB.Table("user_gift_records").
+					Select("user_id, COALESCE(SUM(amount), 0) AS granted").
+					Where("user_id IN ?", chunk).
+					Group("user_id").
+					Scan(&gRows).Error; err == nil {
+					for _, r := range gRows {
+						giftGrantedByUser[r.UserId] = r.Granted
+					}
+				}
+			}
+
+			if model.DB.Migrator().HasTable(&model.Redemption{}) {
+				var rRows []struct {
+					UsedUserId    int     `gorm:"column:used_user_id"`
+					FundType      string  `gorm:"column:fund_type"`
+					Quota         int     `gorm:"column:quota"`
+					PaidAmountCNY float64 `gorm:"column:paid_amount_cny"`
+				}
+				if err := model.DB.Unscoped().Table("redemptions").
+					Select("used_user_id, fund_type, quota, paid_amount_cny").
+					Where("status = ? AND used_user_id IN ?", common.RedemptionCodeStatusUsed, chunk).
+					Scan(&rRows).Error; err == nil {
+					for _, r := range rRows {
+						redemptionPaidByUser[r.UsedUserId] += redemptionPaidCNYValue(r.FundType, r.Quota, r.PaidAmountCNY)
+					}
+				}
+			}
+
+			if model.DB.Migrator().HasTable(&model.WalletAdjustment{}) {
+				var aRows []struct {
+					UserId     int     `gorm:"column:user_id"`
+					AdjustType string  `gorm:"column:adjust_type"`
+					DeltaQuota int     `gorm:"column:delta_quota"`
+					AmountCNY  float64 `gorm:"column:amount_cny"`
+				}
+				if err := model.DB.Table("wallet_adjustments").
+					Select("user_id, adjust_type, delta_quota, amount_cny").
+					Where("user_id IN ? AND adjust_type IN ?", chunk, []string{model.WalletAdjustOfflineTopup, model.WalletAdjustCashRefund}).
+					Scan(&aRows).Error; err == nil {
+					for _, r := range aRows {
+						amt := math.Abs(r.AmountCNY)
+						if amt == 0 && r.DeltaQuota != 0 {
+							amt = math.Abs(float64(r.DeltaQuota)) / perYuanQuota()
+						}
+						if r.AdjustType == model.WalletAdjustOfflineTopup {
+							walletNetPaidAdjByUser[r.UserId] += amt
+						} else if r.AdjustType == model.WalletAdjustCashRefund {
+							walletNetPaidAdjByUser[r.UserId] -= amt
+						}
+					}
+				}
+			}
+		}
+	}
+
 	type outRow struct {
 		Id            int     `json:"id"`
 		Username      string  `json:"username"`
@@ -325,6 +402,10 @@ func GetFundsOverview(c *gin.Context) {
 		ApiCallCount  int64   `json:"api_call_count"`
 		CreatedAt     int64   `json:"created_at"`
 		ToppedUp      float64 `json:"topped_up"`
+		PaidTotal     float64 `json:"paid_total"`
+		PaidBalance   float64 `json:"paid_balance"`
+		GiftBalance   float64 `json:"gift_balance"`
+		GiftGranted   float64 `json:"gift_granted"`
 		Gift          float64 `json:"gift"`
 		Balance       float64 `json:"balance"`
 		Used          float64 `json:"used"`
@@ -334,13 +415,13 @@ func GetFundsOverview(c *gin.Context) {
 	out := make([]outRow, 0, len(users))
 	for _, user := range users {
 		toppedUp := math.Round(user.ToppedUp*100) / 100
-		balanceExact := float64(user.Quota) / perYuanQuota()
-		usedExact := float64(user.UsedQuota) / perYuanQuota()
-		totalExact := balanceExact + usedExact
-		balance := math.Round(balanceExact*100) / 100
-		used := math.Round(usedExact*100) / 100
-		totalCNY := math.Round(totalExact*100) / 100
-		gift := math.Round(math.Max(0, totalExact-toppedUp)*100) / 100
+		paidTotal := math.Round((user.ToppedUp+redemptionPaidByUser[user.Id]+walletNetPaidAdjByUser[user.Id])*100) / 100
+		paidBalance := toCNY(float64(user.PaidQuota))
+		giftBalance := toCNY(float64(user.GiftQuota))
+		giftGranted := toCNY(float64(giftGrantedByUser[user.Id]))
+		balance := toCNY(float64(user.Quota))
+		used := toCNY(float64(user.UsedQuota))
+		totalCNY := toCNY(float64(user.Quota + user.UsedQuota))
 		out = append(out, outRow{
 			Id:            user.Id,
 			Username:      user.Username,
@@ -353,7 +434,11 @@ func GetFundsOverview(c *gin.Context) {
 			ApiCallCount:  user.ApiCallCount,
 			CreatedAt:     user.CreatedAt,
 			ToppedUp:      toppedUp,
-			Gift:          gift,
+			PaidTotal:     paidTotal,
+			PaidBalance:   paidBalance,
+			GiftBalance:   giftBalance,
+			GiftGranted:   giftGranted,
+			Gift:          giftBalance,
 			Balance:       balance,
 			Used:          used,
 			Total:         totalCNY,
@@ -371,43 +456,138 @@ func GetFundsOverview(c *gin.Context) {
 	}})
 }
 
-// AdjustUserQuota 管理员直接用人民币设置用户余额
+// AdjustUserQuota 已废弃：禁止无凭证直接覆盖用户余额，请使用 POST /api/user/wallet/adjust。
 func AdjustUserQuota(c *gin.Context) {
+	c.JSON(http.StatusBadRequest, gin.H{
+		"success": false,
+		"message": "Raw quota edit is deprecated; use /api/user/wallet/adjust",
+	})
+}
+
+// AdjustUserWallet 管理员审计调账接口（替代原 /api/user/quota/adjust 与 /api/user/quota/add）。
+func AdjustUserWallet(c *gin.Context) {
 	var req struct {
-		UserId int     `json:"user_id"`
-		Amount float64 `json:"amount"`
+		UserId         int     `json:"user_id"`
+		AdjustType     string  `json:"adjust_type"`
+		WalletTarget   string  `json:"wallet_target"`
+		AmountCNY      float64 `json:"amount_cny"`
+		GiftExpireDays *int    `json:"gift_expire_days"`
+		Note           string  `json:"note"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil || req.UserId == 0 || req.Amount < 0 {
-		common.ApiErrorT(c, "Invalid parameters")
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Invalid parameters"})
 		return
 	}
-	user, err := model.GetUserById(req.UserId, false)
+	note := strings.TrimSpace(req.Note)
+	if req.UserId <= 0 || note == "" || len([]rune(note)) > 500 {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Invalid parameters: user_id and non-empty note (1..500 chars) are required"})
+		return
+	}
+	if math.IsNaN(req.AmountCNY) || math.IsInf(req.AmountCNY, 0) || req.AmountCNY == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "amount_cny must be a non-zero number"})
+		return
+	}
+
+	adjustType := strings.TrimSpace(req.AdjustType)
+	switch adjustType {
+	case model.WalletAdjustOfflineTopup,
+		model.WalletAdjustCashRefund,
+		model.WalletAdjustManualGift,
+		model.WalletAdjustRevokeGift:
+		if req.AmountCNY <= 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "amount_cny must be positive for " + adjustType})
+			return
+		}
+	case model.WalletAdjustErrorCorrection, model.WalletAdjustInternalGrant:
+		// Signed amount_cny allowed.
+	default:
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Invalid adjust_type"})
+		return
+	}
+
+	deltaQuota, err := cnyToWalletQuota(req.AmountCNY)
+	if err != nil || deltaQuota == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Invalid amount_cny"})
+		return
+	}
+
+	giftExpireDays := 0
+	if req.GiftExpireDays != nil {
+		if *req.GiftExpireDays < 0 || *req.GiftExpireDays > 3650 {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "gift_expire_days must be between 0 and 3650"})
+			return
+		}
+		giftExpireDays = *req.GiftExpireDays
+	} else if adjustType == model.WalletAdjustManualGift || (adjustType == model.WalletAdjustErrorCorrection && strings.TrimSpace(req.WalletTarget) == "gift" && deltaQuota > 0) {
+		giftExpireDays = 7
+	}
+
+	adj, err := model.ApplyWalletAdjustment(model.WalletAdjustmentRequest{
+		UserId:         req.UserId,
+		OperatorId:     c.GetInt("id"),
+		OperatorRole:   c.GetInt("role"),
+		AdjustType:     adjustType,
+		WalletTarget:   strings.TrimSpace(req.WalletTarget),
+		DeltaQuota:     deltaQuota,
+		GiftExpireDays: giftExpireDays,
+		Note:           note,
+		RequestIp:      c.ClientIP(),
+	})
+	if err != nil {
+		if errors.Is(err, model.ErrInsufficientPaidQuota) ||
+			errors.Is(err, model.ErrInsufficientGiftQuota) ||
+			errors.Is(err, model.ErrInsufficientWalletBalance) ||
+			errors.Is(err, model.ErrInvalidWalletAdjustment) ||
+			errors.Is(err, model.ErrInternalGrantRoleRequired) ||
+			errors.Is(err, model.ErrWalletQuotaLimitExceeded) {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": err.Error()})
+			return
+		}
+		common.ApiError(c, err)
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"data": gin.H{
+			"adjustment":        adj,
+			"paid_balance_cny":  toCNY(float64(adj.PaidAfter)),
+			"gift_balance_cny":  toCNY(float64(adj.GiftAfter)),
+			"total_balance_cny": toCNY(float64(adj.PaidAfter + adj.GiftAfter)),
+		},
+	})
+}
+
+// ListWalletAdjustments 查询钱包调账审计流水（仅管理员）。
+func ListWalletAdjustments(c *gin.Context) {
+	userId, _ := strconv.Atoi(strings.TrimSpace(c.Query("user_id")))
+	adjustType := strings.TrimSpace(c.Query("adjust_type"))
+	page, _ := strconv.Atoi(c.Query("p"))
+	pageSize, _ := strconv.Atoi(c.Query("page_size"))
+	if page < 1 {
+		page = 1
+	}
+	if pageSize <= 0 {
+		pageSize = 20
+	}
+	if pageSize > 200 {
+		pageSize = 200
+	}
+	items, total, err := model.ListWalletAdjustments(userId, adjustType, (page-1)*pageSize, pageSize)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	quota, err := cnyToWalletQuota(req.Amount)
-	if err != nil {
-		common.ApiErrorT(c, "Invalid parameters")
-		return
+	if items == nil {
+		items = []model.WalletAdjustment{}
 	}
-	delta := quota - user.Quota
-	if delta > 0 {
-		if err := model.IncreaseUserQuota(req.UserId, delta, true); err != nil {
-			common.ApiError(c, err)
-			return
-		}
-	} else if delta < 0 {
-		if err := model.DecreaseUserQuota(req.UserId, -delta, true); err != nil {
-			common.ApiError(c, err)
-			return
-		}
-	}
-	model.RecordLog(req.UserId, model.LogTypeManage,
-		common.NewMessage("Quota changed by admin: {{delta}}", map[string]any{
-			"delta": logger.FormatQuota(delta),
-		}))
-	c.JSON(http.StatusOK, gin.H{"success": true, "message": ""})
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"data": gin.H{
+			"items": items,
+			"total": total,
+		},
+	})
 }
 
 // GetUsageDetail 某个用户最近若干天的用量明细，金额用人民币（仅管理员）
@@ -454,104 +634,938 @@ func GetUsageDetail(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{"items": out}})
 }
 
-// GetPlatformOverview 平台总量 + 用户汇总，金额一律人民币（仅管理员）
-func GetPlatformOverview(c *gin.Context) {
-	var channels []model.Channel
-	model.DB.Where("status = ?", 1).Find(&channels)
+type platformCashFlow struct {
+	UserTopupCNY            float64 `json:"user_topup_cny"`
+	RedemptionPaidCNY       float64 `json:"redemption_paid_cny"`
+	OfflineTopupCNY         float64 `json:"offline_topup_cny"`
+	CashRefundCNY           float64 `json:"cash_refund_cny"`
+	NetUserCashInCNY        float64 `json:"net_user_cash_in_cny"`
+	UpstreamActualPaidCNY   float64 `json:"upstream_actual_paid_cny"`
+	UpstreamCreditedFaceCNY float64 `json:"upstream_credited_face_cny"`
+	NetCashFlowCNY          float64 `json:"net_cash_flow_cny"`
+}
 
-	upBalance := 0.0
-	for i := range channels {
-		upBalance += upstreamBalance(&channels[i])
-	}
-	// 累计口径：充值只在余额上涨时增加，消耗按余额下降累计
-	stat, statErr := model.RecordPlatformBalance(upBalance)
-	upToppedUp, upUsed := upBalance, 0.0
-	if statErr == nil && stat != nil {
-		upUsed = math.Round(stat.CumUsed*100) / 100
-		upToppedUp = math.Round((upBalance+upUsed)*100) / 100
-	}
+type platformPnL struct {
+	BusinessPaidUsedCNY        float64 `json:"business_paid_used_cny"`
+	BusinessGiftUsedCNY        float64 `json:"business_gift_used_cny"`
+	BusinessTotalUsedCNY       float64 `json:"business_total_used_cny"`
+	BusinessBaseCostCNY        float64 `json:"business_base_cost_cny"`
+	BusinessActualCostCNY      float64 `json:"business_actual_cost_cny"`
+	InternalAdminCostCNY       float64 `json:"internal_admin_cost_cny"`
+	SystemTestCostCNY          float64 `json:"system_test_cost_cny"`
+	SystemFeatureCostCNY       float64 `json:"system_feature_cost_cny"`
+	InternalTotalActualCostCNY float64 `json:"internal_total_actual_cost_cny"`
+	GrossProfitCNY             float64 `json:"gross_profit_cny"`
+	RealizedNetProfitCNY       float64 `json:"realized_net_profit_cny"`
+}
 
-	// 站内用户汇总
-	type row struct {
-		Quota     int `json:"quota"`
-		UsedQuota int `json:"used_quota"`
-		Role      int `json:"role"`
-	}
-	var rows []row
-	model.DB.Table("users").Select("quota, used_quota, role").Where("deleted_at IS NULL").Find(&rows)
+type platformBalanceLiability struct {
+	UserPaidBalanceCNY     float64 `json:"user_paid_balance_cny"`
+	UserGiftBalanceCNY     float64 `json:"user_gift_balance_cny"`
+	UserTotalBalanceCNY    float64 `json:"user_total_balance_cny"`
+	DefaultGroupRatio      float64 `json:"default_group_ratio"`
+	MaxGiftCostExposureCNY float64 `json:"max_gift_cost_exposure_cny"`
+	GiftGrantedTotalCNY    float64 `json:"gift_granted_total_cny"`
+	GiftUsedTotalCNY       float64 `json:"gift_used_total_cny"`
+	GiftReclaimedTotalCNY  float64 `json:"gift_reclaimed_total_cny"`
+	GiftRevokedTotalCNY    float64 `json:"gift_revoked_total_cny"`
+}
 
-	type sumRow struct {
-		UserId int     `json:"user_id"`
-		Money  float64 `json:"money"`
-	}
-	var sums []sumRow
-	model.DB.Table("top_ups").Select("user_id, SUM(money) as money").
-		Where("status = ?", common.TopUpStatusSuccess).Group("user_id").Scan(&sums)
-	paidTotal := 0.0
-	for _, item := range sums {
-		paidTotal += item.Money
-	}
+type platformUnsupportedChannel struct {
+	ChannelId   int    `json:"channel_id"`
+	ChannelName string `json:"channel_name"`
+	Reason      string `json:"reason"`
+}
 
-	userPaid := 0.0
-	var allUsedQuota, userUsedQuota, userBalanceQuota int64
-	for _, r := range rows {
-		allUsedQuota += int64(r.UsedQuota)
-		if r.Role >= common.RoleAdminUser {
-			continue // 管理员额度不计入用户汇总
+type platformReconciliation struct {
+	ReconciliationAvailable    bool                         `json:"reconciliation_available"`
+	SupportedChannelCount      int                          `json:"supported_channel_count"`
+	UnsupportedChannelCount    int                          `json:"unsupported_channel_count"`
+	UpstreamLiveBalanceCNY     float64                      `json:"upstream_live_balance_cny"`
+	SupportedCreditedFaceCNY   float64                      `json:"supported_credited_face_cny"`
+	SupportedBaseUsedCNY       float64                      `json:"supported_base_used_cny"`
+	ExpectedUpstreamBalanceCNY float64                      `json:"expected_upstream_balance_cny"`
+	ReconciliationDiffCNY      float64                      `json:"reconciliation_diff_cny"`
+	UnsupportedChannels        []platformUnsupportedChannel `json:"unsupported_channels"`
+}
+
+type platformUpstreamChannelItem struct {
+	ChannelId        int      `json:"channel_id"`
+	ChannelName      string   `json:"channel_name"`
+	BaseURL          string   `json:"base_url"`
+	CostRatio        float64  `json:"cost_ratio"`
+	BalanceSupported bool     `json:"balance_supported"`
+	BalanceCNY       *float64 `json:"balance_cny"`
+	Status           string   `json:"status"`
+	Message          string   `json:"message,omitempty"`
+}
+
+type ledgerIdentityCheck struct {
+	Id             int    `json:"id"`
+	Code           string `json:"code"`
+	Name           string `json:"name"`
+	Passed         bool   `json:"passed"`
+	ActualQuota    *int64 `json:"actual_quota,omitempty"`
+	ExpectedQuota  *int64 `json:"expected_quota,omitempty"`
+	DiffQuota      *int64 `json:"diff_quota,omitempty"`
+	ToleranceQuota *int64 `json:"tolerance_quota,omitempty"`
+	ViolationCount *int64 `json:"violation_count,omitempty"`
+}
+
+type platformLedgerHealth struct {
+	Healthy    bool                  `json:"healthy"`
+	Identities []ledgerIdentityCheck `json:"identities"`
+}
+
+type platformOverviewReport struct {
+	KeyCount                int                           `json:"key_count"`
+	UpstreamSnapshotAt      int64                         `json:"upstream_snapshot_at"`
+	AuditCutoffAt           int64                         `json:"audit_cutoff_at"`
+	HasEstimatedLegacyLogs  bool                          `json:"has_estimated_legacy_logs"`
+	EstimatedLegacyLogCount int64                         `json:"estimated_legacy_log_count"`
+	UpstreamToppedUp        float64                       `json:"upstream_topped_up"`
+	UpstreamBalance         float64                       `json:"upstream_balance"`
+	UpstreamUsed            float64                       `json:"upstream_used"`
+	UserPaid                float64                       `json:"user_paid"`
+	UserUsed                float64                       `json:"user_used"`
+	UserBalance             float64                       `json:"user_balance"`
+	UserGift                float64                       `json:"user_gift"`
+	GrossProfit             float64                       `json:"gross_profit"`
+	NetProfit               float64                       `json:"net_profit"`
+	CashFlow                platformCashFlow              `json:"cash_flow"`
+	PnL                     platformPnL                   `json:"pnl"`
+	BalanceLiability        platformBalanceLiability      `json:"balance_liability"`
+	Reconciliation          platformReconciliation        `json:"reconciliation"`
+	UpstreamChannels        []platformUpstreamChannelItem `json:"upstream_channels"`
+	LedgerHealth            platformLedgerHealth          `json:"ledger_health"`
+}
+
+func int64Ptr(v int64) *int64 { return &v }
+
+func redemptionPaidCNYValue(fundType string, quota int, paidAmountCNY float64) float64 {
+	switch strings.ToLower(strings.TrimSpace(fundType)) {
+	case model.RedemptionFundTypeGift:
+		return 0
+	case model.RedemptionFundTypeMixed:
+		return max(0.0, paidAmountCNY)
+	default:
+		if paidAmountCNY > 0 {
+			return paidAmountCNY
 		}
-		userUsedQuota += int64(r.UsedQuota)
-		userBalanceQuota += int64(r.Quota)
+		if perYuanQuota() <= 0 {
+			return 0
+		}
+		return float64(quota) / perYuanQuota()
 	}
-	userUsed := float64(userUsedQuota) / perYuanQuota()
-	userBalance := float64(userBalanceQuota) / perYuanQuota()
-	userTotal := float64(userBalanceQuota+userUsedQuota) / perYuanQuota()
+}
 
-	// 平台消耗 = 全部用户已消耗额度 ÷ 倍率（倍率是官方成本的加成）
-	ratio := ratio_setting.GetGroupRatio("default")
-	if ratio <= 0 {
-		ratio = 1
+func redemptionPaidQuotaValue(fundType string, quota int, paidAmountCNY float64) int64 {
+	switch strings.ToLower(strings.TrimSpace(fundType)) {
+	case model.RedemptionFundTypeGift:
+		return 0
+	case model.RedemptionFundTypeMixed:
+		if paidAmountCNY <= 0 {
+			return 0
+		}
+		q, err := cnyToWalletQuota(paidAmountCNY)
+		if err != nil || q <= 0 {
+			return 0
+		}
+		return int64(min(q, quota))
+	default:
+		return int64(max(0, quota))
 	}
-	upUsed = math.Round(toCNY(float64(allUsedQuota))/ratio*100) / 100
-	upToppedUp = math.Round((upBalance+upUsed)*100) / 100
+}
 
-	// 用户实付：按用户分组累加（排除管理员需查 role）
-	if paidTotal > 0 {
-		var paidRows []struct {
-			UserId int     `json:"user_id"`
-			Money  float64 `json:"money"`
-			Role   int     `json:"role"`
+func isSubscriptionLogOther(other string) bool {
+	if other == "" {
+		return false
+	}
+	return strings.Contains(other, `"billing_source":"subscription"`) ||
+		strings.Contains(other, `"billing_source": "subscription"`) ||
+		strings.Contains(other, `"subscription_id":`)
+}
+
+func classifyConsumeLogCategory(tokenName string, userId int, userRole int, other string, storedCategory string) string {
+	if storedCategory != "" {
+		return storedCategory
+	}
+	if tokenName == "Model test" {
+		return model.LogCostCategorySystemTest
+	}
+	if tokenName == "AutoTitle" || userId <= 0 ||
+		strings.Contains(other, `"is_system_cost":true`) ||
+		strings.Contains(other, `"is_system_cost": true`) {
+		return model.LogCostCategorySystemFeature
+	}
+	if userRole >= common.RoleAdminUser {
+		return model.LogCostCategoryInternalAdmin
+	}
+	return model.LogCostCategoryBusiness
+}
+
+func effectiveLogCosts(quota, baseQuota, actualCostQuota int, category string, other string, channelCostRatio float64, defaultGroupRatio float64) (int, int) {
+	if baseQuota > 0 || actualCostQuota > 0 {
+		return baseQuota, actualCostQuota
+	}
+	if quota <= 0 {
+		return 0, 0
+	}
+	// Fallback estimation for unmigrated rows that still have base_quota=0 and actual_cost_quota=0.
+	gr := 0.0
+	isTiered := false
+	trimmed := strings.TrimSpace(other)
+	if trimmed != "" && strings.HasPrefix(trimmed, "{") {
+		var parsed struct {
+			GroupRatio  float64 `json:"group_ratio"`
+			BillingMode string  `json:"billing_mode"`
+		}
+		if err := common.UnmarshalJsonStr(trimmed, &parsed); err == nil {
+			gr = parsed.GroupRatio
+			isTiered = parsed.BillingMode == "tiered_expr"
+		}
+	}
+	effBase := quota
+	switch category {
+	case model.LogCostCategorySystemTest:
+		if isTiered && gr > 0 {
+			effBase = common.QuotaRound(float64(quota) / gr)
+		}
+	case model.LogCostCategorySystemFeature:
+		effBase = quota
+	default:
+		if gr > 0 {
+			effBase = common.QuotaRound(float64(quota) / gr)
+		} else if defaultGroupRatio > 0 {
+			effBase = common.QuotaRound(float64(quota) / defaultGroupRatio)
+		}
+	}
+	effActual := model.ComputeActualCostQuota(effBase, channelCostRatio)
+	return effBase, effActual
+}
+
+func computePlatformLedgerReport(includeUpstreamProbe bool) platformOverviewReport {
+	_, _, _ = model.ReclaimAllExpiredGiftBatches(200)
+
+	auditInfo := model.GetFinancialLedgerAuditInfo()
+	cutoff := auditInfo.AuditCutoffAt
+
+	defaultGroupRatio := ratio_setting.GetGroupRatio("default")
+	if defaultGroupRatio <= 0 {
+		defaultGroupRatio = 1.0
+	}
+
+	// 1. Load channels (all for cost_ratio lookup; enabled for upstream balance probe).
+	var allChannels []model.Channel
+	if model.DB != nil {
+		model.DB.Order("id asc").Find(&allChannels)
+	}
+	channelCostRatio := make(map[int]float64, len(allChannels))
+	var enabledChannels []model.Channel
+	for i := range allChannels {
+		channelCostRatio[allChannels[i].Id] = allChannels[i].GetCostRatio()
+		if allChannels[i].Status == common.ChannelStatusEnabled {
+			enabledChannels = append(enabledChannels, allChannels[i])
+		}
+	}
+
+	// 2. Load users (unscoped for role/deleted lookup, active for wallet sums & Identity #1).
+	type userLedgerRow struct {
+		Id        int            `gorm:"column:id"`
+		Role      int            `gorm:"column:role"`
+		Quota     int            `gorm:"column:quota"`
+		PaidQuota int            `gorm:"column:paid_quota"`
+		GiftQuota int            `gorm:"column:gift_quota"`
+		DeletedAt gorm.DeletedAt `gorm:"column:deleted_at"`
+	}
+	var allUserRows []userLedgerRow
+	if model.DB != nil {
+		model.DB.Unscoped().Table("users").
+			Select("id, role, quota, paid_quota, gift_quota, deleted_at").
+			Find(&allUserRows)
+	}
+	userRoleMap := make(map[int]int, len(allUserRows))
+	activeNormalUsers := make(map[int]bool, len(allUserRows))
+
+	var allActiveQuotaSum, allActiveSplitSum, walletViolationCount int64
+	var normalPaidBalanceQuota, normalGiftBalanceQuota, normalTotalBalanceQuota int64
+	for _, u := range allUserRows {
+		userRoleMap[u.Id] = u.Role
+		if u.DeletedAt.Valid {
+			continue
+		}
+		allActiveQuotaSum += int64(u.Quota)
+		allActiveSplitSum += int64(u.PaidQuota) + int64(u.GiftQuota)
+		if u.Quota != u.PaidQuota+u.GiftQuota || u.GiftQuota < 0 {
+			walletViolationCount++
+		}
+		if u.Role < common.RoleAdminUser {
+			activeNormalUsers[u.Id] = true
+			normalPaidBalanceQuota += int64(u.PaidQuota)
+			normalGiftBalanceQuota += int64(u.GiftQuota)
+			normalTotalBalanceQuota += int64(u.Quota)
+		}
+	}
+
+	// 3. Cash flow: online top-ups, paid redemptions, offline top-ups, cash refunds, upstream procurements.
+	var userTopupCNY, redemptionPaidCNY, offlineTopupCNY, cashRefundCNY float64
+	var postCutoffTopupQuota, postCutoffRedemptionPaidQuota, postCutoffWalletPaidAdjDelta int64
+
+	if model.DB != nil && model.DB.Migrator().HasTable(&model.TopUp{}) {
+		var topups []struct {
+			UserId       int     `gorm:"column:user_id"`
+			Amount       int64   `gorm:"column:amount"`
+			Money        float64 `gorm:"column:money"`
+			CreateTime   int64   `gorm:"column:create_time"`
+			CompleteTime int64   `gorm:"column:complete_time"`
 		}
 		model.DB.Table("top_ups").
-			Select("top_ups.user_id as user_id, SUM(top_ups.money) as money, users.role as role").
-			Joins("JOIN users ON users.id = top_ups.user_id").
-			Where("top_ups.status = ?", common.TopUpStatusSuccess).
-			Group("top_ups.user_id, users.role").
-			Scan(&paidRows)
-		userPaid = 0
-		for _, r := range paidRows {
-			if r.Role < 100 {
-				userPaid += r.Money
+			Select("user_id, amount, money, create_time, complete_time").
+			Where("status = ?", common.TopUpStatusSuccess).
+			Scan(&topups)
+		for _, t := range topups {
+			if userRoleMap[t.UserId] >= common.RoleAdminUser {
+				continue
+			}
+			userTopupCNY += t.Money
+			if activeNormalUsers[t.UserId] {
+				ts := t.CompleteTime
+				if ts == 0 {
+					ts = t.CreateTime
+				}
+				if cutoff == 0 || ts >= cutoff {
+					if t.Money > 0 {
+						if q, err := cnyToWalletQuota(t.Money); err == nil {
+							postCutoffTopupQuota += int64(q)
+						}
+					} else if t.Amount > 0 {
+						if q, err := common.WalletQuotaFromDecimalStrict(decimal.NewFromInt(t.Amount).Mul(decimal.NewFromFloat(perYuanQuota()))); err == nil {
+							postCutoffTopupQuota += int64(q)
+						}
+					}
+				}
 			}
 		}
 	}
 
-	userGift := math.Round((userTotal-userPaid)*100) / 100
-	gross := math.Round((userUsed-upUsed)*100) / 100
-	net := math.Round((gross-userGift)*100) / 100
+	if model.DB != nil && model.DB.Migrator().HasTable(&model.Redemption{}) {
+		var redemptions []struct {
+			UsedUserId    int     `gorm:"column:used_user_id"`
+			Quota         int     `gorm:"column:quota"`
+			FundType      string  `gorm:"column:fund_type"`
+			PaidAmountCNY float64 `gorm:"column:paid_amount_cny"`
+			RedeemedTime  int64   `gorm:"column:redeemed_time"`
+		}
+		model.DB.Unscoped().Table("redemptions").
+			Select("used_user_id, quota, fund_type, paid_amount_cny, redeemed_time").
+			Where("status = ?", common.RedemptionCodeStatusUsed).
+			Scan(&redemptions)
+		for _, r := range redemptions {
+			if r.UsedUserId <= 0 || userRoleMap[r.UsedUserId] >= common.RoleAdminUser {
+				continue
+			}
+			redemptionPaidCNY += redemptionPaidCNYValue(r.FundType, r.Quota, r.PaidAmountCNY)
+			if activeNormalUsers[r.UsedUserId] && (cutoff == 0 || r.RedeemedTime >= cutoff) {
+				postCutoffRedemptionPaidQuota += redemptionPaidQuotaValue(r.FundType, r.Quota, r.PaidAmountCNY)
+			}
+		}
+	}
 
-	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{
-		"key_count":            len(channels),
-		"upstream_topped_up":   math.Round(upToppedUp*100) / 100,
-		"upstream_snapshot_at": time.Now().Unix(),
-		"upstream_balance":     math.Round(upBalance*100) / 100,
-		"upstream_used":        upUsed,
-		"user_paid":            math.Round(userPaid*100) / 100,
-		"user_used":            math.Round(userUsed*100) / 100,
-		"user_balance":         math.Round(userBalance*100) / 100,
-		"user_gift":            userGift,
-		"gross_profit":         gross,
-		"net_profit":           net,
-	}})
+	if model.DB != nil && model.DB.Migrator().HasTable(&model.WalletAdjustment{}) {
+		var adjs []struct {
+			UserId       int     `gorm:"column:user_id"`
+			AdjustType   string  `gorm:"column:adjust_type"`
+			WalletTarget string  `gorm:"column:wallet_target"`
+			DeltaQuota   int     `gorm:"column:delta_quota"`
+			AmountCNY    float64 `gorm:"column:amount_cny"`
+			CreatedAt    int64   `gorm:"column:created_at"`
+		}
+		model.DB.Table("wallet_adjustments").
+			Select("user_id, adjust_type, wallet_target, delta_quota, amount_cny, created_at").
+			Scan(&adjs)
+		for _, a := range adjs {
+			if userRoleMap[a.UserId] >= common.RoleAdminUser {
+				continue
+			}
+			amt := math.Abs(a.AmountCNY)
+			if amt == 0 && a.DeltaQuota != 0 {
+				amt = math.Abs(float64(a.DeltaQuota)) / perYuanQuota()
+			}
+			switch a.AdjustType {
+			case model.WalletAdjustOfflineTopup:
+				offlineTopupCNY += amt
+			case model.WalletAdjustCashRefund:
+				cashRefundCNY += amt
+			}
+			if activeNormalUsers[a.UserId] && a.WalletTarget == "paid" && (cutoff == 0 || a.CreatedAt >= cutoff) {
+				postCutoffWalletPaidAdjDelta += int64(a.DeltaQuota)
+			}
+		}
+	}
+
+	// Balance-funded subscription purchases post-cutoff (for Identity #3 exactness).
+	var postCutoffSubBalancePaidQuota int64
+	if model.DB != nil && model.DB.Migrator().HasTable(&model.SubscriptionOrder{}) {
+		var subOrders []struct {
+			UserId          int     `gorm:"column:user_id"`
+			Money           float64 `gorm:"column:money"`
+			ProviderPayload string  `gorm:"column:provider_payload"`
+			CreateTime      int64   `gorm:"column:create_time"`
+			CompleteTime    int64   `gorm:"column:complete_time"`
+		}
+		model.DB.Table("subscription_orders").
+			Select("user_id, money, provider_payload, create_time, complete_time").
+			Where("payment_method = ? AND status = ?", model.PaymentMethodBalance, common.TopUpStatusSuccess).
+			Scan(&subOrders)
+		for _, so := range subOrders {
+			if !activeNormalUsers[so.UserId] {
+				continue
+			}
+			ts := so.CompleteTime
+			if ts == 0 {
+				ts = so.CreateTime
+			}
+			if cutoff > 0 && ts < cutoff {
+				continue
+			}
+			raw := strings.TrimSpace(so.ProviderPayload)
+			if raw == "" {
+				continue
+			}
+			if strings.HasPrefix(raw, "{") {
+				var payload struct {
+					PaidDeducted int64 `json:"paid_deducted"`
+				}
+				if common.UnmarshalJsonStr(raw, &payload) == nil && payload.PaidDeducted > 0 {
+					postCutoffSubBalancePaidQuota += payload.PaidDeducted
+				}
+				continue
+			}
+			for part := range strings.SplitSeq(raw, ";") {
+				if k, v, ok := strings.Cut(strings.TrimSpace(part), "="); ok && k == "paid_deducted" {
+					if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil && n > 0 {
+						postCutoffSubBalancePaidQuota += n
+					}
+					break
+				}
+			}
+		}
+	}
+
+	upstreamActualPaidCNY, upstreamCreditedFaceCNY, _ := model.GetActiveUpstreamProcurementTotals()
+	userTopupCNY = math.Round(userTopupCNY*100) / 100
+	redemptionPaidCNY = math.Round(redemptionPaidCNY*100) / 100
+	offlineTopupCNY = math.Round(offlineTopupCNY*100) / 100
+	cashRefundCNY = math.Round(cashRefundCNY*100) / 100
+	netUserCashInCNY := math.Round((userTopupCNY+redemptionPaidCNY+offlineTopupCNY-cashRefundCNY)*100) / 100
+	netCashFlowCNY := math.Round((netUserCashInCNY-upstreamActualPaidCNY)*100) / 100
+
+	// 4. Gift liability & Identity #4.
+	var giftGrantedQuota, giftUsedQuota, giftReclaimedQuota, giftRevokedQuota, giftRecordRemainingQuota int64
+	if model.DB != nil && model.DB.Migrator().HasTable(&model.GiftRecord{}) {
+		var gRows []struct {
+			UserId         int `gorm:"column:user_id"`
+			Amount         int `gorm:"column:amount"`
+			RemainingQuota int `gorm:"column:remaining_quota"`
+			UsedQuota      int `gorm:"column:used_quota"`
+			ReclaimedQuota int `gorm:"column:reclaimed_quota"`
+			RevokedQuota   int `gorm:"column:revoked_quota"`
+		}
+		model.DB.Table("user_gift_records").
+			Select("user_id, amount, remaining_quota, used_quota, reclaimed_quota, revoked_quota").
+			Scan(&gRows)
+		for _, g := range gRows {
+			if !activeNormalUsers[g.UserId] {
+				continue
+			}
+			giftGrantedQuota += int64(g.Amount)
+			giftUsedQuota += int64(g.UsedQuota)
+			giftReclaimedQuota += int64(g.ReclaimedQuota)
+			giftRevokedQuota += int64(g.RevokedQuota)
+			giftRecordRemainingQuota += int64(g.RemainingQuota)
+		}
+	}
+	expectedGiftLiabilityQuota := giftGrantedQuota - giftUsedQuota - giftReclaimedQuota - giftRevokedQuota
+
+	// 5. Consume logs -> P&L, channel base usage for reconciliation, Identity #2, #3, #5.
+	var (
+		businessPaidUsedQuota          int64
+		businessGiftUsedQuota          int64
+		businessTotalUsedQuota         int64
+		businessWalletTotalUsedQuota   int64
+		businessBaseCostQuota          int64
+		businessActualCostQuota        int64
+		internalAdminCostQuota         int64
+		systemTestCostQuota            int64
+		systemFeatureCostQuota         int64
+		postCutoffActiveNormalPaidUsed int64
+		logIntegrityViolations         int64
+	)
+	baseUsedByChannel := make(map[int]int64)
+
+	logDB := model.LOG_DB
+	if logDB == nil {
+		logDB = model.DB
+	}
+	if logDB != nil && logDB.Migrator().HasTable(&model.Log{}) {
+		var logRows []struct {
+			UserId          int    `gorm:"column:user_id"`
+			CreatedAt       int64  `gorm:"column:created_at"`
+			Type            int    `gorm:"column:type"`
+			ChannelId       int    `gorm:"column:channel_id"`
+			TokenName       string `gorm:"column:token_name"`
+			Quota           int    `gorm:"column:quota"`
+			BaseQuota       int    `gorm:"column:base_quota"`
+			ActualCostQuota int    `gorm:"column:actual_cost_quota"`
+			PaidQuotaUsed   int    `gorm:"column:paid_quota_used"`
+			GiftQuotaUsed   int    `gorm:"column:gift_quota_used"`
+			CostCategory    string `gorm:"column:cost_category"`
+			Other           string `gorm:"column:other"`
+		}
+		logDB.Table("logs").
+			Select("user_id, created_at, type, channel_id, token_name, quota, base_quota, actual_cost_quota, paid_quota_used, gift_quota_used, cost_category, other").
+			Where("type IN ?", []int{model.LogTypeConsume, model.LogTypeRefund}).
+			Scan(&logRows)
+
+		for _, l := range logRows {
+			cat := classifyConsumeLogCategory(l.TokenName, l.UserId, userRoleMap[l.UserId], l.Other, l.CostCategory)
+			isSub := isSubscriptionLogOther(l.Other)
+			isRefund := l.Type == model.LogTypeRefund
+			sign := int64(1)
+			if isRefund {
+				sign = -1
+			}
+			costRatio := 1.0
+			if r, ok := channelCostRatio[l.ChannelId]; ok {
+				costRatio = r
+			}
+			effBase, effActual := effectiveLogCosts(l.Quota, l.BaseQuota, l.ActualCostQuota, cat, l.Other, costRatio, defaultGroupRatio)
+			baseUsedByChannel[l.ChannelId] += sign * int64(effBase)
+
+			// Identity #2: check post-cutoff (or all if cutoff == 0) consume/refund logs.
+			if cutoff == 0 || l.CreatedAt >= cutoff {
+				if l.BaseQuota < 0 || l.ActualCostQuota < 0 {
+					logIntegrityViolations++
+				} else if cat == model.LogCostCategoryBusiness && !isSub {
+					if isRefund {
+						// Refund logs may have paid_quota_used + gift_quota_used <= quota when
+						// a refunded gift batch expired mid-flight (the remainder moved to reclaimed_quota).
+						if l.PaidQuotaUsed < 0 || l.GiftQuotaUsed < 0 || l.PaidQuotaUsed+l.GiftQuotaUsed > l.Quota {
+							logIntegrityViolations++
+						}
+					} else if l.Quota != l.PaidQuotaUsed+l.GiftQuotaUsed {
+						logIntegrityViolations++
+					}
+				}
+			}
+
+			switch cat {
+			case model.LogCostCategoryBusiness:
+				businessTotalUsedQuota += sign * int64(l.Quota)
+				businessBaseCostQuota += sign * int64(effBase)
+				businessActualCostQuota += sign * int64(effActual)
+				if !isSub {
+					businessWalletTotalUsedQuota += sign * int64(l.Quota)
+					businessPaidUsedQuota += sign * int64(l.PaidQuotaUsed)
+					if isRefund {
+						// Reversed gift usage equals (quota - paid_refunded), covering both active
+						// gift restored and mid-flight expired gift moved to reclaimed_quota.
+						giftReversed := max(int64(0), int64(l.Quota)-int64(l.PaidQuotaUsed))
+						businessGiftUsedQuota -= giftReversed
+					} else {
+						businessGiftUsedQuota += int64(l.GiftQuotaUsed)
+					}
+					if activeNormalUsers[l.UserId] && (cutoff == 0 || l.CreatedAt >= cutoff) {
+						postCutoffActiveNormalPaidUsed += sign * int64(l.PaidQuotaUsed)
+					}
+				}
+			case model.LogCostCategoryInternalAdmin:
+				internalAdminCostQuota += sign * int64(effActual)
+			case model.LogCostCategorySystemTest:
+				systemTestCostQuota += sign * int64(effActual)
+			case model.LogCostCategorySystemFeature:
+				systemFeatureCostQuota += sign * int64(effActual)
+			}
+		}
+	}
+
+	internalTotalActualCostQuota := internalAdminCostQuota + systemTestCostQuota + systemFeatureCostQuota
+	grossProfitQuota := businessTotalUsedQuota - businessActualCostQuota
+	realizedNetProfitQuotaA := businessPaidUsedQuota - businessActualCostQuota - internalTotalActualCostQuota
+	realizedNetProfitQuotaB := (businessWalletTotalUsedQuota - businessActualCostQuota) - businessGiftUsedQuota - internalTotalActualCostQuota
+
+	// 6. Upstream channel probes & reconciliation.
+	upstreamChannels := make([]platformUpstreamChannelItem, 0, len(enabledChannels))
+	supportedChannelIDs := make([]int, 0, len(enabledChannels))
+	unsupportedChannels := make([]platformUnsupportedChannel, 0)
+	var liveBalanceSum float64
+
+	if includeUpstreamProbe {
+		for i := range enabledChannels {
+			ch := &enabledChannels[i]
+			base := ""
+			if ch.BaseURL != nil {
+				base = *ch.BaseURL
+			}
+			probe := probeUpstreamBalanceFunc(ch)
+			upstreamChannels = append(upstreamChannels, platformUpstreamChannelItem{
+				ChannelId:        ch.Id,
+				ChannelName:      ch.Name,
+				BaseURL:          base,
+				CostRatio:        ch.GetCostRatio(),
+				BalanceSupported: probe.Supported,
+				BalanceCNY:       probe.BalanceCNY,
+				Status:           probe.Status,
+				Message:          probe.Message,
+			})
+			if probe.Supported && probe.BalanceCNY != nil {
+				supportedChannelIDs = append(supportedChannelIDs, ch.Id)
+				liveBalanceSum += *probe.BalanceCNY
+			} else {
+				reason := probe.Message
+				if reason == "" {
+					reason = "upstream does not support /user/balance"
+				}
+				unsupportedChannels = append(unsupportedChannels, platformUnsupportedChannel{
+					ChannelId:   ch.Id,
+					ChannelName: ch.Name,
+					Reason:      reason,
+				})
+			}
+		}
+	}
+
+	liveBalanceSum = math.Round(liveBalanceSum*100) / 100
+	reconciliationAvailable := len(supportedChannelIDs) > 0
+	var supportedCreditedFaceCNY, supportedBaseUsedCNY, expectedUpstreamBalanceCNY, reconciliationDiffCNY float64
+	if reconciliationAvailable {
+		includeUnassigned := len(unsupportedChannels) == 0
+		supportedCreditedFaceCNY, _ = model.GetActiveUpstreamProcurementFaceByChannels(supportedChannelIDs, includeUnassigned)
+		supportedSet := make(map[int]bool, len(supportedChannelIDs))
+		for _, id := range supportedChannelIDs {
+			supportedSet[id] = true
+		}
+		var supportedBaseUsedQuota int64
+		for chID, q := range baseUsedByChannel {
+			if supportedSet[chID] || (includeUnassigned && chID == 0) {
+				supportedBaseUsedQuota += q
+			}
+		}
+		supportedBaseUsedCNY = toCNY(float64(supportedBaseUsedQuota))
+		expectedUpstreamBalanceCNY = math.Round((supportedCreditedFaceCNY-supportedBaseUsedCNY)*100) / 100
+		reconciliationDiffCNY = math.Round((liveBalanceSum-expectedUpstreamBalanceCNY)*100) / 100
+	}
+
+	// 7. Five Accounting Identities.
+	id1Diff := allActiveQuotaSum - allActiveSplitSum
+	id1Passed := id1Diff == 0 && walletViolationCount == 0
+
+	id2Passed := logIntegrityViolations == 0
+
+	openingPaid := int64(0)
+	if cutoff > 0 {
+		openingPaid = auditInfo.OpeningPaidQuota
+	}
+	expectedPaidQuota := openingPaid + postCutoffTopupQuota + postCutoffRedemptionPaidQuota + postCutoffWalletPaidAdjDelta - postCutoffActiveNormalPaidUsed - postCutoffSubBalancePaidQuota
+	id3Diff := normalPaidBalanceQuota - expectedPaidQuota
+	id3Passed := id3Diff >= -1 && id3Diff <= 1
+
+	id4Diff := normalGiftBalanceQuota - expectedGiftLiabilityQuota
+	id4RecordDiff := normalGiftBalanceQuota - giftRecordRemainingQuota
+	id4Passed := id4Diff >= -1 && id4Diff <= 1 && id4RecordDiff >= -1 && id4RecordDiff <= 1
+
+	id5Diff := realizedNetProfitQuotaA - realizedNetProfitQuotaB
+	id5Passed := id5Diff == 0
+
+	identities := []ledgerIdentityCheck{
+		{
+			Id:             1,
+			Code:           "wallet_conservation",
+			Name:           "双钱包守恒",
+			Passed:         id1Passed,
+			ActualQuota:    int64Ptr(allActiveQuotaSum),
+			ExpectedQuota:  int64Ptr(allActiveSplitSum),
+			DiffQuota:      int64Ptr(id1Diff),
+			ToleranceQuota: int64Ptr(0),
+		},
+		{
+			Id:             2,
+			Code:           "log_integrity",
+			Name:           "消费日志完整性",
+			Passed:         id2Passed,
+			ViolationCount: int64Ptr(logIntegrityViolations),
+		},
+		{
+			Id:             3,
+			Code:           "cash_deferred_revenue",
+			Name:           "实付预收款平账",
+			Passed:         id3Passed,
+			ActualQuota:    int64Ptr(normalPaidBalanceQuota),
+			ExpectedQuota:  int64Ptr(expectedPaidQuota),
+			DiffQuota:      int64Ptr(id3Diff),
+			ToleranceQuota: int64Ptr(1),
+		},
+		{
+			Id:             4,
+			Code:           "gift_liability",
+			Name:           "赠金负债平账",
+			Passed:         id4Passed,
+			ActualQuota:    int64Ptr(normalGiftBalanceQuota),
+			ExpectedQuota:  int64Ptr(expectedGiftLiabilityQuota),
+			DiffQuota:      int64Ptr(id4Diff),
+			ToleranceQuota: int64Ptr(1),
+		},
+		{
+			Id:             5,
+			Code:           "dual_profit_match",
+			Name:           "双利润公式一致",
+			Passed:         id5Passed,
+			ActualQuota:    int64Ptr(realizedNetProfitQuotaA),
+			ExpectedQuota:  int64Ptr(realizedNetProfitQuotaB),
+			DiffQuota:      int64Ptr(id5Diff),
+			ToleranceQuota: int64Ptr(0),
+		},
+	}
+	healthy := id1Passed && id2Passed && id3Passed && id4Passed && id5Passed
+
+	userPaidBalanceCNY := toCNY(float64(normalPaidBalanceQuota))
+	userGiftBalanceCNY := toCNY(float64(normalGiftBalanceQuota))
+	userTotalBalanceCNY := toCNY(float64(normalTotalBalanceQuota))
+	maxGiftExposureCNY := math.Round(userGiftBalanceCNY/math.Max(defaultGroupRatio, 1.0)*100) / 100
+
+	pnl := platformPnL{
+		BusinessPaidUsedCNY:        toCNY(float64(businessPaidUsedQuota)),
+		BusinessGiftUsedCNY:        toCNY(float64(businessGiftUsedQuota)),
+		BusinessTotalUsedCNY:       toCNY(float64(businessTotalUsedQuota)),
+		BusinessBaseCostCNY:        toCNY(float64(businessBaseCostQuota)),
+		BusinessActualCostCNY:      toCNY(float64(businessActualCostQuota)),
+		InternalAdminCostCNY:       toCNY(float64(internalAdminCostQuota)),
+		SystemTestCostCNY:          toCNY(float64(systemTestCostQuota)),
+		SystemFeatureCostCNY:       toCNY(float64(systemFeatureCostQuota)),
+		InternalTotalActualCostCNY: toCNY(float64(internalTotalActualCostQuota)),
+		GrossProfitCNY:             toCNY(float64(grossProfitQuota)),
+		RealizedNetProfitCNY:       toCNY(float64(realizedNetProfitQuotaA)),
+	}
+	cashFlow := platformCashFlow{
+		UserTopupCNY:            userTopupCNY,
+		RedemptionPaidCNY:       redemptionPaidCNY,
+		OfflineTopupCNY:         offlineTopupCNY,
+		CashRefundCNY:           cashRefundCNY,
+		NetUserCashInCNY:        netUserCashInCNY,
+		UpstreamActualPaidCNY:   upstreamActualPaidCNY,
+		UpstreamCreditedFaceCNY: upstreamCreditedFaceCNY,
+		NetCashFlowCNY:          netCashFlowCNY,
+	}
+	balanceLiability := platformBalanceLiability{
+		UserPaidBalanceCNY:     userPaidBalanceCNY,
+		UserGiftBalanceCNY:     userGiftBalanceCNY,
+		UserTotalBalanceCNY:    userTotalBalanceCNY,
+		DefaultGroupRatio:      defaultGroupRatio,
+		MaxGiftCostExposureCNY: maxGiftExposureCNY,
+		GiftGrantedTotalCNY:    toCNY(float64(giftGrantedQuota)),
+		GiftUsedTotalCNY:       toCNY(float64(giftUsedQuota)),
+		GiftReclaimedTotalCNY:  toCNY(float64(giftReclaimedQuota)),
+		GiftRevokedTotalCNY:    toCNY(float64(giftRevokedQuota)),
+	}
+	reconciliation := platformReconciliation{
+		ReconciliationAvailable:    reconciliationAvailable,
+		SupportedChannelCount:      len(supportedChannelIDs),
+		UnsupportedChannelCount:    len(unsupportedChannels),
+		UpstreamLiveBalanceCNY:     liveBalanceSum,
+		SupportedCreditedFaceCNY:   supportedCreditedFaceCNY,
+		SupportedBaseUsedCNY:       supportedBaseUsedCNY,
+		ExpectedUpstreamBalanceCNY: expectedUpstreamBalanceCNY,
+		ReconciliationDiffCNY:      reconciliationDiffCNY,
+		UnsupportedChannels:        unsupportedChannels,
+	}
+
+	upstreamUsedLegacy := math.Round((pnl.BusinessActualCostCNY+pnl.InternalTotalActualCostCNY)*100) / 100
+
+	return platformOverviewReport{
+		KeyCount:                len(enabledChannels),
+		UpstreamSnapshotAt:      time.Now().Unix(),
+		AuditCutoffAt:           cutoff,
+		HasEstimatedLegacyLogs:  auditInfo.EstimatedLegacyLogCount > 0,
+		EstimatedLegacyLogCount: auditInfo.EstimatedLegacyLogCount,
+		UpstreamToppedUp:        cashFlow.UpstreamCreditedFaceCNY,
+		UpstreamBalance:         reconciliation.UpstreamLiveBalanceCNY,
+		UpstreamUsed:            upstreamUsedLegacy,
+		UserPaid:                cashFlow.NetUserCashInCNY,
+		UserUsed:                pnl.BusinessTotalUsedCNY,
+		UserBalance:             balanceLiability.UserTotalBalanceCNY,
+		UserGift:                balanceLiability.UserGiftBalanceCNY,
+		GrossProfit:             pnl.GrossProfitCNY,
+		NetProfit:               pnl.RealizedNetProfitCNY,
+		CashFlow:                cashFlow,
+		PnL:                     pnl,
+		BalanceLiability:        balanceLiability,
+		Reconciliation:          reconciliation,
+		UpstreamChannels:        upstreamChannels,
+		LedgerHealth: platformLedgerHealth{
+			Healthy:    healthy,
+			Identities: identities,
+		},
+	}
+}
+
+// GetPlatformOverview 平台三层财务总账 + 五大恒等式自检（仅管理员）
+func GetPlatformOverview(c *gin.Context) {
+	report := computePlatformLedgerReport(true)
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": report})
+}
+
+// GetLedgerHealth 财务账本五大恒等式健康自检接口（仅管理员）
+func GetLedgerHealth(c *gin.Context) {
+	report := computePlatformLedgerReport(false)
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"data": gin.H{
+			"healthy":         report.LedgerHealth.Healthy,
+			"audit_cutoff_at": report.AuditCutoffAt,
+			"identities":      report.LedgerHealth.Identities,
+		},
+	})
+}
+
+// ListUpstreamProcurements 查询上游采购流水台账（仅管理员）
+func ListUpstreamProcurements(c *gin.Context) {
+	channelId, _ := strconv.Atoi(strings.TrimSpace(c.Query("channel_id")))
+	status := strings.TrimSpace(c.Query("status"))
+	page, _ := strconv.Atoi(c.Query("p"))
+	pageSize, _ := strconv.Atoi(c.Query("page_size"))
+	if page < 1 {
+		page = 1
+	}
+	if pageSize <= 0 {
+		pageSize = 20
+	}
+	if pageSize > 200 {
+		pageSize = 200
+	}
+	items, total, activeActualPaid, activeCreditedFace, err := model.ListUpstreamProcurements(channelId, status, (page-1)*pageSize, pageSize)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"data": gin.H{
+			"items": items,
+			"total": total,
+			"summary": gin.H{
+				"active_actual_paid_cny":   activeActualPaid,
+				"active_credited_face_cny": activeCreditedFace,
+			},
+		},
+	})
+}
+
+// CreateUpstreamProcurement 新增上游采购记录（仅管理员）
+func CreateUpstreamProcurement(c *gin.Context) {
+	var req struct {
+		ChannelId       int     `json:"channel_id"`
+		ProviderName    string  `json:"provider_name"`
+		ActualPaidCNY   float64 `json:"actual_paid_cny"`
+		CreditedFaceCNY float64 `json:"credited_face_cny"`
+		ProcuredAt      int64   `json:"procured_at"`
+		InvoiceRef      string  `json:"invoice_ref"`
+		Note            string  `json:"note"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Invalid parameters"})
+		return
+	}
+	p := model.UpstreamProcurement{
+		ChannelId:       req.ChannelId,
+		ProviderName:    req.ProviderName,
+		ActualPaidCNY:   req.ActualPaidCNY,
+		CreditedFaceCNY: req.CreditedFaceCNY,
+		ProcuredAt:      req.ProcuredAt,
+		InvoiceRef:      req.InvoiceRef,
+		Note:            req.Note,
+		CreatedBy:       c.GetInt("id"),
+	}
+	if err := model.CreateUpstreamProcurement(&p); err != nil {
+		if errors.Is(err, model.ErrUpstreamProcurementInvalid) {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": err.Error()})
+			return
+		}
+		common.ApiError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": p})
+}
+
+// UpdateUpstreamProcurement 编辑生效中的上游采购记录（仅管理员）
+func UpdateUpstreamProcurement(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Invalid procurement id"})
+		return
+	}
+	var req struct {
+		ChannelId       int     `json:"channel_id"`
+		ProviderName    string  `json:"provider_name"`
+		ActualPaidCNY   float64 `json:"actual_paid_cny"`
+		CreditedFaceCNY float64 `json:"credited_face_cny"`
+		ProcuredAt      int64   `json:"procured_at"`
+		InvoiceRef      string  `json:"invoice_ref"`
+		Note            string  `json:"note"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Invalid parameters"})
+		return
+	}
+	updated, err := model.UpdateUpstreamProcurement(id, &model.UpstreamProcurement{
+		ChannelId:       req.ChannelId,
+		ProviderName:    req.ProviderName,
+		ActualPaidCNY:   req.ActualPaidCNY,
+		CreditedFaceCNY: req.CreditedFaceCNY,
+		ProcuredAt:      req.ProcuredAt,
+		InvoiceRef:      req.InvoiceRef,
+		Note:            req.Note,
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, model.ErrUpstreamProcurementNotFound):
+			c.JSON(http.StatusNotFound, gin.H{"success": false, "message": err.Error()})
+		case errors.Is(err, model.ErrUpstreamProcurementInvalid), errors.Is(err, model.ErrUpstreamProcurementNotActive):
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": err.Error()})
+		default:
+			common.ApiError(c, err)
+		}
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": updated})
+}
+
+// VoidUpstreamProcurement 作废上游采购记录（软作废、保留审计记录、必填原因，仅管理员）
+func VoidUpstreamProcurement(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Invalid procurement id"})
+		return
+	}
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Invalid parameters"})
+		return
+	}
+	voided, err := model.VoidUpstreamProcurement(id, c.GetInt("id"), req.Reason)
+	if err != nil {
+		switch {
+		case errors.Is(err, model.ErrUpstreamProcurementNotFound):
+			c.JSON(http.StatusNotFound, gin.H{"success": false, "message": err.Error()})
+		case errors.Is(err, model.ErrUpstreamProcurementVoidReason), errors.Is(err, model.ErrUpstreamProcurementNotActive):
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": err.Error()})
+		default:
+			common.ApiError(c, err)
+		}
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": voided})
 }
 
 // GetPlatformSettings / UpdatePlatformSettings 新用户赠金与消费倍率
@@ -622,43 +1636,157 @@ func maskKey(key string) string {
 	return "…"
 }
 
-// upstreamBalance 查询某个渠道对应的上游余额
-func upstreamBalance(channel *model.Channel) float64 {
+type upstreamBalanceProbeResult struct {
+	Supported  bool
+	BalanceCNY *float64
+	Status     string // "ok" | "unsupported" | "error"
+	Message    string
+}
+
+var probeUpstreamBalanceFunc = defaultProbeUpstreamChannelBalance
+
+func doUpstreamBalanceRequest(channel *model.Channel, timeout time.Duration) (*http.Response, error) {
 	base := "https://api.deepseek.com"
-	if channel.BaseURL != nil && *channel.BaseURL != "" {
-		base = strings.TrimRight(*channel.BaseURL, "/")
+	if channel != nil && channel.BaseURL != nil {
+		if trimmed := strings.TrimRight(strings.TrimSpace(*channel.BaseURL), "/"); trimmed != "" {
+			base = trimmed
+		}
 	}
-	transport := &http.Transport{Proxy: nil, ForceAttemptHTTP2: false}
-	client := &http.Client{Timeout: 10 * time.Second, Transport: transport}
-	req, err := http.NewRequest(http.MethodGet, base+"/user/balance", nil)
-	if err != nil {
-		return 0
+	targetURL := base + "/user/balance"
+	chSetting := channel.GetSetting()
+
+	buildReq := func(ctx context.Context) (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		if channel != nil {
+			req.Header.Set("Authorization", "Bearer "+channel.Key)
+		}
+		req.Header.Set("User-Agent", "new-api-funds/1.0")
+		req.Header.Set("Accept", "application/json")
+		return req, nil
 	}
-	req.Header.Set("Authorization", "Bearer "+channel.Key)
-	req.Header.Set("User-Agent", "new-api-funds/1.0")
-	resp, err := client.Do(req)
+
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	if strings.TrimSpace(chSetting.Proxy) != "" {
+		client, err := service.GetHttpClientWithProxySettings(chSetting.Proxy, chSetting)
+		if err != nil {
+			return nil, err
+		}
+		req, err := buildReq(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return client.Do(req)
+	}
+
+	// Respect process proxy (HTTP_PROXY/HTTPS_PROXY) first so restricted networks can resolve upstream hosts;
+	// if a broken local env proxy fails, fall back to a direct connection.
+	client, err := service.GetHttpClientWithProxySettings("", chSetting)
 	if err != nil {
-		return 0
+		return nil, err
+	}
+	req, err := buildReq(ctx)
+	if err != nil {
+		return nil, err
+	}
+	resp, doErr := client.Do(req)
+	if doErr == nil {
+		return resp, nil
+	}
+	if proxyURL, pErr := http.ProxyFromEnvironment(req); pErr == nil && proxyURL != nil {
+		directCtx, directCancel := context.WithTimeout(context.Background(), timeout)
+		defer directCancel()
+		directReq, rErr := buildReq(directCtx)
+		if rErr != nil {
+			return nil, doErr
+		}
+		directClient := &http.Client{
+			Timeout:   timeout,
+			Transport: &http.Transport{Proxy: nil, ForceAttemptHTTP2: false},
+		}
+		if directResp, directErr := directClient.Do(directReq); directErr == nil {
+			return directResp, nil
+		}
+	}
+	return nil, doErr
+}
+
+func parseUpstreamBalanceAmount(raw json.RawMessage) (float64, bool) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return 0, false
+	}
+	if strings.HasPrefix(trimmed, "\"") {
+		var s string
+		if err := common.Unmarshal(raw, &s); err != nil {
+			return 0, false
+		}
+		trimmed = strings.TrimSpace(s)
+	}
+	v, err := strconv.ParseFloat(trimmed, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		return 0, false
+	}
+	return v, true
+}
+
+// defaultProbeUpstreamChannelBalance probes a channel's /user/balance endpoint.
+// Channels without DeepSeek-compatible balance_infos (e.g. mindra) return
+// balance_supported=false, balance_cny=nil, status="unsupported" so they are
+// cleanly excluded from automatic upstream reconciliation diff.
+func defaultProbeUpstreamChannelBalance(channel *model.Channel) upstreamBalanceProbeResult {
+	resp, err := doUpstreamBalanceRequest(channel, 10*time.Second)
+	if err != nil {
+		return upstreamBalanceProbeResult{Supported: false, Status: "error", Message: err.Error()}
 	}
 	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		msg := fmt.Sprintf("upstream returned HTTP %d", resp.StatusCode)
+		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented {
+			return upstreamBalanceProbeResult{
+				Supported: false,
+				Status:    "unsupported",
+				Message:   "upstream does not support /user/balance",
+			}
+		}
+		return upstreamBalanceProbeResult{Supported: false, Status: "error", Message: msg}
+	}
+
 	var body struct {
 		BalanceInfos []struct {
-			Currency     string `json:"currency"`
-			TotalBalance string `json:"total_balance"`
+			Currency     string          `json:"currency"`
+			TotalBalance json.RawMessage `json:"total_balance"`
 		} `json:"balance_infos"`
 	}
-	if common.DecodeJson(resp.Body, &body) != nil || len(body.BalanceInfos) == 0 {
-		return 0
+	if err := common.DecodeJson(resp.Body, &body); err != nil || len(body.BalanceInfos) == 0 {
+		return upstreamBalanceProbeResult{
+			Supported: false,
+			Status:    "unsupported",
+			Message:   "upstream does not support /user/balance",
+		}
 	}
+
 	var usdFallback float64
 	hasUSD := false
+	var firstValid float64
+	hasFirst := false
 	for _, info := range body.BalanceInfos {
-		v, err := strconv.ParseFloat(info.TotalBalance, 64)
-		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		v, ok := parseUpstreamBalanceAmount(info.TotalBalance)
+		if !ok {
 			continue
 		}
+		if !hasFirst {
+			firstValid = v
+			hasFirst = true
+		}
 		if strings.EqualFold(info.Currency, "CNY") {
-			return v
+			rounded := math.Round(v*100) / 100
+			return upstreamBalanceProbeResult{Supported: true, BalanceCNY: &rounded, Status: "ok"}
 		}
 		if strings.EqualFold(info.Currency, "USD") && !hasUSD {
 			usdFallback = v
@@ -670,13 +1798,21 @@ func upstreamBalance(channel *model.Channel) float64 {
 		if rate <= 0 {
 			rate = operation_setting.DefaultUSDToCNYRate
 		}
-		return math.Round(usdFallback*rate*100) / 100
+		rounded := math.Round(usdFallback*rate*100) / 100
+		return upstreamBalanceProbeResult{Supported: true, BalanceCNY: &rounded, Status: "ok"}
 	}
-	v, _ := strconv.ParseFloat(body.BalanceInfos[0].TotalBalance, 64)
-	return v
+	if hasFirst {
+		rounded := math.Round(firstValid*100) / 100
+		return upstreamBalanceProbeResult{Supported: true, BalanceCNY: &rounded, Status: "ok"}
+	}
+	return upstreamBalanceProbeResult{
+		Supported: false,
+		Status:    "unsupported",
+		Message:   "upstream does not support /user/balance",
+	}
 }
 
-// GetPlatformKeys 平台 Key 列表，带各自余额
+// GetPlatformKeys 平台 Key 列表，带各自余额与成本系数
 func GetPlatformKeys(c *gin.Context) {
 	var channels []model.Channel
 	if err := model.DB.Order("id asc").Find(&channels).Error; err != nil {
@@ -684,13 +1820,17 @@ func GetPlatformKeys(c *gin.Context) {
 		return
 	}
 	type item struct {
-		Id        int     `json:"id"`
-		Name      string  `json:"name"`
-		BaseURL   string  `json:"base_url"`
-		KeyMasked string  `json:"key_masked"`
-		Status    int     `json:"status"`
-		Balance   float64 `json:"balance"`
-		Models    string  `json:"models"`
+		Id               int      `json:"id"`
+		Name             string   `json:"name"`
+		BaseURL          string   `json:"base_url"`
+		KeyMasked        string   `json:"key_masked"`
+		Status           int      `json:"status"`
+		CostRatio        float64  `json:"cost_ratio"`
+		BalanceSupported bool     `json:"balance_supported"`
+		Balance          *float64 `json:"balance"`
+		BalanceStatus    string   `json:"balance_status"`
+		BalanceMessage   string   `json:"balance_message"`
+		Models           string   `json:"models"`
 	}
 	out := make([]item, 0, len(channels))
 	for i := range channels {
@@ -698,31 +1838,44 @@ func GetPlatformKeys(c *gin.Context) {
 		if channels[i].BaseURL != nil {
 			base = *channels[i].BaseURL
 		}
+		probe := probeUpstreamBalanceFunc(&channels[i])
 		out = append(out, item{
-			Id:        channels[i].Id,
-			Name:      channels[i].Name,
-			BaseURL:   base,
-			KeyMasked: maskKey(channels[i].Key),
-			Status:    channels[i].Status,
-			Balance:   upstreamBalance(&channels[i]),
-			Models:    channels[i].Models,
+			Id:               channels[i].Id,
+			Name:             channels[i].Name,
+			BaseURL:          base,
+			KeyMasked:        maskKey(channels[i].Key),
+			Status:           channels[i].Status,
+			CostRatio:        channels[i].GetCostRatio(),
+			BalanceSupported: probe.Supported,
+			Balance:          probe.BalanceCNY,
+			BalanceStatus:    probe.Status,
+			BalanceMessage:   probe.Message,
+			Models:           channels[i].Models,
 		})
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{"items": out}})
 }
 
-// SavePlatformKey 新增或编辑平台 Key
+// SavePlatformKey 新增或编辑平台 Key（支持 cost_ratio，保留显式 0.0）
 func SavePlatformKey(c *gin.Context) {
 	var req struct {
-		Id      int    `json:"id"`
-		Name    string `json:"name"`
-		BaseURL string `json:"base_url"`
-		Key     string `json:"key"`
-		Status  int    `json:"status"`
+		Id        int      `json:"id"`
+		Name      string   `json:"name"`
+		BaseURL   string   `json:"base_url"`
+		Key       string   `json:"key"`
+		Status    int      `json:"status"`
+		CostRatio *float64 `json:"cost_ratio"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil || req.Name == "" {
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Name) == "" {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
+	}
+	if req.CostRatio != nil {
+		v := *req.CostRatio
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 100 {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "cost_ratio must be between 0 and 100"})
+			return
+		}
 	}
 	if req.Status == 0 {
 		req.Status = 1
@@ -740,12 +1893,17 @@ func SavePlatformKey(c *gin.Context) {
 		constant.DeepSeekTTSModel,
 		constant.DeepSeekFilesOCRModel,
 	}
+	costRatioVal := 1.0
+	if req.CostRatio != nil {
+		costRatioVal = *req.CostRatio
+	}
 	channel := model.Channel{
 		Id:          req.Id,
 		Name:        req.Name,
 		Type:        constant.ChannelTypeDeepSeek,
 		BaseURL:     &baseURL,
 		Status:      req.Status,
+		CostRatio:   &costRatioVal,
 		Models:      strings.Join(defaultDeepSeekModels, ","),
 		Group:       "default",
 		CreatedTime: common.GetTimestamp(),
@@ -771,6 +1929,9 @@ func SavePlatformKey(c *gin.Context) {
 		}
 		if req.Key != "" {
 			updates["key"] = req.Key
+		}
+		if req.CostRatio != nil {
+			updates["cost_ratio"] = *req.CostRatio
 		}
 		if existing, err := model.GetChannelById(req.Id, false); err == nil && existing != nil {
 			models := existing.GetModels()
@@ -860,40 +2021,12 @@ func GetChatLogs(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{"items": out, "count": len(out)}})
 }
 
-// AddUserQuota 给用户余额加/减指定金额（人民币），用于调整赠金
+// AddUserQuota 已废弃：禁止无凭证直接增减余额，请使用 POST /api/user/wallet/adjust。
 func AddUserQuota(c *gin.Context) {
-	var req struct {
-		UserId int     `json:"user_id"`
-		Amount float64 `json:"amount"`
-	}
-	if err := c.ShouldBindJSON(&req); err != nil || req.UserId <= 0 {
-		common.ApiErrorT(c, "Invalid parameters")
-		return
-	}
-	delta, err := cnyToWalletQuota(req.Amount)
-	if err != nil {
-		common.ApiErrorT(c, "Invalid parameters")
-		return
-	}
-	if delta == 0 {
-		c.JSON(http.StatusOK, gin.H{"success": true, "message": ""})
-		return
-	}
-	if delta > 0 {
-		if err := model.IncreaseUserQuota(req.UserId, delta, true); err != nil {
-			common.ApiError(c, err)
-			return
-		}
-	} else if err := model.DecreaseUserQuota(req.UserId, -delta, true); err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	_ = model.AddGiftRecord(req.UserId, delta, "管理员调整")
-	model.RecordLog(req.UserId, model.LogTypeManage,
-		common.NewMessage("Gift adjusted by admin: {{delta}}", map[string]any{
-			"delta": logger.FormatQuota(delta),
-		}))
-	c.JSON(http.StatusOK, gin.H{"success": true, "message": ""})
+	c.JSON(http.StatusBadRequest, gin.H{
+		"success": false,
+		"message": "Raw quota edit is deprecated; use /api/user/wallet/adjust",
+	})
 }
 
 // GetUserDetail 单个用户的后台详情：注册方式、账号信息、操作记录
@@ -999,34 +2132,46 @@ func GetPaymentInfo(c *gin.Context) {
 	}})
 }
 
-// GetSelfGiftRecords 当前用户的赠金流水（含有效期）
+// GetSelfGiftRecords 当前用户的赠金流水（含有效期、已用/剩余/过期/回收明细）
 func GetSelfGiftRecords(c *gin.Context) {
 	userId := c.GetInt("id")
+	if userId > 0 {
+		_, _ = model.ReclaimExpiredGiftBatches(userId)
+	}
 	var rows []model.GiftRecord
-	_ = model.DB.AutoMigrate(&model.GiftRecord{})
 	model.DB.Where("user_id = ?", userId).Order("id desc").Limit(100).Find(&rows)
 	type item struct {
-		Id        int     `json:"id"`
-		Amount    float64 `json:"amount"`
-		CreatedAt int64   `json:"created_at"`
-		ExpiresAt int64   `json:"expires_at"`
-		Status    string  `json:"status"`
-		Note      string  `json:"note"`
+		Id              int     `json:"id"`
+		Amount          float64 `json:"amount"`
+		RemainingAmount float64 `json:"remaining_amount"`
+		UsedAmount      float64 `json:"used_amount"`
+		ReclaimedAmount float64 `json:"reclaimed_amount"`
+		RevokedAmount   float64 `json:"revoked_amount"`
+		Source          string  `json:"source"`
+		CreatedAt       int64   `json:"created_at"`
+		ExpiresAt       int64   `json:"expires_at"`
+		Status          string  `json:"status"`
+		Note            string  `json:"note"`
 	}
 	out := make([]item, 0, len(rows))
 	now := time.Now().Unix()
 	for _, r := range rows {
 		status := r.Status
-		if r.ExpiresAt > 0 && r.ExpiresAt < now {
+		if status == "active" && r.ExpiresAt > 0 && r.ExpiresAt <= now {
 			status = "expired"
 		}
 		out = append(out, item{
-			Id:        r.Id,
-			Amount:    math.Round(toCNY(float64(r.Amount))*100) / 100,
-			CreatedAt: r.CreatedAt,
-			ExpiresAt: r.ExpiresAt,
-			Status:    status,
-			Note:      r.Note,
+			Id:              r.Id,
+			Amount:          toCNY(float64(r.Amount)),
+			RemainingAmount: toCNY(float64(r.RemainingQuota)),
+			UsedAmount:      toCNY(float64(r.UsedQuota)),
+			ReclaimedAmount: toCNY(float64(r.ReclaimedQuota)),
+			RevokedAmount:   toCNY(float64(r.RevokedQuota)),
+			Source:          r.Source,
+			CreatedAt:       r.CreatedAt,
+			ExpiresAt:       r.ExpiresAt,
+			Status:          status,
+			Note:            r.Note,
 		})
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{"items": out}})

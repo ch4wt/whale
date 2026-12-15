@@ -201,8 +201,16 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 
 	quota, clamp := calculateAudioQuota(quotaInfo)
 	noteQuotaClamp(relayInfo, clamp)
+	baseQuotaInfo := quotaInfo
+	baseQuotaInfo.GroupRatio = 1.0
+	baseQuota, _ := calculateAudioQuota(baseQuotaInfo)
 	if tieredOk {
 		quota = tieredQuota
+		if tieredRes != nil {
+			baseQuota = common.QuotaRound(tieredRes.ActualQuotaBeforeGroup)
+		} else if snap := relayInfo.TieredBillingSnapshot; snap != nil {
+			baseQuota = common.QuotaRound(snap.EstimatedQuotaBeforeGroup)
+		}
 	}
 
 	totalTokens := usage.TotalTokens
@@ -227,6 +235,7 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 		// in this case, must be some error happened
 		// we cannot just return, because we may have to return the pre-consumed quota
 		quota = 0
+		baseQuota = 0
 		logContent = append(logContent, common.NewMessage("Possibly an upstream timeout"))
 		logger.LogError(ctx, common.LogText("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d",
 			relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, modelName, relayInfo.FinalPreConsumedQuota))
@@ -237,6 +246,14 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 
 	if err := SettleBilling(ctx, relayInfo, quota); err != nil {
 		logger.LogError(ctx, common.LogText("error settling billing: %s", err.Error()))
+	}
+	actualCostQuota := ComputeChannelActualCostQuota(relayInfo.ChannelId, baseQuota)
+	relayInfo.BaseQuota = baseQuota
+	relayInfo.ActualCostQuota = actualCostQuota
+	paidUsed, giftUsed := 0, 0
+	if relayInfo.BillingSource != BillingSourceSubscription {
+		paidUsed = relayInfo.WalletPaidUsed
+		giftUsed = relayInfo.WalletGiftUsed
 	}
 
 	logModel := modelName
@@ -259,6 +276,11 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 		ModelName:        logModel,
 		TokenName:        tokenName,
 		Quota:            quota,
+		BaseQuota:        baseQuota,
+		ActualCostQuota:  actualCostQuota,
+		CostRatioApplied: true,
+		PaidQuotaUsed:    paidUsed,
+		GiftQuotaUsed:    giftUsed,
 		Content:          logContent,
 		TokenId:          relayInfo.TokenId,
 		UseTimeSeconds:   int(useTimeSeconds),
@@ -345,8 +367,16 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 
 	quota, clamp := calculateAudioQuota(quotaInfo)
 	noteQuotaClamp(relayInfo, clamp)
+	baseQuotaInfo := quotaInfo
+	baseQuotaInfo.GroupRatio = 1.0
+	baseQuota, _ := calculateAudioQuota(baseQuotaInfo)
 	if tieredOk {
 		quota = tieredQuota
+		if tieredRes != nil {
+			baseQuota = common.QuotaRound(tieredRes.ActualQuotaBeforeGroup)
+		} else if snap := relayInfo.TieredBillingSnapshot; snap != nil {
+			baseQuota = common.QuotaRound(snap.EstimatedQuotaBeforeGroup)
+		}
 	}
 
 	totalTokens := usage.TotalTokens
@@ -371,6 +401,7 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		// in this case, must be some error happened
 		// we cannot just return, because we may have to return the pre-consumed quota
 		quota = 0
+		baseQuota = 0
 		logContent = append(logContent, common.NewMessage("Possibly an upstream timeout"))
 		logger.LogError(ctx, common.LogText("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d",
 			relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, billingModelName, relayInfo.FinalPreConsumedQuota))
@@ -381,6 +412,14 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 
 	if err := SettleBilling(ctx, relayInfo, quota); err != nil {
 		logger.LogError(ctx, common.LogText("error settling billing: %s", err.Error()))
+	}
+	actualCostQuota := ComputeChannelActualCostQuota(relayInfo.ChannelId, baseQuota)
+	relayInfo.BaseQuota = baseQuota
+	relayInfo.ActualCostQuota = actualCostQuota
+	paidUsed, giftUsed := 0, 0
+	if relayInfo.BillingSource != BillingSourceSubscription {
+		paidUsed = relayInfo.WalletPaidUsed
+		giftUsed = relayInfo.WalletGiftUsed
 	}
 
 	logModel := billingModelName
@@ -403,6 +442,11 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		ModelName:        logModel,
 		TokenName:        tokenName,
 		Quota:            quota,
+		BaseQuota:        baseQuota,
+		ActualCostQuota:  actualCostQuota,
+		CostRatioApplied: true,
+		PaidQuotaUsed:    paidUsed,
+		GiftQuotaUsed:    giftUsed,
 		Content:          logContent,
 		TokenId:          relayInfo.TokenId,
 		UseTimeSeconds:   int(useTimeSeconds),
@@ -438,6 +482,7 @@ func PreConsumeTokenQuota(relayInfo *relaycommon.RelayInfo, quota int) error {
 type postConsumeQuotaResult struct {
 	FundingApplied bool
 	TokenApplied   bool
+	Deduction      model.WalletDeduction
 }
 
 func PostConsumeQuota(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQuota int, sendEmail bool) error {
@@ -460,14 +505,32 @@ func postConsumeQuotaWithResult(relayInfo *relaycommon.RelayInfo, quota int, pre
 			relayInfo.SubscriptionPostDelta += delta
 		}
 	} else {
-		// Wallet
+		// Wallet (dual-wallet atomic paths)
 		if quota > 0 {
-			err = model.DecreaseUserQuota(relayInfo.UserId, quota, false)
-		} else {
-			err = model.IncreaseUserQuota(relayInfo.UserId, -quota, false)
-		}
-		if err != nil {
-			return result, err
+			var deduction model.WalletDeduction
+			deduction, err = model.ConsumeWalletQuotaForce(relayInfo.UserId, quota)
+			if err != nil {
+				return result, err
+			}
+			result.Deduction = deduction
+			if relayInfo != nil {
+				relayInfo.WalletPaidUsed += deduction.PaidDeducted
+				relayInfo.WalletGiftUsed += deduction.GiftDeducted
+			}
+		} else if quota < 0 {
+			ledger := &model.WalletDeduction{}
+			if relayInfo != nil {
+				ledger.PaidDeducted = relayInfo.WalletPaidUsed
+				ledger.GiftDeducted = relayInfo.WalletGiftUsed
+			}
+			paidRef, giftRef, _, refundErr := model.RefundWalletQuota(relayInfo.UserId, -quota, ledger)
+			if refundErr != nil {
+				return result, refundErr
+			}
+			if relayInfo != nil {
+				relayInfo.WalletPaidUsed = max(relayInfo.WalletPaidUsed-paidRef, 0)
+				relayInfo.WalletGiftUsed = max(relayInfo.WalletGiftUsed-giftRef, 0)
+			}
 		}
 	}
 	result.FundingApplied = true

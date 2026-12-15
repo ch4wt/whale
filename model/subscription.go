@@ -764,6 +764,7 @@ func PurchaseSubscriptionWithBalance(userId int, planId int) error {
 	var logPlanTitle string
 	var logMoney float64
 	var chargedQuota int
+	var expiredReclaimed int
 	var upgradeGroup string
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		plan, err := getSubscriptionPlanByIdTx(tx, planId)
@@ -785,17 +786,20 @@ func PurchaseSubscriptionWithBalance(userId int, planId int) error {
 			return err
 		}
 
-		var user User
-		if err := lockForUpdate(tx).Where("id = ?", userId).First(&user).Error; err != nil {
-			return err
-		}
-		if requiredQuota > 0 && user.Quota < requiredQuota {
-			return common.NewMessage("Insufficient balance")
-		}
+		var deduction WalletDeduction
 		if requiredQuota > 0 {
-			if err := tx.Model(&User{}).Where("id = ?", userId).
-				Update("quota", gorm.Expr("quota - ?", requiredQuota)).Error; err != nil {
-				return err
+			reclaimed, reclaimErr := ReclaimExpiredGiftBatchesTx(tx, userId, common.GetTimestamp())
+			if reclaimErr != nil {
+				return reclaimErr
+			}
+			expiredReclaimed = reclaimed
+			var consumeErr error
+			deduction, consumeErr = ConsumeWalletQuotaTx(tx, userId, requiredQuota, false)
+			if errors.Is(consumeErr, ErrInsufficientWalletBalance) {
+				return common.NewMessage("Insufficient balance")
+			}
+			if consumeErr != nil {
+				return consumeErr
 			}
 		}
 
@@ -816,7 +820,7 @@ func PurchaseSubscriptionWithBalance(userId int, planId int) error {
 			Status:          common.TopUpStatusSuccess,
 			CreateTime:      now,
 			CompleteTime:    now,
-			ProviderPayload: fmt.Sprintf("charged_quota=%d", requiredQuota),
+			ProviderPayload: fmt.Sprintf("charged_quota=%d;paid_deducted=%d;gift_deducted=%d", requiredQuota, deduction.PaidDeducted, deduction.GiftDeducted),
 		}
 		if err := tx.Create(order).Error; err != nil {
 			return err
@@ -834,8 +838,8 @@ func PurchaseSubscriptionWithBalance(userId int, planId int) error {
 		return err
 	}
 
-	if chargedQuota > 0 {
-		if err := cacheDecrUserQuota(userId, int64(chargedQuota)); err != nil {
+	if totalDecr := chargedQuota + expiredReclaimed; totalDecr > 0 {
+		if err := cacheDecrUserQuota(userId, int64(totalDecr)); err != nil {
 			common.SysLog(common.LogText("failed to decrease user quota cache after subscription balance purchase: %s", err.Error()))
 		}
 	}

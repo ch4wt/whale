@@ -42,6 +42,13 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import {
   Sheet,
   SheetClose,
   SheetContent,
@@ -64,7 +71,7 @@ import { handleServerError } from '@/lib/handle-server-error'
 import { addTimeToDate } from '@/lib/time'
 
 import { createRedemption, updateRedemption, getRedemption } from '../api'
-import { SUCCESS_MESSAGES } from '../constants'
+import { REDEMPTION_FUND_TYPES, SUCCESS_MESSAGES } from '../constants'
 import {
   getRedemptionFormSchema,
   type RedemptionFormValues,
@@ -247,6 +254,9 @@ export function RedemptionsMutateDrawer({
   const currencyLabel = getCurrencyLabel()
   const tokensOnly = currencyMeta.kind === 'tokens'
   const quotaStep = getEditableQuotaStep()
+  const fundType = form.watch('fund_type')
+  const showPaidAmount = fundType === 'mixed'
+  const showGiftExpireDays = fundType === 'mixed' || fundType === 'gift'
   const quotaLabel = t('Quota ({{currency}})', { currency: currencyLabel })
   const quotaPlaceholder = tokensOnly
     ? t('Enter quota in tokens')
@@ -338,6 +348,123 @@ export function RedemptionsMutateDrawer({
                       </FormItem>
                     )}
                   />
+
+                  <FormField
+                    control={form.control}
+                    name='fund_type'
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>{t('Fund Type')}</FormLabel>
+                        <Select
+                          value={field.value}
+                          onValueChange={(value) => {
+                            if (
+                              value === 'paid' ||
+                              value === 'mixed' ||
+                              value === 'gift'
+                            ) {
+                              field.onChange(value)
+                            }
+                          }}
+                        >
+                          <FormControl>
+                            <SelectTrigger className='w-full'>
+                              <SelectValue>
+                                {t(REDEMPTION_FUND_TYPES[field.value].labelKey)}
+                              </SelectValue>
+                            </SelectTrigger>
+                          </FormControl>
+                          <SelectContent>
+                            <SelectItem value='paid'>
+                              {t('Paid')}
+                            </SelectItem>
+                            <SelectItem value='mixed'>
+                              {t('Mixed')}
+                            </SelectItem>
+                            <SelectItem value='gift'>
+                              {t('Gift')}
+                            </SelectItem>
+                          </SelectContent>
+                        </Select>
+                        <FormDescription>
+                          {t(
+                            'Paid credits real balance, Gift credits gift balance, Mixed splits both'
+                          )}
+                        </FormDescription>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+
+                  {showPaidAmount && (
+                    <FormField
+                      control={form.control}
+                      name='paid_amount_cny'
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>{t('Paid Amount (CNY)')}</FormLabel>
+                          <FormControl>
+                            <Input
+                              {...field}
+                              type='number'
+                              step='0.01'
+                              min='0'
+                              placeholder={t('Enter paid amount in CNY')}
+                              onChange={(e) => {
+                                const parsed = Number.parseFloat(e.target.value)
+                                field.onChange(
+                                  Number.isFinite(parsed) ? parsed : 0
+                                )
+                              }}
+                            />
+                          </FormControl>
+                          <FormDescription>
+                            {t(
+                              'Amount credited to paid balance; remainder is credited as gift'
+                            )}
+                          </FormDescription>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                  )}
+
+                  {showGiftExpireDays && (
+                    <FormField
+                      control={form.control}
+                      name='gift_expire_days'
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>{t('Gift Expiration Days')}</FormLabel>
+                          <FormControl>
+                            <Input
+                              {...field}
+                              type='number'
+                              step='1'
+                              min='0'
+                              max='3650'
+                              placeholder='0'
+                              onChange={(e) => {
+                                const parsed = Number.parseInt(
+                                  e.target.value,
+                                  10
+                                )
+                                field.onChange(
+                                  Number.isFinite(parsed) ? parsed : 0
+                                )
+                              }}
+                            />
+                          </FormControl>
+                          <FormDescription>
+                            {t(
+                              'Days until redeemed gift quota expires (0 = never expires)'
+                            )}
+                          </FormDescription>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                  )}
 
                   <FormField
                     control={form.control}

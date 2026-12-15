@@ -78,15 +78,67 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo, task *model
 	}
 	appendTaskLogInfo(task, other)
 	attachQuotaSaturation(c, info, other)
+
+	baseQuota := 0
+	if info.PriceData.Quota > 0 {
+		if snap := info.TieredBillingSnapshot; snap != nil {
+			baseQuota = common.QuotaRound(snap.EstimatedQuotaBeforeGroup)
+		} else if groupRatio := info.PriceData.GroupRatioInfo.GroupRatio; groupRatio > 0 {
+			baseQuota = common.QuotaRound(float64(info.PriceData.Quota) / groupRatio)
+		} else {
+			baseFloat := info.PriceData.ModelPrice * common.QuotaPerUnit
+			if !common.StringsContains(constant.TaskPricePatches, info.OriginModelName) {
+				baseFloat = info.PriceData.ApplyOtherRatiosToFloat(baseFloat)
+			}
+			baseQuota = common.QuotaFromFloat(baseFloat)
+		}
+	}
+	actualCostQuota := ComputeChannelActualCostQuota(info.ChannelId, baseQuota)
+	paidUsed, giftUsed := 0, 0
+	if info.BillingSource != BillingSourceSubscription {
+		if info.Billing != nil {
+			paidUsed, giftUsed = info.Billing.WalletBreakdown()
+		} else {
+			paidUsed, giftUsed = info.WalletPaidUsed, info.WalletGiftUsed
+		}
+	}
+	if task != nil {
+		if task.PrivateData.BillingContext != nil {
+			task.PrivateData.BillingContext.BaseQuota = baseQuota
+		}
+		if info.BillingSource != BillingSourceSubscription {
+			if session, ok := info.Billing.(*BillingSession); ok {
+				if ledger := session.WalletLedger(); ledger != nil {
+					task.PrivateData.WalletSplit = ledger
+				}
+			} else if paidUsed > 0 || giftUsed > 0 {
+				task.PrivateData.WalletSplit = &model.WalletDeduction{
+					PaidDeducted: paidUsed,
+					GiftDeducted: giftUsed,
+				}
+			}
+		}
+		if task.ID > 0 {
+			if err := task.UpdatePrivateData(); err != nil {
+				logger.LogWarn(c, common.LogText("failed to persist task wallet split (task=%s): %s", task.TaskID, err.Error()))
+			}
+		}
+	}
+
 	model.RecordConsumeLog(c, info.UserId, model.RecordConsumeLogParams{
-		ChannelId: info.ChannelId,
-		ModelName: info.OriginModelName,
-		TokenName: tokenName,
-		Quota:     info.PriceData.Quota,
-		Content:   logContent,
-		TokenId:   info.TokenId,
-		Group:     info.UsingGroup,
-		Other:     other,
+		ChannelId:        info.ChannelId,
+		ModelName:        info.OriginModelName,
+		TokenName:        tokenName,
+		Quota:            info.PriceData.Quota,
+		BaseQuota:        baseQuota,
+		ActualCostQuota:  actualCostQuota,
+		CostRatioApplied: true,
+		PaidQuotaUsed:    paidUsed,
+		GiftQuotaUsed:    giftUsed,
+		Content:          logContent,
+		TokenId:          info.TokenId,
+		Group:            info.UsingGroup,
+		Other:            other,
 	})
 	model.UpdateUserUsedQuotaAndRequestCount(info.UserId, info.PriceData.Quota)
 	model.UpdateChannelUsedQuota(info.ChannelId, info.PriceData.Quota)
@@ -113,14 +165,33 @@ func taskIsSubscription(task *model.Task) bool {
 }
 
 // taskAdjustFunding 调整任务的资金来源（钱包或订阅），delta > 0 表示扣费，delta < 0 表示退还。
-func taskAdjustFunding(task *model.Task, delta int) error {
+// 返回实际影响的 paid/gift 额度（订阅计费返回 0, 0）。
+func taskAdjustFunding(task *model.Task, delta int) (int, int, error) {
 	if taskIsSubscription(task) {
-		return model.PostConsumeUserSubscriptionDelta(task.PrivateData.SubscriptionId, int64(delta))
+		return 0, 0, model.PostConsumeUserSubscriptionDelta(task.PrivateData.SubscriptionId, int64(delta))
 	}
 	if delta > 0 {
-		return model.DecreaseUserQuota(task.UserId, delta, false)
+		deduction, err := model.ConsumeWalletQuotaForce(task.UserId, delta)
+		if err != nil {
+			return 0, 0, err
+		}
+		if task.PrivateData.WalletSplit == nil {
+			task.PrivateData.WalletSplit = &model.WalletDeduction{}
+		}
+		task.PrivateData.WalletSplit.Merge(deduction)
+		return deduction.PaidDeducted, deduction.GiftDeducted, nil
 	}
-	return model.IncreaseUserQuota(task.UserId, -delta, false)
+	if delta < 0 {
+		ledger := task.PrivateData.WalletSplit
+		if ledger == nil {
+			// Legacy tasks created before dual-wallet tracking fall back to paid quota.
+			ledger = &model.WalletDeduction{PaidDeducted: task.Quota}
+			task.PrivateData.WalletSplit = ledger
+		}
+		paidRef, giftRef, _, err := model.RefundWalletQuota(task.UserId, -delta, ledger)
+		return paidRef, giftRef, err
+	}
+	return 0, 0, nil
 }
 
 // taskAdjustTokenQuota 调整任务的令牌额度，delta > 0 表示扣费，delta < 0 表示退还。
@@ -267,7 +338,8 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) bool 
 	}
 
 	// 1. 退还资金来源（钱包或订阅）
-	if err := taskAdjustFunding(task, -quota); err != nil {
+	paidRef, giftRef, err := taskAdjustFunding(task, -quota)
+	if err != nil {
 		logger.LogWarn(ctx, common.LogText("failed to refund the funding source, task %s: %s", task.TaskID, err.Error()))
 		return false
 	}
@@ -279,19 +351,34 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) bool 
 	model.UpdateUserUsedQuota(task.UserId, -quota)
 	model.UpdateChannelUsedQuota(task.ChannelId, -quota)
 
+	baseQuota := quota
+	if bc := task.PrivateData.BillingContext; bc != nil {
+		if bc.BaseQuota > 0 {
+			baseQuota = bc.BaseQuota
+		} else if bc.GroupRatio > 0 {
+			baseQuota = common.QuotaRound(float64(quota) / bc.GroupRatio)
+		}
+	}
+	actualCostQuota := ComputeChannelActualCostQuota(task.ChannelId, baseQuota)
+
 	// 4. 记录日志
 	other := taskBillingOther(task)
 	other.SetPublic("task_id", task.TaskID)
 	other.SetPublic("reason", reason)
 	model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{
-		UserId:    task.UserId,
-		LogType:   model.LogTypeRefund,
-		ChannelId: task.ChannelId,
-		ModelName: taskModelName(task),
-		Quota:     quota,
-		TokenId:   task.PrivateData.TokenId,
-		Group:     task.Group,
-		Other:     other,
+		UserId:           task.UserId,
+		LogType:          model.LogTypeRefund,
+		ChannelId:        task.ChannelId,
+		ModelName:        taskModelName(task),
+		Quota:            quota,
+		BaseQuota:        baseQuota,
+		ActualCostQuota:  actualCostQuota,
+		CostRatioApplied: true,
+		PaidQuotaUsed:    paidRef,
+		GiftQuotaUsed:    giftRef,
+		TokenId:          task.PrivateData.TokenId,
+		Group:            task.Group,
+		Other:            other,
 	})
 
 	// 5. 资金退款完成后再清除持久化标记。
@@ -299,6 +386,9 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) bool 
 	task.Quota = 0
 	if err := task.UpdateQuota(); err != nil {
 		logger.LogError(ctx, common.LogText("refund succeeded but clearing the task quota failed, task %s: %s", task.TaskID, err.Error()))
+	}
+	if task.ID > 0 {
+		_ = task.UpdatePrivateData()
 	}
 	return true
 }
@@ -329,7 +419,8 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 	))
 
 	// 调整资金来源
-	if err := taskAdjustFunding(task, quotaDelta); err != nil {
+	paidDelta, giftDelta, err := taskAdjustFunding(task, quotaDelta)
+	if err != nil {
 		logger.LogError(ctx, common.LogText("failed to adjust funding for the difference, task %s: %s", task.TaskID, err.Error()))
 		return
 	}
@@ -355,6 +446,15 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 		logType = model.LogTypeRefund
 		logQuota = -quotaDelta
 	}
+	deltaBaseQuota := logQuota
+	if bc := task.PrivateData.BillingContext; bc != nil && bc.GroupRatio > 0 {
+		deltaBaseQuota = common.QuotaRound(float64(logQuota) / bc.GroupRatio)
+		bc.BaseQuota = common.QuotaRound(float64(actualQuota) / bc.GroupRatio)
+	}
+	if task.ID > 0 {
+		_ = task.UpdatePrivateData()
+	}
+	actualCostQuota := ComputeChannelActualCostQuota(task.ChannelId, deltaBaseQuota)
 	other := taskBillingOther(task)
 	other.SetPublic("task_id", task.TaskID)
 	other.SetPublic("pre_consumed_quota", preConsumedQuota)
@@ -363,16 +463,21 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 		attachQuotaSaturationToOther(other, clamp)
 	}
 	model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{
-		UserId:    task.UserId,
-		LogType:   logType,
-		Content:   []*common.Message{reason},
-		ChannelId: task.ChannelId,
-		ModelName: taskModelName(task),
-		Quota:     logQuota,
-		TokenId:   task.PrivateData.TokenId,
-		Group:     task.Group,
-		Other:     other,
-		NodeName:  task.PrivateData.NodeName,
+		UserId:           task.UserId,
+		LogType:          logType,
+		Content:          []*common.Message{reason},
+		ChannelId:        task.ChannelId,
+		ModelName:        taskModelName(task),
+		Quota:            logQuota,
+		BaseQuota:        deltaBaseQuota,
+		ActualCostQuota:  actualCostQuota,
+		CostRatioApplied: true,
+		PaidQuotaUsed:    paidDelta,
+		GiftQuotaUsed:    giftDelta,
+		TokenId:          task.PrivateData.TokenId,
+		Group:            task.Group,
+		Other:            other,
+		NodeName:         task.PrivateData.NodeName,
 	})
 }
 

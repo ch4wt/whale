@@ -48,7 +48,7 @@ const CONFIGURATION_BLOCKS = {
   modelMapping: { section: 'routing', fields: ['model_mapping'] },
   routingStrategy: {
     section: 'routing',
-    fields: ['priority', 'weight', 'test_model', 'auto_ban'],
+    fields: ['priority', 'weight', 'cost_ratio', 'test_model', 'auto_ban'],
   },
   overrideRules: {
     section: 'request',
@@ -143,6 +143,7 @@ export function getChannelConfigurationState(
     routingStrategy: Boolean(
       values.priority ||
       values.weight ||
+      (values.cost_ratio !== undefined && values.cost_ratio !== 1) ||
       values.test_model?.trim() ||
       (values.auto_ban ?? 1) !== 1
     ),

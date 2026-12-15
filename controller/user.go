@@ -503,6 +503,7 @@ func GetAffCode(c *gin.Context) {
 func GetSelf(c *gin.Context) {
 	id := c.GetInt("id")
 	userRole := c.GetInt("role")
+	_, _ = model.ReclaimExpiredGiftBatches(id)
 	user, err := model.GetSelfUserById(id)
 	if err != nil {
 		common.ApiError(c, err)
@@ -548,6 +549,8 @@ func buildSelfUserData(user *model.User) map[string]any {
 		"telegram_id":       user.TelegramId,
 		"group":             user.Group,
 		"quota":             user.Quota,
+		"paid_quota":        user.PaidQuota,
+		"gift_quota":        user.GiftQuota,
 		"used_quota":        user.UsedQuota,
 		"request_count":     user.RequestCount,
 		"aff_code":          user.AffCode,
@@ -1191,10 +1194,14 @@ func updateAdminPermissionsForUserInTx(c *gin.Context, tx *gorm.DB, userID int, 
 }
 
 type ManageRequest struct {
-	Id     int    `json:"id"`
-	Action string `json:"action"`
-	Value  int    `json:"value"`
-	Mode   string `json:"mode"`
+	Id             int    `json:"id"`
+	Action         string `json:"action"`
+	Value          int    `json:"value"`
+	Mode           string `json:"mode"`
+	AdjustType     string `json:"adjust_type"`
+	WalletTarget   string `json:"wallet_target"`
+	GiftExpireDays int    `json:"gift_expire_days"`
+	Note           string `json:"note"`
 }
 
 // ManageUser Only admin user can do this

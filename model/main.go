@@ -67,6 +67,21 @@ var DB *gorm.DB
 
 var LOG_DB *gorm.DB
 
+var (
+	extraAutoMigrateModels []any
+	postMigrateHooks       []func() error
+)
+
+func RegisterExtraAutoMigrateModels(models ...any) {
+	extraAutoMigrateModels = append(extraAutoMigrateModels, models...)
+}
+
+func RegisterPostMigrateHook(hook func() error) {
+	if hook != nil {
+		postMigrateHooks = append(postMigrateHooks, hook)
+	}
+}
+
 func createRootAccountIfNeed() error {
 	var user User
 	//if user.Status != common.UserStatusEnabled {
@@ -84,6 +99,8 @@ func createRootAccountIfNeed() error {
 			DisplayName: "Root User",
 			AccessToken: nil,
 			Quota:       100000000,
+			PaidQuota:   100000000,
+			GiftQuota:   0,
 		}
 		DB.Create(&rootUser)
 	}
@@ -276,7 +293,7 @@ func InitLogDB() (err error) {
 	return err
 }
 
-var userQuotaColumns = []string{"quota", "used_quota", "aff_quota", "aff_history"}
+var userQuotaColumns = []string{"quota", "paid_quota", "gift_quota", "used_quota", "aff_quota", "aff_history"}
 
 // ensureUserQuotaColumns rejects a legacy 32-bit wallet schema before any
 // migrations run. The 64-bit-only build intentionally does not auto-upgrade
@@ -379,9 +396,16 @@ func migrateDB() error {
 		&UserAccessToken{},
 		&Conversation{},
 		&ConversationMessage{},
+		&GiftRecord{},
+		&WalletAdjustment{},
 	)
 	if err != nil {
 		return err
+	}
+	if len(extraAutoMigrateModels) > 0 {
+		if err := DB.AutoMigrate(extraAutoMigrateModels...); err != nil {
+			return err
+		}
 	}
 	if err := InitializeUserAuthVersions(); err != nil {
 		return err
@@ -398,6 +422,11 @@ func migrateDB() error {
 		}
 	} else {
 		if err := DB.AutoMigrate(&SubscriptionPlan{}); err != nil {
+			return err
+		}
+	}
+	for _, hook := range postMigrateHooks {
+		if err := hook(); err != nil {
 			return err
 		}
 	}
@@ -418,6 +447,17 @@ func migrateClickHouseLogDB() error {
 	ttlDays := clickHouseLogTTLDays()
 	if err := LOG_DB.Exec(clickHouseLogCreateTableSQL(ttlDays)).Error; err != nil {
 		return err
+	}
+	for _, alterSQL := range []string{
+		"ALTER TABLE logs ADD COLUMN IF NOT EXISTS base_quota Int64 DEFAULT 0",
+		"ALTER TABLE logs ADD COLUMN IF NOT EXISTS actual_cost_quota Int64 DEFAULT 0",
+		"ALTER TABLE logs ADD COLUMN IF NOT EXISTS paid_quota_used Int64 DEFAULT 0",
+		"ALTER TABLE logs ADD COLUMN IF NOT EXISTS gift_quota_used Int64 DEFAULT 0",
+		"ALTER TABLE logs ADD COLUMN IF NOT EXISTS cost_category String DEFAULT ''",
+	} {
+		if err := LOG_DB.Exec(alterSQL).Error; err != nil {
+			return err
+		}
 	}
 	return syncClickHouseLogTTL(ttlDays)
 }
@@ -457,6 +497,11 @@ CREATE TABLE IF NOT EXISTS logs (
 	token_name String DEFAULT '',
 	model_name String DEFAULT '',
 	quota Int32 DEFAULT 0,
+	base_quota Int64 DEFAULT 0,
+	actual_cost_quota Int64 DEFAULT 0,
+	paid_quota_used Int64 DEFAULT 0,
+	gift_quota_used Int64 DEFAULT 0,
+	cost_category String DEFAULT '',
 	prompt_tokens Int32 DEFAULT 0,
 	completion_tokens Int32 DEFAULT 0,
 	use_time Int32 DEFAULT 0,

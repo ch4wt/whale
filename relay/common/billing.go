@@ -25,4 +25,7 @@ type BillingSettler interface {
 	// ReserveBeforeSubmit 与 Reserve 相同，用于发起上游请求前价格已经确定的补扣
 	// （例如任务重试换到更贵的渠道）：钱包余额不足时返回额度不足，不记为欠费。
 	ReserveBeforeSubmit(targetQuota int) error
+
+	// WalletBreakdown 返回本次计费会话累计从实付钱包与赠金钱包扣除的额度（订阅计费返回 0, 0）。
+	WalletBreakdown() (paidUsed int, giftUsed int)
 }

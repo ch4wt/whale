@@ -60,6 +60,10 @@ func TestMain(m *testing.M) {
 		&SystemTask{},
 		&SystemTaskLock{},
 		&UserAccessToken{},
+		&GiftRecord{},
+		&WalletAdjustment{},
+		&Checkin{},
+		&Midjourney{},
 	); err != nil {
 		panic("failed to migrate: " + err.Error())
 	}
@@ -93,6 +97,10 @@ func truncateTables(t *testing.T) {
 		DB.Exec("DELETE FROM system_instances")
 		DB.Exec("DELETE FROM system_task_locks")
 		DB.Exec("DELETE FROM system_tasks")
+		DB.Exec("DELETE FROM user_gift_records")
+		DB.Exec("DELETE FROM wallet_adjustments")
+		DB.Exec("DELETE FROM checkins")
+		DB.Exec("DELETE FROM midjourneys")
 	})
 }
 

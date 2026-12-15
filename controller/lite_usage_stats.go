@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
@@ -36,6 +37,9 @@ const (
 
 	usageSystemUserKey   = "system"
 	usageOthersSeriesKey = "others"
+
+	usageCostModePricing = "pricing"
+	usageCostModeCost    = "cost"
 )
 
 type usageMeta struct {
@@ -46,23 +50,33 @@ type usageMeta struct {
 	EndDate       string `json:"end_date"`
 	Granularity   string `json:"granularity"`
 	IncludeSystem bool   `json:"include_system"`
+	CostMode      string `json:"cost_mode"`
 	Currency      string `json:"currency"`
 }
 
 type usageSummary struct {
-	TotalCostCNY         float64  `json:"total_cost_cny"`
-	TotalCostCNYExact    float64  `json:"total_cost_cny_exact"`
-	TotalQuota           int64    `json:"total_quota"`
-	TotalCalls           int64    `json:"total_calls"`
-	FailedCalls          int64    `json:"failed_calls"`
-	SuccessRate          *float64 `json:"success_rate"`
-	TotalTokens          int64    `json:"total_tokens"`
-	InputCacheHitTokens  int64    `json:"input_cache_hit_tokens"`
-	InputCacheMissTokens int64    `json:"input_cache_miss_tokens"`
-	CacheWriteTokens     int64    `json:"cache_write_tokens"`
-	OutputTokens         int64    `json:"output_tokens"`
-	ReasoningTokens      int64    `json:"reasoning_tokens"`
-	CacheHitRate         *float64 `json:"cache_hit_rate"`
+	TotalCostCNY            float64  `json:"total_cost_cny"`
+	TotalCostCNYExact       float64  `json:"total_cost_cny_exact"`
+	TotalQuota              int64    `json:"total_quota"`
+	PricingTotalCNY         float64  `json:"pricing_total_cny"`
+	PricingTotalCNYExact    float64  `json:"pricing_total_cny_exact"`
+	ActualCostTotalCNY      float64  `json:"actual_cost_total_cny"`
+	ActualCostTotalCNYExact float64  `json:"actual_cost_total_cny_exact"`
+	BaseCostTotalCNY        float64  `json:"base_cost_total_cny"`
+	PaidUsedCNY             float64  `json:"paid_used_cny"`
+	GiftUsedCNY             float64  `json:"gift_used_cny"`
+	BusinessActualCostCNY   float64  `json:"business_actual_cost_cny"`
+	InternalActualCostCNY   float64  `json:"internal_actual_cost_cny"`
+	TotalCalls              int64    `json:"total_calls"`
+	FailedCalls             int64    `json:"failed_calls"`
+	SuccessRate             *float64 `json:"success_rate"`
+	TotalTokens             int64    `json:"total_tokens"`
+	InputCacheHitTokens     int64    `json:"input_cache_hit_tokens"`
+	InputCacheMissTokens    int64    `json:"input_cache_miss_tokens"`
+	CacheWriteTokens        int64    `json:"cache_write_tokens"`
+	OutputTokens            int64    `json:"output_tokens"`
+	ReasoningTokens         int64    `json:"reasoning_tokens"`
+	CacheHitRate            *float64 `json:"cache_hit_rate"`
 }
 
 type usageCostSeriesItem struct {
@@ -171,6 +185,7 @@ type usageQueryParams struct {
 	EndUnix       int64
 	Granularity   string
 	IncludeSystem bool
+	CostMode      string
 	SelectedAPIs  map[string]struct{}
 	SelectedUsers map[string]struct{}
 	NumericUsers  []int
@@ -192,10 +207,16 @@ type usageRawLog struct {
 	UserId           int    `gorm:"column:user_id"`
 	CreatedAt        int64  `gorm:"column:created_at"`
 	Type             int    `gorm:"column:type"`
+	ChannelId        int    `gorm:"column:channel_id"`
 	Username         string `gorm:"column:username"`
 	TokenName        string `gorm:"column:token_name"`
 	ModelName        string `gorm:"column:model_name"`
 	Quota            int    `gorm:"column:quota"`
+	BaseQuota        int    `gorm:"column:base_quota"`
+	ActualCostQuota  int    `gorm:"column:actual_cost_quota"`
+	PaidQuotaUsed    int    `gorm:"column:paid_quota_used"`
+	GiftQuotaUsed    int    `gorm:"column:gift_quota_used"`
+	CostCategory     string `gorm:"column:cost_category"`
 	PromptTokens     int    `gorm:"column:prompt_tokens"`
 	CompletionTokens int    `gorm:"column:completion_tokens"`
 	Other            string `gorm:"column:other"`
@@ -240,33 +261,41 @@ type usageAPILogHint struct {
 }
 
 type usageServerToolSlice struct {
-	ApiID string
-	Count int64
-	Quota int64
+	ApiID           string
+	Count           int64
+	Quota           int64 // active mode quota
+	PricingQuota    int64
+	ActualCostQuota int64
 }
 
 type usageParsedLog struct {
-	Log          usageRawLog
-	Other        usageLogOther
-	Bucket       string
-	UserKey      string
-	IsSystemTag  bool
-	IsSystemCost bool
-	ParentAPI    string
-	ParentQuota  int64
-	ServerTools  []usageServerToolSlice
+	Log                   usageRawLog
+	Other                 usageLogOther
+	Bucket                string
+	UserKey               string
+	IsSystemTag           bool
+	IsSystemCost          bool
+	ParentAPI             string
+	BaseQuota             int64
+	ActualCostQuota       int64
+	ParentQuota           int64 // active mode quota
+	ParentPricingQuota    int64
+	ParentActualCostQuota int64
+	ServerTools           []usageServerToolSlice
 }
 
 type usageBucketAgg struct {
-	Calls          int64
-	FailedCalls    int64
-	Quota          int64
-	SecondaryValue float64
-	InputCacheHit  int64
-	InputCacheMiss int64
-	CacheWrite     int64
-	Output         int64
-	Reasoning      int64
+	Calls           int64
+	FailedCalls     int64
+	Quota           int64 // active mode quota
+	PricingQuota    int64
+	ActualCostQuota int64
+	SecondaryValue  float64
+	InputCacheHit   int64
+	InputCacheMiss  int64
+	CacheWrite      int64
+	Output          int64
+	Reasoning       int64
 }
 
 type usageCSVGroupKey struct {
@@ -292,9 +321,15 @@ func parseUsageQueryParams(c *gin.Context, now time.Time) (usageQueryParams, err
 		rangeParam = usageRange30d
 	}
 
+	costMode := strings.ToLower(strings.TrimSpace(c.DefaultQuery("cost_mode", usageCostModePricing)))
+	if costMode != usageCostModeCost {
+		costMode = usageCostModePricing
+	}
+
 	params := usageQueryParams{
 		Range:         rangeParam,
 		IncludeSystem: strings.EqualFold(strings.TrimSpace(c.Query("include_system")), "true"),
+		CostMode:      costMode,
 		SelectedAPIs:  parseCSVQuerySet(c.Query("api_ids")),
 		SelectedUsers: parseCSVQuerySet(c.Query("user_ids")),
 	}
@@ -457,7 +492,7 @@ func queryUsageLogs(params usageQueryParams) ([]usageRawLog, error) {
 		return nil, nil
 	}
 	tx := model.LOG_DB.Table("logs").
-		Select("id, user_id, created_at, type, username, token_name, model_name, quota, prompt_tokens, completion_tokens, other").
+		Select("id, user_id, created_at, type, channel_id, username, token_name, model_name, quota, base_quota, actual_cost_quota, paid_quota_used, gift_quota_used, cost_category, prompt_tokens, completion_tokens, other").
 		Where("type IN ?", []int{model.LogTypeConsume, model.LogTypeError})
 
 	if params.Range != usageRangeAll {
@@ -550,18 +585,27 @@ func computeServerToolSlices(quota int, other usageLogOther) ([]usageServerToolS
 	return slicesOut, surchargeTotal
 }
 
-func buildParsedLog(row usageRawLog, userMap map[int]usageDBUser) usageParsedLog {
+func buildParsedLog(row usageRawLog, userMap map[int]usageDBUser, costMode string, channelCostRatio map[int]float64, defaultGroupRatio float64) usageParsedLog {
 	other := parseUsageLogOther(row.Other)
 	isSystemTag := row.UserId <= 0 ||
 		row.TokenName == "Model test" ||
 		row.TokenName == "AutoTitle" ||
-		other.IsSystemCost
+		other.IsSystemCost ||
+		row.CostCategory == model.LogCostCategorySystemTest ||
+		row.CostCategory == model.LogCostCategorySystemFeature
 
+	userRole := 0
 	isAdmin := false
 	if row.UserId > 0 {
-		if u, ok := userMap[row.UserId]; ok && u.Role >= common.RoleAdminUser {
-			isAdmin = true
+		if u, ok := userMap[row.UserId]; ok {
+			userRole = u.Role
+			if u.Role >= common.RoleAdminUser {
+				isAdmin = true
+			}
 		}
+	}
+	if row.CostCategory == model.LogCostCategoryInternalAdmin {
+		isAdmin = true
 	}
 
 	userKey := strconv.Itoa(row.UserId)
@@ -569,25 +613,59 @@ func buildParsedLog(row usageRawLog, userMap map[int]usageDBUser) usageParsedLog
 		userKey = usageSystemUserKey
 	}
 
-	var serverTools []usageServerToolSlice
-	var surchargeTotal int64
-	if row.Type == model.LogTypeConsume {
-		serverTools, surchargeTotal = computeServerToolSlices(row.Quota, other)
+	cat := classifyConsumeLogCategory(row.TokenName, row.UserId, userRole, row.Other, row.CostCategory)
+	cRatio := 1.0
+	if r, ok := channelCostRatio[row.ChannelId]; ok {
+		cRatio = r
 	}
-	parentQuota := int64(max(0, row.Quota)) - surchargeTotal
-	if parentQuota < 0 {
-		parentQuota = 0
+	effBase, effActual := effectiveLogCosts(row.Quota, row.BaseQuota, row.ActualCostQuota, cat, row.Other, cRatio, defaultGroupRatio)
+	pricingTotal := int64(max(0, row.Quota))
+	baseTotal := int64(max(0, effBase))
+	actualTotal := int64(max(0, effActual))
+
+	var serverTools []usageServerToolSlice
+	var pricingSurchargeTotal int64
+	var actualSurchargeTotal int64
+	if row.Type == model.LogTypeConsume {
+		serverTools, pricingSurchargeTotal = computeServerToolSlices(row.Quota, other)
+		remActual := actualTotal
+		for i := range serverTools {
+			serverTools[i].PricingQuota = serverTools[i].Quota
+			var scaledActual int64
+			if pricingTotal > 0 && serverTools[i].PricingQuota > 0 && remActual > 0 {
+				raw := int64(common.QuotaRound(float64(serverTools[i].PricingQuota) * float64(actualTotal) / float64(pricingTotal)))
+				scaledActual = min(max(int64(0), raw), remActual)
+				remActual -= scaledActual
+				actualSurchargeTotal += scaledActual
+			}
+			serverTools[i].ActualCostQuota = scaledActual
+			if costMode == usageCostModeCost {
+				serverTools[i].Quota = scaledActual
+			} else {
+				serverTools[i].Quota = serverTools[i].PricingQuota
+			}
+		}
+	}
+	parentPricing := max(int64(0), pricingTotal-pricingSurchargeTotal)
+	parentActual := max(int64(0), actualTotal-actualSurchargeTotal)
+	parentActive := parentPricing
+	if costMode == usageCostModeCost {
+		parentActive = parentActual
 	}
 
 	return usageParsedLog{
-		Log:          row,
-		Other:        other,
-		UserKey:      userKey,
-		IsSystemTag:  isSystemTag,
-		IsSystemCost: isSystemTag || isAdmin,
-		ParentAPI:    strings.TrimSpace(row.ModelName),
-		ParentQuota:  parentQuota,
-		ServerTools:  serverTools,
+		Log:                   row,
+		Other:                 other,
+		UserKey:               userKey,
+		IsSystemTag:           isSystemTag,
+		IsSystemCost:          isSystemTag || isAdmin,
+		ParentAPI:             strings.TrimSpace(row.ModelName),
+		BaseQuota:             baseTotal,
+		ActualCostQuota:       actualTotal,
+		ParentQuota:           parentActive,
+		ParentPricingQuota:    parentPricing,
+		ParentActualCostQuota: parentActual,
+		ServerTools:           serverTools,
 	}
 }
 
@@ -915,6 +993,20 @@ func computeUsageStats(c *gin.Context, now time.Time) (usageStatsResponse, map[u
 		return usageStatsResponse{}, nil, nil, nil, err
 	}
 
+	channelCostRatio := make(map[int]float64)
+	if model.DB != nil {
+		var channels []model.Channel
+		if err := model.DB.Select("id, cost_ratio").Find(&channels).Error; err == nil {
+			for i := range channels {
+				channelCostRatio[channels[i].Id] = channels[i].GetCostRatio()
+			}
+		}
+	}
+	defaultGroupRatio := ratio_setting.GetGroupRatio("default")
+	if defaultGroupRatio <= 0 {
+		defaultGroupRatio = 1.0
+	}
+
 	// Build parsed logs filtered by include_system and user_ids, while also
 	// collecting observed API metadata for schema discovery and filter_options.
 	observedAPIs := make(map[string]usageAPILogHint)
@@ -922,7 +1014,7 @@ func computeUsageStats(c *gin.Context, now time.Time) (usageStatsResponse, map[u
 	hardDeletedUsers := make(map[int]string)
 
 	for _, row := range rawLogs {
-		parsed := buildParsedLog(row, userMap)
+		parsed := buildParsedLog(row, userMap, params.CostMode, channelCostRatio, defaultGroupRatio)
 		if !params.IncludeSystem && parsed.IsSystemCost {
 			continue
 		}
@@ -1058,6 +1150,15 @@ func computeUsageStats(c *gin.Context, now time.Time) (usageStatsResponse, map[u
 
 	// Aggregation maps.
 	var summary usageSummary
+	var (
+		summaryPricingQuota            int64
+		summaryActualCostQuota         int64
+		summaryBaseCostQuota           int64
+		summaryPaidUsedQuota           int64
+		summaryGiftUsedQuota           int64
+		summaryBusinessActualCostQuota int64
+		summaryInternalActualCostQuota int64
+	)
 	apiTotals := make(map[string]*usageBucketAgg, len(schemas))
 	apiBuckets := make(map[string]map[string]*usageBucketAgg, len(schemas))
 	for apiID := range schemas {
@@ -1135,6 +1236,8 @@ func computeUsageStats(c *gin.Context, now time.Time) (usageStatsResponse, map[u
 
 		// LogTypeConsume
 		var logTotalQuota int64
+		var logPricingQuota int64
+		var logActualCostQuota int64
 		if includeParent && parentAPI != "" {
 			schema := schemas[parentAPI]
 			tot := apiTotals[parentAPI]
@@ -1152,7 +1255,15 @@ func computeUsageStats(c *gin.Context, now time.Time) (usageStatsResponse, map[u
 			tot.Quota += p.ParentQuota
 			bAgg.Quota += p.ParentQuota
 			cAgg.Quota += p.ParentQuota
+			tot.PricingQuota += p.ParentPricingQuota
+			bAgg.PricingQuota += p.ParentPricingQuota
+			cAgg.PricingQuota += p.ParentPricingQuota
+			tot.ActualCostQuota += p.ParentActualCostQuota
+			bAgg.ActualCostQuota += p.ParentActualCostQuota
+			cAgg.ActualCostQuota += p.ParentActualCostQuota
 			logTotalQuota += p.ParentQuota
+			logPricingQuota += p.ParentPricingQuota
+			logActualCostQuota += p.ParentActualCostQuota
 
 			if schema.BillingUnitType == "token" {
 				hit, miss, write, out, reason := computeLogTokens(p.Log, p.Other)
@@ -1213,12 +1324,38 @@ func computeUsageStats(c *gin.Context, now time.Time) (usageStatsResponse, map[u
 			tot.Quota += st.Quota
 			bAgg.Quota += st.Quota
 			cAgg.Quota += st.Quota
+			tot.PricingQuota += st.PricingQuota
+			bAgg.PricingQuota += st.PricingQuota
+			cAgg.PricingQuota += st.PricingQuota
+			tot.ActualCostQuota += st.ActualCostQuota
+			bAgg.ActualCostQuota += st.ActualCostQuota
+			cAgg.ActualCostQuota += st.ActualCostQuota
 
 			logTotalQuota += st.Quota
+			logPricingQuota += st.PricingQuota
+			logActualCostQuota += st.ActualCostQuota
 			serverToolCallsForLog += st.Count
 		}
 
 		summary.TotalQuota += logTotalQuota
+		summaryPricingQuota += logPricingQuota
+		summaryActualCostQuota += logActualCostQuota
+		if p.IsSystemCost {
+			summaryInternalActualCostQuota += logActualCostQuota
+		} else {
+			summaryBusinessActualCostQuota += logActualCostQuota
+		}
+		fullLogPricing := int64(max(0, p.Log.Quota))
+		if !hasAPIFilter || fullLogPricing == 0 || logPricingQuota == fullLogPricing {
+			summaryBaseCostQuota += p.BaseQuota
+			summaryPaidUsedQuota += int64(max(0, p.Log.PaidQuotaUsed))
+			summaryGiftUsedQuota += int64(max(0, p.Log.GiftQuotaUsed))
+		} else if logPricingQuota > 0 {
+			ratio := float64(logPricingQuota) / float64(fullLogPricing)
+			summaryBaseCostQuota += int64(common.QuotaRound(float64(p.BaseQuota) * ratio))
+			summaryPaidUsedQuota += int64(common.QuotaRound(float64(max(0, p.Log.PaidQuotaUsed)) * ratio))
+			summaryGiftUsedQuota += int64(common.QuotaRound(float64(max(0, p.Log.GiftQuotaUsed)) * ratio))
+		}
 		addUserBucketQuota(p.UserKey, bucket, logTotalQuota)
 
 		if onlyServerTools {
@@ -1232,6 +1369,15 @@ func computeUsageStats(c *gin.Context, now time.Time) (usageStatsResponse, map[u
 
 	summary.TotalCostCNY = toCNY(float64(summary.TotalQuota))
 	summary.TotalCostCNYExact = toCNYExact(float64(summary.TotalQuota))
+	summary.PricingTotalCNY = toCNY(float64(summaryPricingQuota))
+	summary.PricingTotalCNYExact = toCNYExact(float64(summaryPricingQuota))
+	summary.ActualCostTotalCNY = toCNY(float64(summaryActualCostQuota))
+	summary.ActualCostTotalCNYExact = toCNYExact(float64(summaryActualCostQuota))
+	summary.BaseCostTotalCNY = toCNY(float64(summaryBaseCostQuota))
+	summary.PaidUsedCNY = toCNY(float64(summaryPaidUsedQuota))
+	summary.GiftUsedCNY = toCNY(float64(summaryGiftUsedQuota))
+	summary.BusinessActualCostCNY = toCNY(float64(summaryBusinessActualCostQuota))
+	summary.InternalActualCostCNY = toCNY(float64(summaryInternalActualCostQuota))
 	summary.TotalTokens = summary.InputCacheHitTokens + summary.InputCacheMissTokens + summary.OutputTokens
 	if summary.TotalCalls+summary.FailedCalls > 0 {
 		sr := float64(summary.TotalCalls) / float64(summary.TotalCalls+summary.FailedCalls)
@@ -1368,6 +1514,7 @@ func computeUsageStats(c *gin.Context, now time.Time) (usageStatsResponse, map[u
 			EndDate:       params.EndDate.Format("2006-01-02"),
 			Granularity:   params.Granularity,
 			IncludeSystem: params.IncludeSystem,
+			CostMode:      params.CostMode,
 			Currency:      "CNY",
 		},
 		Summary: summary,
@@ -1634,7 +1781,7 @@ func GetLiteUsageStats(c *gin.Context) {
 // ExportLiteUsageStats 导出 Lite Admin API 用量统计 CSV（仅管理员）。
 func ExportLiteUsageStats(c *gin.Context) {
 	now := time.Now()
-	_, csvGroups, schemas, userIdentities, err := computeUsageStats(c, now)
+	resp, csvGroups, schemas, userIdentities, err := computeUsageStats(c, now)
 	if err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
@@ -1677,10 +1824,17 @@ func ExportLiteUsageStats(c *gin.Context) {
 		"副计量数值",
 		"副计量单位",
 		"消费金额(CNY)",
+		"计费口径",
+		"上游实际成本(CNY)",
 	}
 	if err := writer.Write(header); err != nil {
 		common.ApiError(c, err)
 		return
+	}
+
+	costModeLabel := "平台售价"
+	if resp.Meta.CostMode == usageCostModeCost {
+		costModeLabel = "上游成本"
 	}
 
 	for _, k := range keys {
@@ -1720,7 +1874,9 @@ func ExportLiteUsageStats(c *gin.Context) {
 			strconv.FormatInt(totalTokens, 10),
 			secValStr,
 			sanitizeCSVCell(secUnitStr),
-			fmt.Sprintf("%.6f", toCNYExact(float64(agg.Quota))),
+			fmt.Sprintf("%.6f", toCNYExact(float64(agg.PricingQuota))),
+			sanitizeCSVCell(costModeLabel),
+			fmt.Sprintf("%.6f", toCNYExact(float64(agg.ActualCostQuota))),
 		}
 		if err := writer.Write(row); err != nil {
 			common.ApiError(c, err)

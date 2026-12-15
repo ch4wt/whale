@@ -187,11 +187,24 @@ func askUpstreamTitle(c *gin.Context, question, answer string) string {
 	}
 
 	userId := c.GetInt("id")
+	baseQuota := quota
+	actualCostQuota := model.ComputeActualCostQuota(baseQuota, channel.GetCostRatio())
+	paidUsed, giftUsed := 0, 0
+	costCategory := model.LogCostCategorySystemFeature
 	if AutoTitleChargeUser && userId > 0 && quota > 0 {
-		if err := model.DecreaseUserQuota(userId, quota, true); err != nil {
+		deduction, err := model.ConsumeWalletQuotaForce(userId, quota)
+		if err != nil {
 			logger.LogError(c, common.LogText("failed to decrease user quota for auto title: %s", err.Error()))
 		} else {
+			paidUsed = deduction.PaidDeducted
+			giftUsed = deduction.GiftDeducted
 			model.UpdateUserUsedQuotaAndRequestCount(userId, quota)
+			role := c.GetInt("role")
+			if role >= common.RoleAdminUser || (role == 0 && model.IsAdmin(userId)) {
+				costCategory = model.LogCostCategoryInternalAdmin
+			} else {
+				costCategory = model.LogCostCategoryBusiness
+			}
 		}
 	}
 
@@ -202,6 +215,12 @@ func askUpstreamTitle(c *gin.Context, question, answer string) string {
 		ModelName:        modelName,
 		TokenName:        autoTitleTokenName,
 		Quota:            quota,
+		BaseQuota:        baseQuota,
+		ActualCostQuota:  actualCostQuota,
+		CostRatioApplied: true,
+		PaidQuotaUsed:    paidUsed,
+		GiftQuotaUsed:    giftUsed,
+		CostCategory:     costCategory,
 		Content:          []*common.Message{common.NewMessage("AutoTitle")},
 		TokenId:          c.GetInt("token_id"),
 		UseTimeSeconds:   int(time.Since(startTime).Seconds()),

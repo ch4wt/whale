@@ -79,6 +79,7 @@ func (b *nativeRouteBilling) Reserve(quota int) error {
 // ReserveBeforeSubmit holds nothing: this fixture charges in Reserve once the
 // upstream has accepted.
 func (*nativeRouteBilling) ReserveBeforeSubmit(int) error { return nil }
+func (*nativeRouteBilling) WalletBreakdown() (int, int)   { return 0, 0 }
 
 func TestKlingNativeRouteSubmitPollSettleAndQuery(t *testing.T) {
 	gin.SetMode(gin.TestMode)

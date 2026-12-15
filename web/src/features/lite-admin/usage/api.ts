@@ -37,6 +37,7 @@ export function buildUsageApiQueryParams(
     params.set('user_ids', filters.user_ids.join(','))
   }
   params.set('include_system', filters.include_system ? 'true' : 'false')
+  params.set('cost_mode', filters.cost_mode)
   return params
 }
 

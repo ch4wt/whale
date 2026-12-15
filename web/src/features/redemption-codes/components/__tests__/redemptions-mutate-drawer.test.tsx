@@ -380,4 +380,50 @@ describe('redemption drawer', () => {
     expect(updates[0]?.id).toBe(2)
     expect(updates[0]?.quota).toBe(1000001)
   })
+
+  test('loads and submits mixed redemption fund_type, paid_amount_cny, and gift_expire_days', async () => {
+    const mixedRedemption: Redemption = {
+      ...redemption(5, 50_000_000),
+      fund_type: 'mixed',
+      paid_amount_cny: 60,
+      gift_expire_days: 30,
+    }
+    const updates: Array<Record<string, unknown>> = []
+    apiClient.get = async () => ({
+      data: { success: true, data: mixedRedemption },
+    })
+    apiClient.put = async (_url, data) => {
+      updates.push(data as Record<string, unknown>)
+      return { data: { success: true, data: mixedRedemption } }
+    }
+
+    await renderDrawer(mixedRedemption, {
+      quotaDisplayType: 'CNY',
+      usdExchangeRate: 1,
+    })
+    await waitForLoadedForm()
+
+    const paidInput = getControlByLabel(
+      'Paid Amount (CNY)' as 'Name'
+    ) as HTMLInputElement
+    const expireInput = getControlByLabel(
+      'Gift Expiration Days' as 'Name'
+    ) as HTMLInputElement
+    expect(paidInput.value).toBe('60')
+    expect(expireInput.value).toBe('30')
+
+    changeInput(paidInput, '70')
+    changeInput(expireInput, '14')
+    submitForm()
+
+    await waitFor(() => expect(updates).toHaveLength(1))
+    expect(updates[0]).toEqual(
+      expect.objectContaining({
+        id: 5,
+        fund_type: 'mixed',
+        paid_amount_cny: 70,
+        gift_expire_days: 14,
+      })
+    )
+  })
 })

@@ -22,6 +22,9 @@ import { z } from 'zod'
 // Redemption Schema & Types
 // ============================================================================
 
+export const REDEMPTION_FUND_TYPE_VALUES = ['paid', 'mixed', 'gift'] as const
+export type RedemptionFundType = (typeof REDEMPTION_FUND_TYPE_VALUES)[number]
+
 export const redemptionSchema = z.object({
   id: z.number(),
   user_id: z.number(),
@@ -33,6 +36,9 @@ export const redemptionSchema = z.object({
   redeemed_time: z.number(),
   expired_time: z.number(), // 0 for never expires
   used_user_id: z.number(),
+  fund_type: z.enum(REDEMPTION_FUND_TYPE_VALUES).optional(),
+  paid_amount_cny: z.number().optional(),
+  gift_expire_days: z.number().optional(),
 })
 
 export type Redemption = z.infer<typeof redemptionSchema>
@@ -77,6 +83,9 @@ export interface RedemptionFormData {
   expired_time: number
   count?: number // Only for create
   status?: number // Only for status update
+  fund_type?: RedemptionFundType
+  paid_amount_cny?: number
+  gift_expire_days?: number
 }
 
 // ============================================================================

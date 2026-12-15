@@ -122,10 +122,18 @@ func ChargeViolationFeeIfNeeded(ctx *gin.Context, relayInfo *relaycommon.RelayIn
 		return false
 	}
 
+	paidBefore, giftBefore := relayInfo.WalletPaidUsed, relayInfo.WalletGiftUsed
 	if err := PostConsumeQuota(relayInfo, feeQuota, 0, true); err != nil {
 		logger.LogError(ctx, common.LogText("failed to charge violation fee: %s", err.Error()))
 		return false
 	}
+	paidUsed := max(relayInfo.WalletPaidUsed-paidBefore, 0)
+	giftUsed := max(relayInfo.WalletGiftUsed-giftBefore, 0)
+	if relayInfo.BillingSource == BillingSourceSubscription {
+		paidUsed, giftUsed = 0, 0
+	}
+	baseQuota := calcViolationFeeQuota(settings.ViolationDeductionAmount, 1.0)
+	actualCostQuota := ComputeChannelActualCostQuota(relayInfo.ChannelId, baseQuota)
 
 	model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, feeQuota)
 	model.UpdateChannelUsedQuota(relayInfo.ChannelId, feeQuota)
@@ -148,16 +156,21 @@ func ChargeViolationFeeIfNeeded(ctx *gin.Context, relayInfo *relaycommon.RelayIn
 	})
 
 	model.RecordConsumeLog(ctx, relayInfo.UserId, model.RecordConsumeLogParams{
-		ChannelId:      relayInfo.ChannelId,
-		ModelName:      relayInfo.OriginModelName,
-		TokenName:      tokenName,
-		Quota:          feeQuota,
-		Content:        []*common.Message{common.NewMessage("Violation fee charged")},
-		TokenId:        relayInfo.TokenId,
-		UseTimeSeconds: int(useTimeSeconds),
-		IsStream:       relayInfo.IsStream,
-		Group:          relayInfo.UsingGroup,
-		Other:          other,
+		ChannelId:        relayInfo.ChannelId,
+		ModelName:        relayInfo.OriginModelName,
+		TokenName:        tokenName,
+		Quota:            feeQuota,
+		BaseQuota:        baseQuota,
+		ActualCostQuota:  actualCostQuota,
+		CostRatioApplied: true,
+		PaidQuotaUsed:    paidUsed,
+		GiftQuotaUsed:    giftUsed,
+		Content:          []*common.Message{common.NewMessage("Violation fee charged")},
+		TokenId:          relayInfo.TokenId,
+		UseTimeSeconds:   int(useTimeSeconds),
+		IsStream:         relayInfo.IsStream,
+		Group:            relayInfo.UsingGroup,
+		Other:            other,
 	})
 
 	return true

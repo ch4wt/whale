@@ -96,16 +96,24 @@ func AddRedemption(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	if err := redemption.NormalizeAndValidateFund(); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	var keys []string
-	for i := 0; i < redemption.Count; i++ {
+	for i := range redemption.Count {
+		_ = i
 		key := common.GetUUID()
 		cleanRedemption := model.Redemption{
-			UserId:      c.GetInt("id"),
-			Name:        redemption.Name,
-			Key:         key,
-			CreatedTime: common.GetTimestamp(),
-			Quota:       redemption.Quota,
-			ExpiredTime: redemption.ExpiredTime,
+			UserId:         c.GetInt("id"),
+			Name:           redemption.Name,
+			Key:            key,
+			CreatedTime:    common.GetTimestamp(),
+			Quota:          redemption.Quota,
+			ExpiredTime:    redemption.ExpiredTime,
+			FundType:       redemption.FundType,
+			PaidAmountCNY:  redemption.PaidAmountCNY,
+			GiftExpireDays: redemption.GiftExpireDays,
 		}
 		err = cleanRedemption.Insert()
 		if err != nil {
@@ -116,9 +124,12 @@ func AddRedemption(c *gin.Context) {
 		keys = append(keys, key)
 	}
 	recordManageAudit(c, "redemption.create", map[string]any{
-		"name":  redemption.Name,
-		"count": redemption.Count,
-		"quota": logger.FormatQuota(redemption.Quota),
+		"name":             redemption.Name,
+		"count":            redemption.Count,
+		"quota":            logger.FormatQuota(redemption.Quota),
+		"fund_type":        redemption.FundType,
+		"paid_amount_cny":  redemption.PaidAmountCNY,
+		"gift_expire_days": redemption.GiftExpireDays,
 	})
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
@@ -172,6 +183,17 @@ func UpdateRedemption(c *gin.Context) {
 		cleanRedemption.Name = redemption.Name
 		cleanRedemption.Quota = redemption.Quota
 		cleanRedemption.ExpiredTime = redemption.ExpiredTime
+		if redemption.FundType != "" {
+			cleanRedemption.FundType = redemption.FundType
+			cleanRedemption.PaidAmountCNY = redemption.PaidAmountCNY
+			cleanRedemption.GiftExpireDays = redemption.GiftExpireDays
+		} else if cleanRedemption.FundType == "" {
+			cleanRedemption.FundType = model.RedemptionFundTypePaid
+		}
+		if err := cleanRedemption.NormalizeAndValidateFund(); err != nil {
+			common.ApiError(c, err)
+			return
+		}
 	}
 	if statusOnly != "" {
 		cleanRedemption.Status = redemption.Status

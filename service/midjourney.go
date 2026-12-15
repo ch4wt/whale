@@ -56,6 +56,11 @@ func PrepareMidjourneyTaskBilling(relayInfo *relaycommon.RelayInfo, task *model.
 	if relayInfo.ChannelMeta != nil && relayInfo.ChannelId > 0 {
 		task.BillingChannelId = relayInfo.ChannelId
 	}
+	if relayInfo.PriceData.GroupRatioInfo.GroupRatio > 0 {
+		task.BaseQuota = common.QuotaRound(float64(quota) / relayInfo.PriceData.GroupRatioInfo.GroupRatio)
+	} else {
+		task.BaseQuota = common.QuotaFromFloat(relayInfo.PriceData.ModelPrice * common.QuotaPerUnit)
+	}
 	return true, nil
 }
 
@@ -76,6 +81,8 @@ func SettleMidjourneyTaskBilling(relayInfo *relaycommon.RelayInfo, task *model.M
 		task.Quota = 0
 		task.TokenId = 0
 		task.BillingChannelId = 0
+		task.WalletSplit = ""
+		task.BaseQuota = 0
 		if updateErr := task.UpdateBillingState(); updateErr != nil {
 			return false, errors.Join(billingErr, fmt.Errorf("clear Midjourney billing state: %w", updateErr))
 		}
@@ -85,6 +92,9 @@ func SettleMidjourneyTaskBilling(relayInfo *relaycommon.RelayInfo, task *model.M
 	task.TokenId = 0
 	if result.TokenApplied {
 		task.TokenId = relayInfo.TokenId
+	}
+	if splitBytes, err := common.Marshal(result.Deduction); err == nil {
+		task.WalletSplit = string(splitBytes)
 	}
 	if updateErr := task.UpdateBillingState(); updateErr != nil {
 		return true, errors.Join(billingErr, fmt.Errorf("update Midjourney billing state: %w", updateErr))
@@ -99,7 +109,17 @@ func RefundMidjourneyQuota(ctx context.Context, task *model.Midjourney, reason s
 		return true
 	}
 
-	if err := model.IncreaseUserQuota(task.UserId, quota, false); err != nil {
+	var ledger model.WalletDeduction
+	if task.WalletSplit != "" {
+		if err := common.Unmarshal([]byte(task.WalletSplit), &ledger); err != nil {
+			ledger = model.WalletDeduction{PaidDeducted: quota}
+		}
+	} else {
+		// Legacy Midjourney tasks created before dual-wallet tracking.
+		ledger = model.WalletDeduction{PaidDeducted: quota}
+	}
+	paidRef, giftRef, _, err := model.RefundWalletQuota(task.UserId, quota, &ledger)
+	if err != nil {
 		logger.LogWarn(ctx, common.LogText("failed to refund Midjourney user quota, task %s: %s", task.MjId, err.Error()))
 		return false
 	}
@@ -114,22 +134,36 @@ func RefundMidjourneyQuota(ctx context.Context, task *model.Midjourney, reason s
 	}
 
 	billingChannelId := task.GetBillingChannelId()
+	baseQuota := task.BaseQuota
+	if baseQuota <= 0 {
+		baseQuota = quota
+	}
+	actualCostQuota := ComputeChannelActualCostQuota(billingChannelId, baseQuota)
+
 	model.UpdateUserUsedQuota(task.UserId, -quota)
 	model.UpdateChannelUsedQuota(billingChannelId, -quota)
 	other := model.NewLogOther()
 	other.SetPublic("task_id", task.MjId)
 	other.SetPublic("reason", reason)
 	model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{
-		UserId:    task.UserId,
-		LogType:   model.LogTypeRefund,
-		ChannelId: billingChannelId,
-		ModelName: CovertMjpActionToModelName(task.Action),
-		Quota:     quota,
-		TokenId:   task.TokenId,
-		Other:     other,
+		UserId:           task.UserId,
+		LogType:          model.LogTypeRefund,
+		ChannelId:        billingChannelId,
+		ModelName:        CovertMjpActionToModelName(task.Action),
+		Quota:            quota,
+		BaseQuota:        baseQuota,
+		ActualCostQuota:  actualCostQuota,
+		CostRatioApplied: true,
+		PaidQuotaUsed:    paidRef,
+		GiftQuotaUsed:    giftRef,
+		TokenId:          task.TokenId,
+		Other:            other,
 	})
 
 	task.Quota = 0
+	if splitBytes, err := common.Marshal(ledger); err == nil {
+		task.WalletSplit = string(splitBytes)
+	}
 	if err := task.UpdateBillingState(); err != nil {
 		logger.LogError(ctx, common.LogText("Midjourney refund succeeded but clearing the quota failed, task %s: %s", task.MjId, err.Error()))
 	}

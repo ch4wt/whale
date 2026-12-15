@@ -50,6 +50,7 @@ import { cn } from '@/lib/utils'
 import { LITE_ADMIN_TONAL_CARD_CLASS } from '../surface'
 import type {
   ApiFilterOption,
+  UsageCostMode,
   UsageFilterOptions,
   UsageMeta,
   UsageRange,
@@ -273,7 +274,16 @@ export function UsageFilterBar(props: UsageFilterBarProps) {
     props.filters.range !== '30d' ||
     props.filters.api_ids.length > 0 ||
     props.filters.user_ids.length > 0 ||
-    props.filters.include_system
+    props.filters.include_system ||
+    props.filters.cost_mode !== 'pricing'
+
+  const handleCostModeChange = (nextMode: UsageCostMode) => {
+    if (props.filters.cost_mode === nextMode) return
+    props.onChange({
+      ...props.filters,
+      cost_mode: nextMode,
+    })
+  }
 
   const customButtonLabel =
     props.filters.range === 'custom' &&
@@ -652,6 +662,39 @@ export function UsageFilterBar(props: UsageFilterBarProps) {
             </PopoverContent>
           </Popover>
 
+          <div
+            role='group'
+            aria-label='金额统计口径'
+            className='inline-flex rounded-xl bg-[#E7EBF2] p-1 dark:bg-white/10'
+          >
+            <button
+              type='button'
+              aria-pressed={props.filters.cost_mode === 'pricing'}
+              onClick={() => handleCostModeChange('pricing')}
+              className={cn(
+                'rounded-lg px-3 py-1.5 text-[12.5px] font-medium transition-all',
+                props.filters.cost_mode === 'pricing'
+                  ? 'bg-white font-semibold text-[#0F172A] shadow-2xs dark:bg-[#2B303C] dark:text-white'
+                  : 'text-[#475569] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-white'
+              )}
+            >
+              平台售价口径（向用户计费）
+            </button>
+            <button
+              type='button'
+              aria-pressed={props.filters.cost_mode === 'cost'}
+              onClick={() => handleCostModeChange('cost')}
+              className={cn(
+                'rounded-lg px-3 py-1.5 text-[12.5px] font-medium transition-all',
+                props.filters.cost_mode === 'cost'
+                  ? 'bg-white font-semibold text-[#0F172A] shadow-2xs dark:bg-[#2B303C] dark:text-white'
+                  : 'text-[#475569] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-white'
+              )}
+            >
+              上游成本口径（真实对账）
+            </button>
+          </div>
+
           <div className='flex items-center gap-2 px-1'>
             <Switch
               id='usage-include-system'
@@ -678,8 +721,8 @@ export function UsageFilterBar(props: UsageFilterBarProps) {
               >
                 <Info className='size-4' aria-hidden='true' />
               </TooltipTrigger>
-              <TooltipContent className='max-w-72 text-[13px] leading-relaxed'>
-                关闭时为业务营收口径，仅统计普通用户调用；开启后为上游对账口径，同时计入管理员测试与系统内部调用。
+              <TooltipContent className='max-w-76 text-[13px] leading-relaxed'>
+                关闭时仅统计普通用户调用；开启后同时计入管理员内部调用、渠道测速与系统自动标题等内部调用。可配合左侧「平台售价 / 上游成本」口径独立切换。
               </TooltipContent>
             </Tooltip>
           </div>

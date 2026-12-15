@@ -64,6 +64,11 @@ type Log struct {
 	TokenName         string `json:"token_name" gorm:"index;default:''"`
 	ModelName         string `json:"model_name" gorm:"index;index:index_username_model_name,priority:1;index:idx_type_created_at_model,priority:3;default:''"`
 	Quota             int    `json:"quota" gorm:"default:0"`
+	BaseQuota         int    `json:"base_quota" gorm:"type:bigint;not null;default:0"`
+	ActualCostQuota   int    `json:"actual_cost_quota" gorm:"type:bigint;not null;default:0"`
+	PaidQuotaUsed     int    `json:"paid_quota_used" gorm:"type:bigint;not null;default:0"`
+	GiftQuotaUsed     int    `json:"gift_quota_used" gorm:"type:bigint;not null;default:0"`
+	CostCategory      string `json:"cost_category" gorm:"type:varchar(32);not null;default:'';index"`
 	PromptTokens      int    `json:"prompt_tokens" gorm:"default:0"`
 	CompletionTokens  int    `json:"completion_tokens" gorm:"default:0"`
 	UseTime           int    `json:"use_time" gorm:"default:0"`
@@ -89,6 +94,52 @@ const (
 	LogTypeRefund  = 6
 	LogTypeLogin   = 7
 )
+
+const (
+	LogCostCategoryBusiness      = "business"
+	LogCostCategoryInternalAdmin = "internal_admin"
+	LogCostCategorySystemTest    = "system_test"
+	LogCostCategorySystemFeature = "system_feature"
+)
+
+func resolveLogCostCategory(c *gin.Context, userId int, tokenName string, explicit string) string {
+	if explicit != "" {
+		return explicit
+	}
+	if tokenName == "Model test" {
+		return LogCostCategorySystemTest
+	}
+	if tokenName == "AutoTitle" || userId <= 0 {
+		return LogCostCategorySystemFeature
+	}
+	if c != nil {
+		if role := c.GetInt("role"); role > 0 {
+			if role >= common.RoleAdminUser {
+				return LogCostCategoryInternalAdmin
+			}
+			return LogCostCategoryBusiness
+		}
+	}
+	if IsAdmin(userId) {
+		return LogCostCategoryInternalAdmin
+	}
+	return LogCostCategoryBusiness
+}
+
+func resolveLogActualCostQuota(channelId int, baseQuota int, actualCostQuota int, costRatioApplied bool) int {
+	if costRatioApplied || actualCostQuota != 0 || baseQuota == 0 {
+		return actualCostQuota
+	}
+	if channelId > 0 {
+		if ch, err := CacheGetChannel(channelId); err == nil && ch != nil {
+			return ComputeActualCostQuota(baseQuota, ch.GetCostRatio())
+		}
+		if ch, err := GetChannelById(channelId, false); err == nil && ch != nil {
+			return ComputeActualCostQuota(baseQuota, ch.GetCostRatio())
+		}
+	}
+	return baseQuota
+}
 
 func ensureLogRequestId(log *Log) {
 	if log != nil && log.RequestId == "" {
@@ -328,6 +379,12 @@ type RecordConsumeLogParams struct {
 	ModelName        string            `json:"model_name"`
 	TokenName        string            `json:"token_name"`
 	Quota            int               `json:"quota"`
+	BaseQuota        int               `json:"base_quota"`
+	ActualCostQuota  int               `json:"actual_cost_quota"`
+	CostRatioApplied bool              `json:"-"`
+	PaidQuotaUsed    int               `json:"paid_quota_used"`
+	GiftQuotaUsed    int               `json:"gift_quota_used"`
+	CostCategory     string            `json:"cost_category"`
 	Content          []*common.Message `json:"content"`
 	TokenId          int               `json:"token_id"`
 	UseTimeSeconds   int               `json:"use_time_seconds"`
@@ -355,6 +412,8 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 			needRecordIp = true
 		}
 	}
+	costCategory := resolveLogCostCategory(c, userId, params.TokenName, params.CostCategory)
+	actualCostQuota := resolveLogActualCostQuota(params.ChannelId, params.BaseQuota, params.ActualCostQuota, params.CostRatioApplied)
 	log := &Log{
 		UserId:           userId,
 		Username:         username,
@@ -366,6 +425,11 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 		TokenName:        params.TokenName,
 		ModelName:        params.ModelName,
 		Quota:            params.Quota,
+		BaseQuota:        params.BaseQuota,
+		ActualCostQuota:  actualCostQuota,
+		PaidQuotaUsed:    params.PaidQuotaUsed,
+		GiftQuotaUsed:    params.GiftQuotaUsed,
+		CostCategory:     costCategory,
 		ChannelId:        params.ChannelId,
 		TokenId:          params.TokenId,
 		UseTime:          params.UseTimeSeconds,
@@ -411,16 +475,22 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 }
 
 type RecordTaskBillingLogParams struct {
-	UserId    int
-	LogType   int
-	Content   []*common.Message
-	ChannelId int
-	ModelName string
-	Quota     int
-	TokenId   int
-	Group     string
-	Other     *LogOther
-	NodeName  string // 任务发起节点；为空时回退当前节点
+	UserId           int
+	LogType          int
+	Content          []*common.Message
+	ChannelId        int
+	ModelName        string
+	Quota            int
+	BaseQuota        int
+	ActualCostQuota  int
+	CostRatioApplied bool
+	PaidQuotaUsed    int
+	GiftQuotaUsed    int
+	CostCategory     string
+	TokenId          int
+	Group            string
+	Other            *LogOther
+	NodeName         string // 任务发起节点；为空时回退当前节点
 }
 
 func RecordTaskBillingLog(params RecordTaskBillingLogParams) {
@@ -436,19 +506,29 @@ func RecordTaskBillingLog(params RecordTaskBillingLogParams) {
 	}
 	createdAt := common.GetTimestamp()
 	other := params.Other
+	costCategory := params.CostCategory
+	if costCategory == "" && (params.LogType == LogTypeConsume || params.LogType == LogTypeRefund) {
+		costCategory = resolveLogCostCategory(nil, params.UserId, tokenName, "")
+	}
+	actualCostQuota := resolveLogActualCostQuota(params.ChannelId, params.BaseQuota, params.ActualCostQuota, params.CostRatioApplied)
 	log := &Log{
-		UserId:    params.UserId,
-		Username:  username,
-		CreatedAt: createdAt,
-		Type:      params.LogType,
-		Content:   other.setContent(params.Content),
-		TokenName: tokenName,
-		ModelName: params.ModelName,
-		Quota:     params.Quota,
-		ChannelId: params.ChannelId,
-		TokenId:   params.TokenId,
-		Group:     params.Group,
-		Other:     other.JSONString(),
+		UserId:          params.UserId,
+		Username:        username,
+		CreatedAt:       createdAt,
+		Type:            params.LogType,
+		Content:         other.setContent(params.Content),
+		TokenName:       tokenName,
+		ModelName:       params.ModelName,
+		Quota:           params.Quota,
+		BaseQuota:       params.BaseQuota,
+		ActualCostQuota: actualCostQuota,
+		PaidQuotaUsed:   params.PaidQuotaUsed,
+		GiftQuotaUsed:   params.GiftQuotaUsed,
+		CostCategory:    costCategory,
+		ChannelId:       params.ChannelId,
+		TokenId:         params.TokenId,
+		Group:           params.Group,
+		Other:           other.JSONString(),
 	}
 	err := createLog(log)
 	if err != nil {

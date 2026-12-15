@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { UsageRange, UsageStatsFilters } from './types'
+import type { UsageCostMode, UsageRange, UsageStatsFilters } from './types'
 
 export const DEFAULT_USAGE_FILTERS: UsageStatsFilters = {
   range: '30d',
@@ -25,6 +25,7 @@ export const DEFAULT_USAGE_FILTERS: UsageStatsFilters = {
   api_ids: [],
   user_ids: [],
   include_system: false,
+  cost_mode: 'pricing',
 }
 
 const VALID_RANGES = new Set<UsageRange>([
@@ -44,6 +45,7 @@ const USAGE_PARAM_KEYS = [
   'api_ids',
   'user_ids',
   'include_system',
+  'cost_mode',
 ] as const
 
 function parseCommaList(raw: string | null): string[] {
@@ -70,6 +72,8 @@ export function parseUsageFiltersFromSearch(search: string): UsageStatsFilters {
   const rawRange = params.get('range') as UsageRange | null
   const range: UsageRange =
     rawRange && VALID_RANGES.has(rawRange) ? rawRange : '30d'
+  const costMode: UsageCostMode =
+    params.get('cost_mode') === 'cost' ? 'cost' : 'pricing'
 
   return {
     range,
@@ -78,6 +82,7 @@ export function parseUsageFiltersFromSearch(search: string): UsageStatsFilters {
     api_ids: parseCommaList(params.get('api_ids')),
     user_ids: parseCommaList(params.get('user_ids')),
     include_system: params.get('include_system') === 'true',
+    cost_mode: costMode,
   }
 }
 
@@ -105,6 +110,9 @@ export function buildUsageSearchParams(
   }
   if (filters.include_system) {
     params.set('include_system', 'true')
+  }
+  if (filters.cost_mode === 'cost') {
+    params.set('cost_mode', 'cost')
   }
   return params
 }

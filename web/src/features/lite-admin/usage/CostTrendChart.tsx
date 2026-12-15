@@ -36,7 +36,7 @@ import {
   LITE_ADMIN_CHART_GRID_STROKE,
   LITE_ADMIN_TONAL_CARD_CLASS,
 } from '../surface'
-import type { CostSeriesItem, CostTrend } from './types'
+import type { CostSeriesItem, CostTrend, UsageCostMode } from './types'
 
 const SERIES_PALETTE = [
   '#2563EB',
@@ -143,6 +143,7 @@ export function CostTrendTooltip(props: CostTrendTooltipProps) {
 type CostTrendChartProps = {
   costTrend: CostTrend
   totalCostCny: number
+  costMode?: UsageCostMode
 }
 
 export function CostTrendChart(props: CostTrendChartProps) {
@@ -170,7 +171,9 @@ export function CostTrendChart(props: CostTrendChartProps) {
       <CardHeader className='flex flex-row flex-wrap items-center justify-between gap-3 px-6 pb-0'>
         <div className='flex items-baseline gap-2.5'>
           <CardTitle className='text-[15px] font-semibold text-[#334155] dark:text-slate-200'>
-            消费金额（CNY）
+            {props.costMode === 'cost'
+              ? '上游真实成本（CNY）'
+              : '消费金额（平台售价 · CNY）'}
           </CardTitle>
           <span className='text-2xl font-bold tracking-tight text-[#0F172A] tabular-nums dark:text-white'>
             ¥{props.totalCostCny.toFixed(2)}
