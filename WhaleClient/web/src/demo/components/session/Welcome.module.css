@@ -50,6 +50,14 @@
     padding: 0 16px env(safe-area-inset-bottom);
   }
 
+  .welcome.iosWelcome {
+    padding: 0 16px max(12px, env(safe-area-inset-bottom));
+  }
+
+  .welcome.keyboardOpen {
+    padding-bottom: 8px;
+  }
+
   .greeting {
     flex-shrink: 0;
     margin: auto 0;

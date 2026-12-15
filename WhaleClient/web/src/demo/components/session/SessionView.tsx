@@ -1,6 +1,6 @@
 import clsx from 'clsx'
 import { useEffect } from 'react'
-import { useIsMobile } from '../../app/viewport.js'
+import { useIOSViewport, useIsMobile } from '../../app/viewport.js'
 import {
   exitShareMode,
   SessionShareTrigger,
@@ -26,6 +26,8 @@ export const SessionView = ({
 }) => {
   const t = useTranslate()
   const isMobile = useIsMobile()
+  const { isIOS, isKeyboardOpen } = useIOSViewport()
+  const hideCaveat = isIOS && isKeyboardOpen
   const shareActive = useConvShareStore(
     (state) => state.active && state.sessionId === session.id
   )
@@ -55,9 +57,15 @@ export const SessionView = ({
           shareActive ? (
             <ShareActionBar session={session} />
           ) : (
-            <div className={styles.inputContainer}>
+            <div
+              className={clsx(
+                styles.inputContainer,
+                isIOS && styles.iosInputContainer,
+                isIOS && isKeyboardOpen && styles.keyboardOpen
+              )}
+            >
               <ChatInput sessionId={session.id} />
-              <div className={styles.caveat}>{t('contentCaveat')}</div>
+              {!hideCaveat ? <div className={styles.caveat}>{t('contentCaveat')}</div> : null}
             </div>
           )
         }

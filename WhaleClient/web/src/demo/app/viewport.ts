@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 
 /** 窄于 768px 按移动端布局 */
 const query = window.matchMedia('not all and (min-width: 768px)')
@@ -112,4 +112,87 @@ export const useMobileViewport = (enabled: boolean) => {
   }, [enabled])
 
   return frameRef
+}
+
+const IOS_KEYBOARD_HEIGHT_THRESHOLD = 120
+
+export interface IOSViewportState {
+  isIOS: boolean
+  isKeyboardOpen: boolean
+  viewportHeight: number | null
+}
+
+const DEFAULT_IOS_VIEWPORT_STATE: IOSViewportState = {
+  isIOS: false,
+  isKeyboardOpen: false,
+  viewportHeight: null,
+}
+
+export const detectIOSDevice = (): boolean => {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') {
+    return false
+  }
+  if (/iPhone|iPad|iPod/i.test(navigator.userAgent)) {
+    return true
+  }
+  return navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1
+}
+
+/** 仅在 iOS 触摸设备上监听 visualViewport，精准判断软键盘弹出并锁定页面顶部不溢出。 */
+export const useIOSViewport = (): IOSViewportState => {
+  const [state, setState] = useState<IOSViewportState>(() => {
+    const isIOS = detectIOSDevice()
+    if (!isIOS || typeof window === 'undefined' || !window.visualViewport) {
+      return DEFAULT_IOS_VIEWPORT_STATE
+    }
+    const vv = window.visualViewport
+    return {
+      isIOS: true,
+      isKeyboardOpen: window.innerHeight - vv.height > IOS_KEYBOARD_HEIGHT_THRESHOLD,
+      viewportHeight: vv.height,
+    }
+  })
+
+  useEffect(() => {
+    const isIOS = detectIOSDevice()
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null
+    if (!isIOS || !vv) {
+      return
+    }
+
+    const updateViewport = () => {
+      const nextHeight = vv.height
+      const isKeyboardOpen = window.innerHeight - nextHeight > IOS_KEYBOARD_HEIGHT_THRESHOLD
+
+      if (isKeyboardOpen && vv.offsetTop > 0) {
+        window.scrollTo(0, 0)
+      }
+
+      setState((prev) => {
+        if (
+          prev.isIOS &&
+          prev.isKeyboardOpen === isKeyboardOpen &&
+          prev.viewportHeight === nextHeight
+        ) {
+          return prev
+        }
+        return {
+          isIOS: true,
+          isKeyboardOpen,
+          viewportHeight: nextHeight,
+        }
+      })
+    }
+
+    updateViewport()
+    vv.addEventListener('resize', updateViewport)
+    vv.addEventListener('scroll', updateViewport)
+
+    return () => {
+      vv.removeEventListener('resize', updateViewport)
+      vv.removeEventListener('scroll', updateViewport)
+    }
+  }, [])
+
+  return state
 }
