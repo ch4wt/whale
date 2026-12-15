@@ -43,6 +43,8 @@ export type StoredAuth = {
 export const hasScope = (auth: StoredAuth, scope: string): boolean => Boolean(auth.scopes?.includes(scope))
 
 export const AUTH_STORAGE_KEY = 'whaleclient:auth'
+export const USER_STORAGE_KEY = 'whaleclient:user'
+export const DEMO_API_KEY_STORAGE = 'chat-demo:api-key'
 
 const pickAuthUser = (raw: AuthUser | null | undefined): AuthUser | undefined => {
   if (!raw) return undefined
@@ -259,6 +261,13 @@ const resolvePendingUser = async (pending: PendingSession): Promise<AuthUser | u
   return pickAuthUser({ ...pending.user, ...fetched })
 }
 
+const resetAccountCaches = (): void => {
+  forgetApiKey()
+  localStorage.removeItem(AVATAR_KEY)
+  localStorage.removeItem(USER_STORAGE_KEY)
+  localStorage.removeItem(DEMO_API_KEY_STORAGE)
+}
+
 const createAccessToken = async (
   pending: PendingSession,
   verification: Record<string, unknown>
@@ -285,7 +294,7 @@ const createAccessToken = async (
   // 先清掉本客户端之前建的令牌，避免撞到每用户令牌上限
   await pruneOldTokens(server, sessionToken).catch(() => undefined)
 
-  const created = await request<{ token: string }>(server, '/api/user/access_tokens', {
+  const created = await request<{ token: string; item?: { scopes?: string[] } }>(server, '/api/user/access_tokens', {
     method: 'POST',
     bearer: sessionToken,
     headers: { 'X-Security-Proof': proof.proof_token },
@@ -294,22 +303,28 @@ const createAccessToken = async (
 
   const user = await resolvePendingUser(pending)
   await endSession(pending)
-  forgetApiKey()
-  localStorage.removeItem(AVATAR_KEY)
-  const auth: StoredAuth = { server, token: created.token, expiresAt, scopes, user }
+  resetAccountCaches()
+  const grantedScopes =
+    Array.isArray(created.item?.scopes) && created.item.scopes.length > 0 ? created.item.scopes : scopes
+  const auth: StoredAuth = { server, token: created.token, expiresAt, scopes: grantedScopes, user }
   saveAuth(auth)
+  if (user?.username) {
+    localStorage.setItem(USER_STORAGE_KEY, JSON.stringify({ username: user.username }))
+  }
   return auth
 }
 
 /** 无法创建 PAT 时，趁临时会话还有效取到 API Key 与用户标识并缓存，然后注销会话 */
 const keyOnlyAuth = async (pending: PendingSession): Promise<StoredAuth> => {
-  forgetApiKey()
-  localStorage.removeItem(AVATAR_KEY)
+  resetAccountCaches()
   const user = await resolvePendingUser(pending)
   await ensureApiKey({ server: pending.server, token: pending.sessionToken, expiresAt: 0, user })
   await endSession(pending)
   const auth: StoredAuth = { server: pending.server, token: '', expiresAt: 0, keyOnly: true, user }
   saveAuth(auth)
+  if (user?.username) {
+    localStorage.setItem(USER_STORAGE_KEY, JSON.stringify({ username: user.username }))
+  }
   return auth
 }
 

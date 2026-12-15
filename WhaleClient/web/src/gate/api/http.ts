@@ -29,8 +29,9 @@ export class ApiError extends Error {
 export const responseError = (response: Response, body: ApiEnvelope<unknown> | null): ApiError => {
   if (response.status === 429) return new ApiError(rateLimitMessage(response.headers.get('Retry-After')), 429)
   const original = body?.message === 'error' && typeof body.data === 'string' ? body.data : body?.message
+  const fallback = response.status === 401 ? '登录已过期，请重新登录' : `HTTP ${response.status}`
   const message =
-    translateServerMessage(body?.message_key, body?.message_params) || original || `HTTP ${response.status}`
+    translateServerMessage(body?.message_key, body?.message_params) || original || fallback
   return new ApiError(message, response.status, body?.message_key)
 }
 
@@ -75,15 +76,17 @@ export const request = async <T>(
   }
 
   if (!response.ok || body?.success === false) {
+    if (response.status === 429) throw responseError(response, body)
+    const translated = translateServerMessage(body?.message_key, body?.message_params)
     const fallback =
-      response.status === 429
-        ? '请求太频繁，请稍等一会儿再试'
-        : response.status === 401
-          ? '用户名或密码不正确'
-          : response.status >= 500
-            ? '服务暂时不可用，请稍后再试'
-            : `HTTP ${response.status}`
-    throw new ApiError(body?.message || fallback, response.status)
+      response.status === 401
+        ? bearer
+          ? '登录已过期，请重新登录'
+          : '用户名或密码不正确'
+        : response.status >= 500
+          ? '服务暂时不可用，请稍后再试'
+          : `HTTP ${response.status}`
+    throw new ApiError(translated || body?.message || fallback, response.status, body?.message_key)
   }
   return (body?.data ?? (body as unknown)) as T
 }

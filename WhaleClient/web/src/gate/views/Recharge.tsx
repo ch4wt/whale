@@ -3,13 +3,14 @@
  * 收银台在新窗口打开；易支付付完会跳回 new-api 主站，这里轮询订单状态，到账后刷新余额。
  */
 import { useEffect, useMemo, useState } from 'react'
-import { hasScope, type StoredAuth } from '../api/auth.js'
+import type { StoredAuth } from '../api/auth.js'
 import {
   type TopUpStatus,
   createEpayOrder,
   epayMethods,
   fetchTopUpStatus,
   fetchTopupInfo,
+  isReauthError,
   quotePayMoney,
   redeemCode,
   submitEpayForm,
@@ -39,10 +40,9 @@ const discountLabel = (discount: number) => `${Number((discount * 10).toFixed(1)
 type Props = { auth: StoredAuth; unit: QuoteUnit; onClose: () => void; onPaid: () => void }
 
 export const Recharge = ({ auth, unit, onClose, onPaid }: Props) => {
-  const canPay = !auth.keyOnly && hasScope(auth, 'wallet:write')
-
   const [info, setInfo] = useState<TopupInfo | null>(null)
   const [loadError, setLoadError] = useState('')
+  const [reauthRequired, setReauthRequired] = useState(false)
   const [tab, setTab] = useState<'online' | 'redeem'>('online')
   /** 用户手动输入或点选的数量；null 表示还没选，用第一个预设 */
   const [pickedAmount, setPickedAmount] = useState<number | null>(null)
@@ -59,8 +59,10 @@ export const Recharge = ({ auth, unit, onClose, onPaid }: Props) => {
   const [pendingHint, setPendingHint] = useState('')
 
   useEffect(() => {
-    if (!canPay) return
     let alive = true
+    setInfo(null)
+    setLoadError('')
+    setReauthRequired(false)
     fetchTopupInfo(auth)
       .then((value) => {
         if (!alive) return
@@ -69,11 +71,15 @@ export const Recharge = ({ auth, unit, onClose, onPaid }: Props) => {
         setMethod(methods[0]?.type ?? '')
         if (methods.length === 0 && value?.enable_redemption) setTab('redeem')
       })
-      .catch((e: Error) => alive && setLoadError(e.message))
+      .catch((e: unknown) => {
+        if (!alive) return
+        if (isReauthError(e)) setReauthRequired(true)
+        setLoadError((e as Error).message)
+      })
     return () => {
       alive = false
     }
-  }, [auth, canPay])
+  }, [auth])
 
   const methods = info ? epayMethods(info) : []
   const minTopup = Math.max(1, info?.min_topup ?? 1)
@@ -93,18 +99,22 @@ export const Recharge = ({ auth, unit, onClose, onPaid }: Props) => {
   useEffect(() => {
     setPayMoney(null)
     setError('')
-    if (!canPay || methods.length === 0 || !amountValid) return
+    if (reauthRequired || methods.length === 0 || !amountValid) return
     let alive = true
     const timer = setTimeout(() => {
       quotePayMoney(auth, amount)
         .then((money) => alive && setPayMoney(money))
-        .catch((e: Error) => alive && setError(e.message))
+        .catch((e: unknown) => {
+          if (!alive) return
+          if (isReauthError(e)) setReauthRequired(true)
+          setError((e as Error).message)
+        })
     }, 300)
     return () => {
       alive = false
       clearTimeout(timer)
     }
-  }, [auth, amount, amountValid, canPay, methods.length])
+  }, [auth, amount, amountValid, methods.length, reauthRequired])
 
   /** 订单有结果时结束等待；仍在处理中返回 pending，查不到返回 null */
   const checkOrder = async (tradeNo: string): Promise<TopUpStatus | null> => {
@@ -132,6 +142,7 @@ export const Recharge = ({ auth, unit, onClose, onPaid }: Props) => {
         setPendingHint('还没有收到支付结果。付款成功后一般几秒到一分钟内到账，请稍后再点一次；长时间未到账请把订单号发给管理员。')
       }
     } catch (e) {
+      if (isReauthError(e)) setReauthRequired(true)
       setError((e as Error).message)
     } finally {
       setChecking(false)
@@ -142,7 +153,12 @@ export const Recharge = ({ auth, unit, onClose, onPaid }: Props) => {
   useEffect(() => {
     if (!waitingTradeNo) return
     const check = () => {
-      checkOrder(waitingTradeNo).catch(() => undefined)
+      checkOrder(waitingTradeNo).catch((e: unknown) => {
+        if (isReauthError(e)) {
+          setReauthRequired(true)
+          setError((e as Error).message)
+        }
+      })
     }
     const timer = setInterval(check, POLL_MS)
     const onVisible = () => document.visibilityState === 'visible' && check()
@@ -182,6 +198,7 @@ export const Recharge = ({ auth, unit, onClose, onPaid }: Props) => {
       setWaitingTradeNo(order.tradeNo)
     } catch (e) {
       popup?.close()
+      if (isReauthError(e)) setReauthRequired(true)
       setError((e as Error).message)
     } finally {
       setBusy(false)
@@ -202,6 +219,7 @@ export const Recharge = ({ auth, unit, onClose, onPaid }: Props) => {
       setNotice(`兑换成功，到账 ${formatCny((quota / unit.quotaPerUnit) * unit.rate)}`)
       onPaid()
     } catch (e) {
+      if (isReauthError(e)) setReauthRequired(true)
       setError((e as Error).message)
     } finally {
       setBusy(false)
@@ -209,13 +227,13 @@ export const Recharge = ({ auth, unit, onClose, onPaid }: Props) => {
   }
 
   const body = () => {
-    if (!canPay) {
+    if (reauthRequired) {
       return (
         <>
           <div className="usage-dialog-note">
             {auth.keyOnly
               ? '本设备还没有完成授权，暂时无法充值。请重新登录，微信登录时按提示在公众号再获取一次验证码即可完成授权。'
-              : '充值需要重新登录一次，以授权本设备发起支付。'}
+              : loadError || error || '登录状态已失效或缺少充值权限，请重新登录后再试。'}
           </div>
           <button type="button" className="usage-dialog-pay" onClick={signOut}>
             重新登录
@@ -347,7 +365,7 @@ export const Recharge = ({ auth, unit, onClose, onPaid }: Props) => {
       <div className="usage-dialog" onClick={(event) => event.stopPropagation()}>
         <div className="usage-dialog-title">充值</div>
         {body()}
-        {error ? <div className="usage-dialog-error">{error}</div> : null}
+        {!reauthRequired && error ? <div className="usage-dialog-error">{error}</div> : null}
         {notice ? <div className="usage-dialog-notice">{notice}</div> : null}
         <button type="button" className="usage-dialog-link" onClick={onClose}>
           关闭

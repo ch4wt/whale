@@ -4,6 +4,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { AUTH_STORAGE_KEY } from '../../api/auth.js'
 import { Usage } from '../Usage.js'
+import { Recharge } from '../Recharge.js'
 import { AppDialog } from '../AppDialog.js'
 
 test('usage and billing render the selected page without opening a payment dialog', () => {
@@ -22,6 +23,20 @@ test('usage and billing render the selected page without opening a payment dialo
   } finally {
     restore()
   }
+})
+
+test('recharge does not block upfront when StoredAuth omits local scopes', () => {
+  const html = renderToStaticMarkup(
+    createElement(Recharge, {
+      auth: { server: 'https://chat.example', token: 'pat-without-local-scopes', expiresAt: 9999999999 },
+      unit: { quotaPerUnit: 500000, rate: 1 },
+      onClose() {},
+      onPaid() {},
+    })
+  )
+  expect(html).toContain('正在读取支付方式')
+  expect(html).not.toContain('授权本设备发起支付')
+  expect(html).not.toContain('重新登录')
 })
 
 test('download dialog renders QR codes for both mobile platforms', () => {

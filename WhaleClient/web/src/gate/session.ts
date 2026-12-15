@@ -1,9 +1,7 @@
 /** 登录会话（new-api 账号 + PAT），供侧栏账号块与按账号存储隔离使用 */
-import { clearAuth, loadAuth, type StoredAuth } from './api/auth.js'
+import { DEMO_API_KEY_STORAGE, USER_STORAGE_KEY, clearAuth, loadAuth, type StoredAuth } from './api/auth.js'
 import { forgetApiKey } from './api/chat.js'
 
-const USER_STORAGE = 'whaleclient:user'
-const API_KEY_STORAGE = 'chat-demo:api-key'
 export const SIGN_OUT_EVENT = 'whaleclient:signout'
 
 export type Session = { id?: number; username: string; server: string; quota?: number }
@@ -11,7 +9,7 @@ export type Session = { id?: number; username: string; server: string; quota?: n
 const readStoredUsername = (): string => {
   try {
     return (
-      (JSON.parse(localStorage.getItem(USER_STORAGE) ?? '{}') as { username?: string }).username?.trim() ??
+      (JSON.parse(localStorage.getItem(USER_STORAGE_KEY) ?? '{}') as { username?: string }).username?.trim() ??
       ''
     )
   } catch {
@@ -82,12 +80,12 @@ export const accountStorageScope = (auth: StoredAuth | null = loadAuth()): strin
 export const readSession = (): Session | null => {
   const auth = loadAuth()
   if (!auth) return null
-  const username = readStoredUsername() || auth.user?.username || ''
+  const username = auth.user?.username?.trim() || readStoredUsername()
   return { id: auth.user?.id, username, server: auth.server, quota: undefined }
 }
 
 export const rememberUser = (username: string): void => {
-  localStorage.setItem(USER_STORAGE, JSON.stringify({ username }))
+  localStorage.setItem(USER_STORAGE_KEY, JSON.stringify({ username }))
 }
 
 /** 服务器地址去掉协议，便于在窄侧栏显示 */
@@ -99,7 +97,7 @@ export const signOut = (): void => {
   }
   clearAuth()
   forgetApiKey()
-  localStorage.removeItem(USER_STORAGE)
-  localStorage.removeItem(API_KEY_STORAGE)
+  localStorage.removeItem(USER_STORAGE_KEY)
+  localStorage.removeItem(DEMO_API_KEY_STORAGE)
   location.reload()
 }

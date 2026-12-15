@@ -43,6 +43,10 @@ const NON_EPAY_TYPES = new Set(['stripe', 'creem', 'waffo', 'waffo_pancake'])
 
 export const SCOPE_DENIED_MESSAGE = '当前登录凭证没有充值权限，请退出后重新登录'
 
+/** 仅当后端返回 401（未登录/会话失效）或 403（缺少充值 scope）时要求重新登录 */
+export const isReauthError = (error: unknown): boolean =>
+  error instanceof ApiError && (error.status === 401 || error.status === 403)
+
 export const fetchTopupInfo = (auth: StoredAuth): Promise<TopupInfo> =>
   request<TopupInfo>(auth.server, '/api/user/topup/info', { method: 'GET', bearer: auth.token })
 

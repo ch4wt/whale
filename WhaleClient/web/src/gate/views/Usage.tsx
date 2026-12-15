@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
-import { fetchSelf, loadAuth, readAvatar, saveAvatar } from '../api/auth.js'
+import { fetchSelf, loadAuth, readAvatar, saveAvatar, updateAuthUser, type StoredAuth } from '../api/auth.js'
 import { request } from '../api/http.js'
-import { signOut } from '../session.js'
+import { isReauthError } from '../api/wallet.js'
+import { accountStorageScope, signOut } from '../session.js'
 import { Recharge } from './Recharge.js'
 import { AccountDialog } from './AccountDialog.js'
 import { AppDialog } from './AppDialog.js'
@@ -194,9 +195,10 @@ const Chart = ({
   )
 }
 
-export const Usage = ({ billingView }: { billingView: boolean }) => {
+export const Usage = ({ billingView, auth: authProp }: { billingView: boolean; auth?: StoredAuth | null }) => {
   // 只读一次：每次渲染新建对象会让下面的 effect 反复请求
-  const [auth] = useState(loadAuth)
+  const [storedAuth] = useState(loadAuth)
+  const auth = authProp !== undefined ? authProp : storedAuth
   const [self, setSelf] = useState<Self | null>(null)
   const [status, setStatus] = useState<Status>({})
   const [logs, setLogs] = useState<LogRow[]>([])
@@ -208,6 +210,7 @@ export const Usage = ({ billingView }: { billingView: boolean }) => {
   const [appOpen, setAppOpen] = useState(false)
   const [avatar, setAvatar] = useState<string>(() => readAvatar() || 'brand-avatar.png')
   const [error, setError] = useState('')
+  const [reauthRequired, setReauthRequired] = useState(false)
 
   useEffect(() => {
     const sync = () => setAvatar(readAvatar() || 'brand-avatar.png')
@@ -216,8 +219,11 @@ export const Usage = ({ billingView }: { billingView: boolean }) => {
   }, [])
 
   useEffect(() => {
+    setError('')
+    setReauthRequired(false)
     if (!auth) return
     if (auth.keyOnly) {
+      setReauthRequired(true)
       setError('本设备还没有完成授权，暂时无法查看用量。请点下方「重新登录」，微信登录时按提示在公众号再获取一次验证码即可完成授权。')
       return
     }
@@ -246,7 +252,9 @@ export const Usage = ({ billingView }: { billingView: boolean }) => {
         setLogs(page?.items ?? [])
         setQuotaRows(Array.isArray(data) ? data : [])
       } catch (err) {
-        if (alive) setError((err as Error).message)
+        if (!alive) return
+        if (isReauthError(err)) setReauthRequired(true)
+        setError((err as Error).message)
       }
     })()
     return () => {
@@ -323,7 +331,7 @@ export const Usage = ({ billingView }: { billingView: boolean }) => {
 
       {billingView ? (
         <main className="pf-main">
-          <BillingContent />
+          <BillingContent auth={auth} />
         </main>
       ) : (
       <main className="pf-main">
@@ -331,7 +339,7 @@ export const Usage = ({ billingView }: { billingView: boolean }) => {
         <div className="pf-note">所有日期均按 GMT+8 时间显示，数据可能有 5 分钟延迟</div>
 
         {error ? <div className="pf-error">{error}</div> : null}
-        {auth.keyOnly ? (
+        {auth.keyOnly || reauthRequired ? (
           <button type="button" className="pf-topup pf-relogin" onClick={signOut}>
             重新登录
           </button>
@@ -439,12 +447,16 @@ export const Usage = ({ billingView }: { billingView: boolean }) => {
 
       {recharging && auth ? (
         <Recharge
+          key={`${accountStorageScope(auth)}:${auth.token}`}
           auth={auth}
           unit={{ quotaPerUnit: unit, rate, displayType: status.quota_display_type }}
           onClose={() => setRecharging(false)}
           onPaid={() => {
             void fetchSelf(auth)
-              .then((profile) => setSelf(profile ?? null))
+              .then((profile) => {
+                setSelf(profile ?? null)
+                if (profile) updateAuthUser(profile)
+              })
               .catch((err: Error) => setError(err.message))
           }}
         />

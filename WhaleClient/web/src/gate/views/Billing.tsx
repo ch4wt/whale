@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 
-import { loadAuth } from '../api/auth.js'
+import { loadAuth, type StoredAuth } from '../api/auth.js'
 import { request } from '../api/http.js'
 import { fetchGiftRecords, type GiftRecord } from '../api/wallet.js'
 
@@ -21,7 +21,8 @@ const statusText = (status: string) => {
   return status || '—'
 }
 
-export const BillingContent = () => {
+export const BillingContent = ({ auth: authProp }: { auth?: StoredAuth | null }) => {
+  const auth = authProp !== undefined ? authProp : loadAuth()
   const [rows, setRows] = useState<TopUp[]>([])
   const [tab, setTab] = useState<'topup' | 'gift'>('topup')
   const [loading, setLoading] = useState(true)
@@ -29,19 +30,29 @@ export const BillingContent = () => {
   const [error, setError] = useState('')
 
   useEffect(() => {
-    const auth = loadAuth()
-    if (!auth) return
+    setRows([])
+    setGifts([])
+    setError('')
+    if (!auth) {
+      setLoading(false)
+      return
+    }
+    let alive = true
+    setLoading(true)
     request<{ items?: TopUp[] }>(auth.server, '/api/user/topup/self?p=1&size=50', {
       method: 'GET',
       bearer: auth.token,
     })
-      .then((page) => setRows(page?.items ?? []))
-      .catch((err: Error) => setError(err.message))
-      .finally(() => setLoading(false))
+      .then((page) => alive && setRows(page?.items ?? []))
+      .catch((err: Error) => alive && setError(err.message))
+      .finally(() => alive && setLoading(false))
     fetchGiftRecords(auth)
-      .then(setGifts)
-      .catch((err: Error) => setError(err.message))
-  }, [])
+      .then((list) => alive && setGifts(list))
+      .catch((err: Error) => alive && setError(err.message))
+    return () => {
+      alive = false
+    }
+  }, [auth?.server, auth?.token])
 
   return (
     <div className='bill-page'>

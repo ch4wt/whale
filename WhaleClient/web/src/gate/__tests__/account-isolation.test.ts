@@ -3,6 +3,7 @@ import { afterEach, beforeEach, test } from 'node:test'
 import {
   AUTH_STORAGE_KEY,
   loadAuth,
+  login,
   saveAvatar,
   saveAuth,
   updateAuthUser,
@@ -337,4 +338,68 @@ test('signOut dispatches signout cleanup before clearing auth and resets chat st
   assert.equal(useDrafts.getState().drafts.size, 0)
   assert.deepEqual(useUploads.getState().tasks, {})
   assert.equal(getMemoryFileCount(), 0)
+})
+
+test('readSession prefers active auth.user.username over stale whaleclient:user cache', () => {
+  rememberUser('old-alice')
+  saveAuth({
+    server: 'https://api.example.com',
+    token: 'pat-bob',
+    expiresAt: 9999999999,
+    user: { id: 20, username: 'bob' },
+  })
+  assert.equal(readSession()?.username, 'bob')
+})
+
+test('login syncs granted wallet:write scope and clears previous account caches', async () => {
+  rememberUser('old-alice')
+  saveAvatar('/avatars/old-alice.png')
+  localStorage.setItem('whaleclient:apikey', JSON.stringify({ server: 'https://api.example.com', userId: 10, key: 'sk-old' }))
+  localStorage.setItem('chat-demo:api-key', 'sk-old')
+
+  Object.defineProperty(globalThis, 'fetch', {
+    value: async (input: string | URL) => {
+      const url = String(input)
+      if (url.endsWith('/api/user/login/encryption-key')) {
+        return Response.json({ success: true, data: { enabled: false } })
+      }
+      if (url.endsWith('/api/user/login')) {
+        return Response.json({
+          success: true,
+          data: { access_token: 'session-bob', user: { id: 20, username: 'bob' } },
+        })
+      }
+      if (url.includes('/api/verify/methods')) {
+        return Response.json({ success: true, data: { methods: [{ method: 'password', available: true }] } })
+      }
+      if (url.endsWith('/api/verify')) {
+        return Response.json({ success: true, data: { proof_token: 'proof-1' } })
+      }
+      if (url.endsWith('/api/user/access_tokens') && !url.includes('?')) {
+        return Response.json({
+          success: true,
+          data: {
+            token: 'pat-bob',
+            item: { scopes: ['profile:read', 'usage:read', 'wallet:read', 'wallet:write'] },
+          },
+        })
+      }
+      if (url.endsWith('/api/user/auth/logout')) {
+        return Response.json({ success: true, data: null })
+      }
+      return Response.json({ success: true, data: { items: [] } })
+    },
+    configurable: true,
+  })
+
+  const step = await login('https://api.example.com', 'bob', 'secret-123')
+  assert.equal(step.kind, 'done')
+  if (step.kind !== 'done') return
+  assert.equal(step.auth.token, 'pat-bob')
+  assert.equal(step.auth.user?.id, 20)
+  assert.equal(step.auth.scopes?.includes('wallet:write'), true)
+  assert.equal(localStorage.getItem('whaleclient:avatar'), null)
+  assert.equal(localStorage.getItem('whaleclient:apikey'), null)
+  assert.equal(localStorage.getItem('chat-demo:api-key'), null)
+  assert.equal(readSession()?.username, 'bob')
 })

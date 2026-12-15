@@ -15,6 +15,7 @@ ensureKatex()
 import { ensureApiKey } from './gate/api/chat.js'
 import {
   AUTH_STORAGE_KEY,
+  DEMO_API_KEY_STORAGE,
   fetchSelf,
   loadAuth,
   updateAuthUser,
@@ -33,7 +34,7 @@ import { Login } from './gate/views/Login.js'
 import './gate/styles/app.css'
 
 /** demo 的界面从 localStorage 读 Key；登录拿到 API Key 后写进去再渲染 */
-const KEY_STORAGE = 'chat-demo:api-key'
+const KEY_STORAGE = DEMO_API_KEY_STORAGE
 
 /** 首页输入的句子带进会话并自动发送 */
 const AutoSend = () => {
@@ -109,6 +110,11 @@ const Root = () => {
         setKey(null)
         setError('')
         setAuth(nextAuth)
+        return
+      }
+      if (nextAuth?.token !== auth?.token) {
+        setError('')
+        setAuth(nextAuth)
       }
     }
     window.addEventListener(SIGN_OUT_EVENT, onSignOut)
@@ -117,7 +123,7 @@ const Root = () => {
       window.removeEventListener(SIGN_OUT_EVENT, onSignOut)
       window.removeEventListener('storage', onStorage)
     }
-  }, [chatScope, demo])
+  }, [auth?.token, chatScope, demo])
 
   useEffect(() => {
     if (!auth || demo || (key && !needsUserIdentity)) return
@@ -177,11 +183,11 @@ const Root = () => {
   }
 
   if ((route === '#usage' || route === '#billing') && auth) {
-    return <Usage billingView={route === '#billing'} />
+    return <Usage key={`${chatScope}:${auth.token}`} auth={auth} billingView={route === '#billing'} />
   }
 
-  // 未登录看用量：先登录，登录后自动停在本页
-  if (route === '#usage') {
+  // 未登录看用量或账单：先登录，登录后自动停在本页
+  if (route === '#usage' || route === '#billing') {
     return <Login onDone={handleLoginDone} />
   }
 
