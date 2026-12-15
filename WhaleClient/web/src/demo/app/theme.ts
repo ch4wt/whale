@@ -22,7 +22,17 @@ export const useTheme = (): Theme => {
   return resolveTheme(preference, osTheme)
 }
 
-const syncPageBackground = () => {
+export const syncPageBackground = () => {
+  const hasBanner = document.documentElement.hasAttribute('data-install-banner')
+  const isDark = document.body.hasAttribute('data-ds-dark-theme')
+  if (hasBanner) {
+    const bannerBg = isDark ? '#222a3a' : '#ebf2ff'
+    document.documentElement.style.backgroundColor = bannerBg
+    document.body.style.backgroundColor = bannerBg
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', bannerBg)
+    return
+  }
+  document.body.style.removeProperty('background-color')
   const backgroundColor = getComputedStyle(document.body).backgroundColor
   document.documentElement.style.backgroundColor = backgroundColor
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', backgroundColor)

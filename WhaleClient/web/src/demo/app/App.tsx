@@ -1,7 +1,20 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { useTranslate } from '../i18n/index.js'
 import { useSettings } from '../services/settings.js'
 import { useIsMobile, useMobileViewport, usePreventPageScroll } from './viewport.js'
+import { ANDROID_APK_CONFIG } from '../config/appDownload.js'
+import {
+  detectDeviceEnv,
+  dismissInstallBanner,
+  getDefaultGuideTab,
+  isAndroidAppWebView,
+  isInstallBannerDismissed,
+  isStandaloneMode,
+  shouldShowInstallBanner,
+} from '../utils/deviceEnv.js'
+import { InstallBanner } from '../components/install/InstallBanner.js'
+import { InstallGuideSheet } from '../components/install/InstallGuideSheet.js'
+import { openInstallGuide } from '../components/install/installGuideState.js'
 import {
   bindChatPersistence,
   initChat,
@@ -44,6 +57,15 @@ export const App = () => {
     state.activeId === null ? false : state.sessionLoadErrors[state.activeId] === true
   )
   const frameRef = useMobileViewport(isMobile)
+  const [bannerDismissed, setBannerDismissed] = useState(() => isInstallBannerDismissed())
+  const deviceEnv = detectDeviceEnv()
+  const showInstallBanner = shouldShowInstallBanner({
+    isMobileViewport: isMobile,
+    env: deviceEnv,
+    standalone: isStandaloneMode(),
+    androidWebView: isAndroidAppWebView(),
+    dismissed: bannerDismissed,
+  })
   const streaming = useChatStore((state) =>
     state.activeId === null ? false : Object.hasOwn(state.streaming, state.activeId)
   )
@@ -78,6 +100,16 @@ export const App = () => {
       <div ref={frameRef} className={styles.frame}>
         {isMobile ? <MobileSider /> : siderCollapsed ? null : <Sider />}
         <main className={styles.main}>
+          {showInstallBanner && deviceEnv !== 'desktop' ? (
+            <InstallBanner
+              env={deviceEnv}
+              onOpenGuide={() => openInstallGuide(getDefaultGuideTab(deviceEnv))}
+              onDismiss={() => {
+                dismissInstallBanner(ANDROID_APK_CONFIG.bannerDismissDays)
+                setBannerDismissed(true)
+              }}
+            />
+          ) : null}
           <div className={styles.content}>
             {siderCollapsed ? <CollapsedSider /> : null}
             {!ready || (activeId !== null && !session) ? (
@@ -121,6 +153,7 @@ export const App = () => {
         <SearchPanel />
       </div>
       <SettingsDialog />
+      <InstallGuideSheet />
       <Toast />
     </>
   )

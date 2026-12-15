@@ -1,0 +1,120 @@
+.banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: calc(44px + env(safe-area-inset-top));
+  padding: env(safe-area-inset-top) 8px 0 14px;
+  background-color: rgb(235, 242, 255);
+  border-bottom: 1px solid var(--dsw-static-blue-200);
+  box-shadow: 0 1px 4px rgba(57, 100, 254, 0.08);
+
+  [data-ds-dark-theme] & {
+    background-color: rgb(34, 42, 58);
+    border-bottom-color: rgba(103, 158, 254, 0.24);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+  }
+}
+
+.left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background-color: rgba(57, 100, 254, 0.14);
+  color: var(--dsw-alias-brand-text);
+
+  [data-ds-dark-theme] & {
+    background-color: rgba(103, 158, 254, 0.18);
+  }
+}
+
+.text {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12.5px;
+  line-height: 18px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--dsw-static-blue-300);
+  background-color: var(--dsw-static-neutral-bluish-00);
+  color: var(--dsw-alias-brand-text);
+  font: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(57, 100, 254, 0.08);
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease;
+
+  &:hover {
+    background-color: var(--dsw-static-blue-50);
+  }
+
+  [data-ds-dark-theme] & {
+    background-color: rgba(86, 134, 254, 0.16);
+    border-color: rgba(103, 158, 254, 0.42);
+    box-shadow: none;
+
+    &:hover {
+      background-color: rgba(86, 134, 254, 0.24);
+    }
+  }
+}
+
+.close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+
+  &:hover {
+    background-color: rgba(57, 100, 254, 0.1);
+    color: var(--dsw-alias-label-primary);
+  }
+}

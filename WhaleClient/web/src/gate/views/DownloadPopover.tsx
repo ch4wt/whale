@@ -1,7 +1,9 @@
 import type { CSSProperties } from 'react'
 import { useMemo, useState } from 'react'
-
+import { ANDROID_APK_CONFIG, getAndroidApkUrl } from '../../demo/config/appDownload.js'
+import { copyText as copyToClipboard } from '../../demo/utils/clipboard.js'
 import qrcode from '../../vendor/qrcode-generator.js'
+import styles from './DownloadPopover.module.css'
 
 const makeQr = (data: string) => {
   const qr = qrcode(0, 'M')
@@ -11,49 +13,59 @@ const makeQr = (data: string) => {
 }
 
 export const DownloadPopover = ({ style }: { style?: CSSProperties }) => {
-  const url = `${location.origin}/download/whalegirl.apk`
+  const apkUrl = getAndroidApkUrl()
   const pageUrl = `${location.origin}/#chat`
-  const svgApk = useMemo(() => makeQr(url), [url])
+  const svgApk = useMemo(() => makeQr(apkUrl), [apkUrl])
   const svgPage = useMemo(() => makeQr(pageUrl), [pageUrl])
   const [copied, setCopied] = useState('')
 
-  const copyText = async (text: string, key: string) => {
-    try {
-      await navigator.clipboard.writeText(text)
+  const handleCopy = async (text: string, key: string) => {
+    const ok = await copyToClipboard(text)
+    if (ok) {
       setCopied(key)
       window.setTimeout(() => setCopied(''), 1500)
-    } catch {
+    } else {
       setCopied('')
     }
   }
 
   return (
-    <div className='dl-card' style={style}>
-      <div className='dl-block'>
-        <div className='dl-head'>安卓 · 下载安装包</div>
-        <a className='dl-btn' href={url} download>
-          下载 APK（约 2 MB）
+    <div className={styles.card} style={style}>
+      <div className={styles.block}>
+        <div className={styles.headRow}>
+          <div className={styles.head}>Android 客户端</div>
+          <span className={styles.badge}>{ANDROID_APK_CONFIG.version}</span>
+        </div>
+        <div className={styles.qrWrap} dangerouslySetInnerHTML={{ __html: svgApk }} />
+        <a className={styles.downloadBtn} href={apkUrl} download>
+          下载 APK（{ANDROID_APK_CONFIG.sizeText}）
         </a>
-        <div className='dl-qr' dangerouslySetInnerHTML={{ __html: svgApk }} />
-        <div className='dl-copy'>
-          <span className="link-text">{url}</span>
-          <button type='button' onClick={() => void copyText(url, 'apk')}>
+        <div className={styles.copyRow}>
+          <span className={styles.linkText} title={apkUrl}>
+            <span className={styles.linkValue}>{apkUrl}</span>
+          </span>
+          <button type="button" className={styles.copyBtn} onClick={() => void handleCopy(apkUrl, 'apk')}>
             {copied === 'apk' ? '已复制' : '复制'}
           </button>
         </div>
       </div>
 
-      <div className='dl-block'>
-        <div className='dl-head'>iPhone · 添加到主屏幕</div>
-        <ol className='dl-steps'>
+      <div className={styles.block}>
+        <div className={styles.headRow}>
+          <div className={styles.head}>iPhone 主屏幕</div>
+          <span className={styles.badge}>Safari</span>
+        </div>
+        <div className={styles.qrWrap} dangerouslySetInnerHTML={{ __html: svgPage }} />
+        <ol className={styles.steps}>
           <li>Safari 打开本页</li>
           <li>分享 → 添加到主屏幕</li>
-          <li>点「添加」即完成</li>
+          <li>点「添加」即可全屏使用</li>
         </ol>
-        <div className='dl-qr' dangerouslySetInnerHTML={{ __html: svgPage }} />
-        <div className='dl-copy'>
-          <span className="link-text">{pageUrl}</span>
-          <button type='button' onClick={() => void copyText(pageUrl, 'page')}>
+        <div className={styles.copyRow}>
+          <span className={styles.linkText} title={pageUrl}>
+            <span className={styles.linkValue}>{pageUrl}</span>
+          </span>
+          <button type="button" className={styles.copyBtn} onClick={() => void handleCopy(pageUrl, 'page')}>
             {copied === 'page' ? '已复制' : '复制'}
           </button>
         </div>

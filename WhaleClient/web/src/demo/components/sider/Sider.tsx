@@ -38,6 +38,8 @@ import { createPortal } from 'react-dom'
 
 import { DownloadPopover } from '../../../gate/views/DownloadPopover.js'
 import { AppDialog } from '../../../gate/views/AppDialog.js'
+import { isAndroidAppWebView, isStandaloneMode } from '../../utils/deviceEnv.js'
+import { openInstallGuide } from '../install/installGuideState.js'
 import { SearchDialog } from './SearchDialog.js'
 import styles from './Sider.module.css'
 
@@ -92,6 +94,7 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
 
   const [searchOpen, setSearchOpen] = useState(false)
   const [deleting, setDeleting] = useState<SessionSummary | null>(null)
+  const hideInstallEntry = isStandaloneMode() || isAndroidAppWebView()
   const exitSelectMode = () => {
     setSelectMode(false)
     setSelected(new Set())
@@ -303,6 +306,19 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
         </div>
       ) : (
         <div className={styles.bottom}>
+        {mobile && !hideInstallEntry ? (
+          <button
+            type="button"
+            className={styles.installGuideBtn}
+            onClick={() => {
+              closeMobileSider()
+              openInstallGuide()
+            }}
+          >
+            <IconDownloadOutline16 />
+            <span>安装到桌面 / 下载客户端</span>
+          </button>
+        ) : null}
         <button
           type="button"
           className={styles.importButton}
@@ -352,31 +368,33 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
 
           {menuOpen ? (
             <div className={styles.menu}>
-              <div
-                className={styles.downloadWrap}
-                onMouseEnter={(event) => {
-                  setAnchor(event.currentTarget.getBoundingClientRect())
-                  setHoverDownload(true)
-                }}
-                onMouseLeave={() => setHoverDownload(false)}
-              >
-                <button type="button" className={styles.menuItem} onClick={() => setAppOpen(true)}>
-                  <IconDownloadOutline16 />
-                  下载手机应用
-                </button>
-                {hoverDownload && anchor
-                  ? createPortal(
-                      <DownloadPopover
-                        style={{
-                          position: 'fixed',
-                          left: anchor.right + 8,
-                          bottom: Math.max(12, window.innerHeight - anchor.bottom - 8),
-                        }}
-                      />,
-                      document.body
-                    )
-                  : null}
-              </div>
+              {!mobile ? (
+                <div
+                  className={styles.downloadWrap}
+                  onMouseEnter={(event) => {
+                    setAnchor(event.currentTarget.getBoundingClientRect())
+                    setHoverDownload(true)
+                  }}
+                  onMouseLeave={() => setHoverDownload(false)}
+                >
+                  <button type="button" className={styles.menuItem} onClick={() => setAppOpen(true)}>
+                    <IconDownloadOutline16 />
+                    下载手机应用
+                  </button>
+                  {hoverDownload && anchor
+                    ? createPortal(
+                        <DownloadPopover
+                          style={{
+                            position: 'fixed',
+                            left: anchor.right + 8,
+                            bottom: Math.max(12, window.innerHeight - anchor.bottom - 8),
+                          }}
+                        />,
+                        document.body
+                      )
+                    : null}
+                </div>
+              ) : null}
               <a className={styles.menuItem} href="#usage" target="_blank" rel="noreferrer">
                 <IconDataOutline16 />
                 用量与余额

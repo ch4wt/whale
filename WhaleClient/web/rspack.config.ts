@@ -30,7 +30,7 @@ const resolveAppVersion = (): string => {
   } catch {
     // ignore
   }
-  return 'v0.1.1'
+  return 'v0.1.2'
 }
 
 const appVersion = resolveAppVersion()

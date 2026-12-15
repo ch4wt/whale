@@ -1,7 +1,7 @@
 export type VersionInfo = {
-  /** 完整版本标签（带 v 前缀，如 v0.1.1） */
+  /** 完整版本标签（带 v 前缀，如 v0.1.2） */
   tag: string
-  /** 不带 v 前缀的语义化版本号（如 0.1.1） */
+  /** 不带 v 前缀的语义化版本号（如 0.1.2） */
   version: string
   major: number
   minor: number
@@ -9,7 +9,7 @@ export type VersionInfo = {
   prerelease: string | null
 }
 
-const FALLBACK_VERSION = 'v0.1.1'
+const FALLBACK_VERSION = 'v0.1.2'
 
 const normalizeVersionTag = (raw: string | undefined): string => {
   const trimmed = (raw ?? '').trim()
@@ -26,7 +26,7 @@ const parseVersion = (tag: string): VersionInfo => {
       version: raw,
       major: 0,
       minor: 1,
-      patch: 1,
+      patch: 2,
       prerelease: null,
     }
   }
