@@ -6,19 +6,17 @@ import { useEffect, useMemo, useState } from 'react'
 import type { StoredAuth } from '../api/auth.js'
 import {
   type TopUpStatus,
-  createEpayOrder,
   epayMethods,
   fetchTopUpStatus,
   fetchTopupInfo,
   isReauthError,
   quotePayMoney,
   redeemCode,
-  submitEpayForm,
+  startEpayCheckout,
   type TopupInfo,
 } from '../api/wallet.js'
 import { signOut } from '../session.js'
 
-const PAY_WINDOW = 'whaleclient-pay'
 const POLL_MS = 4000
 const DEFAULT_PRESET_MULTIPLIERS = [1, 5, 10, 30, 50, 100]
 /** 微信内置浏览器会拦截支付宝等收银台 */
@@ -173,6 +171,7 @@ export const Recharge = ({ auth, unit, onClose, onPaid }: Props) => {
   }, [waitingTradeNo])
 
   const pay = async () => {
+    if (busy) return
     setError('')
     setNotice('')
     if (!amountValid) {
@@ -183,21 +182,12 @@ export const Recharge = ({ auth, unit, onClose, onPaid }: Props) => {
       setError('请选择支付方式')
       return
     }
-    // 必须在点击的同步阶段打开窗口，await 之后再开会被浏览器当成弹窗拦截
-    const popup = window.open('', PAY_WINDOW)
     try {
-      popup?.document.write('<p style="font:14px sans-serif;padding:24px;color:#555">正在前往支付…</p>')
-    } catch {
-      // 复用了上次停在收银台（跨域）的窗口，写不了提示，不影响跳转
-    }
-    setBusy(true)
-    try {
-      const order = await createEpayOrder(auth, amount, method)
-      // 窗口被拦截时只能在当前页跳转，付完需手动回到小虎鲸
-      submitEpayForm(order, popup ? PAY_WINDOW : '_self')
+      const order = await startEpayCheckout(auth, amount, method, {
+        onBeforeRequest: () => setBusy(true),
+      })
       setWaitingTradeNo(order.tradeNo)
     } catch (e) {
-      popup?.close()
       if (isReauthError(e)) setReauthRequired(true)
       setError((e as Error).message)
     } finally {

@@ -3,6 +3,7 @@
  * 支付完成后易支付会跳回 new-api 主站，客户端靠轮询订单状态得知到账。
  */
 import type { StoredAuth } from './auth.js'
+import { isStandaloneMode } from '../../demo/utils/deviceEnv.js'
 import { ApiError, handleUnauthorizedResponse, request, requestRaw, responseError, type ApiEnvelope } from './http.js'
 
 export type GiftRecord = {
@@ -102,10 +103,27 @@ export const createEpayOrder = async (auth: StoredAuth, amount: number, paymentM
   return { url: body.url, params, tradeNo: params.out_trade_no }
 }
 
-/** 把易支付参数以表单 POST 到收银台；target 为窗口名，打开失败时用 _self */
+export const PAY_WINDOW = 'whaleclient-pay'
+
+const parseCheckoutUrl = (rawUrl: string): URL => {
+  let parsed: URL
+  try {
+    const base = typeof location !== 'undefined' && /^https?:$/i.test(location.protocol) ? location.href : undefined
+    parsed = new URL(rawUrl, base)
+  } catch {
+    throw new ApiError('支付地址无效')
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new ApiError('支付地址协议无效')
+  }
+  return parsed
+}
+
+/** 把易支付参数以表单 POST 到收银台；target 为窗口名，打开失败或独立 PWA 模式时用 _self */
 export const submitEpayForm = (order: EpayOrder, target: string): void => {
+  const checkoutUrl = parseCheckoutUrl(order.url)
   const form = document.createElement('form')
-  form.action = order.url
+  form.action = checkoutUrl.href
   form.method = 'POST'
   form.target = target
   for (const [name, value] of Object.entries(order.params)) {
@@ -118,6 +136,38 @@ export const submitEpayForm = (order: EpayOrder, target: string): void => {
   document.body.appendChild(form)
   form.submit()
   form.remove()
+}
+
+/**
+ * 发起易支付下单并提交收银台表单。
+ * 普通浏览器需要在点击同步阶段预开窗口以免被弹窗拦截；
+ * PWA 独立窗口（如 iOS 添加到主屏幕）中先 window.open 会切走 WebView 焦点并导致随后的下单 fetch 被挂起报 Load failed，
+ * 因此在独立模式下跳过预开窗口，下单完成后直接以 _self 提交跳转。
+ */
+export const startEpayCheckout = async (
+  auth: StoredAuth,
+  amount: number,
+  paymentMethod: string,
+  options: { standalone?: boolean; onBeforeRequest?: () => void } = {}
+): Promise<EpayOrder> => {
+  const standalone = options.standalone ?? isStandaloneMode()
+  const popup = standalone || typeof window === 'undefined' ? null : window.open('', PAY_WINDOW)
+  if (popup) {
+    try {
+      popup.document.write('<p style="font:14px sans-serif;padding:24px;color:#555">正在前往支付…</p>')
+    } catch {
+      // 复用了上次停在收银台（跨域）的窗口，写不了提示，不影响跳转
+    }
+  }
+  options.onBeforeRequest?.()
+  try {
+    const order = await createEpayOrder(auth, amount, paymentMethod)
+    submitEpayForm(order, popup ? PAY_WINDOW : '_self')
+    return order
+  } catch (error) {
+    popup?.close()
+    throw error
+  }
 }
 
 type TopUpPage = { items?: { trade_no: string; status: TopUpStatus }[] }
