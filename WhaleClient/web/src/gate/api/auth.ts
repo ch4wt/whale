@@ -1,10 +1,21 @@
 /**
- * 登录与个人访问令牌（PAT）。
- * 密码或微信登录 → 安全验证 → 建 PAT → 注销临时会话。
+ * 密码登录使用服务端会话。Authing 与公众号登录保留设备授权流程。
  */
+import { translate } from '../../demo/i18n/index.js'
 import { authorizeAuthing } from './authing.js'
 import { ensureApiKey, forgetApiKey } from './chat.js'
-import { ApiError, normalizeServer, request } from './http.js'
+import {
+  ApiError,
+  AUTH_STORAGE_KEY,
+  SESSION_HEADER,
+  clearExpiredAuth,
+  handleUnauthorizedResponse,
+  normalizeServer,
+  request,
+  requestRaw,
+} from './http.js'
+
+export { AUTH_STORAGE_KEY } from './http.js'
 
 /** usage:read、wallet:read 给用量与余额页用 */
 export const PAT_SCOPES = [
@@ -37,12 +48,13 @@ export type StoredAuth = {
   keyOnly?: boolean
   /** PAT 的权限；旧版本登录保存的凭证没有这个字段 */
   scopes?: string[]
+  /** 密码登录只持久化会话标识，Bearer 保留在内存中 */
+  sessionId?: string
 }
 
 /** 旧凭证不记录 scopes，一律视为没有，需要重新登录换新 PAT */
 export const hasScope = (auth: StoredAuth, scope: string): boolean => Boolean(auth.scopes?.includes(scope))
 
-export const AUTH_STORAGE_KEY = 'whaleclient:auth'
 export const USER_STORAGE_KEY = 'whaleclient:user'
 export const DEMO_API_KEY_STORAGE = 'chat-demo:api-key'
 
@@ -57,7 +69,7 @@ const pickAuthUser = (raw: AuthUser | null | undefined): AuthUser | undefined =>
   return Object.keys(user).length > 0 ? user : undefined
 }
 
-export const loadAuth = (): StoredAuth | null => {
+const readStoredAuth = (): StoredAuth | null => {
   try {
     const raw = localStorage.getItem(AUTH_STORAGE_KEY)
     return raw ? (JSON.parse(raw) as StoredAuth) : null
@@ -66,8 +78,24 @@ export const loadAuth = (): StoredAuth | null => {
   }
 }
 
+type BrowserSession = { server: string; sid: string; token: string; expiresAt: number }
+let browserSession: BrowserSession | undefined
+let refreshing: { server: string; sid: string; promise: Promise<BrowserSession> } | undefined
+
+const matchesSession = (auth: StoredAuth | null, server: string, sid: string): boolean =>
+  auth?.server === server && auth.sessionId === sid
+
+export const loadAuth = (): StoredAuth | null => {
+  const auth = readStoredAuth()
+  if (auth?.sessionId && (!browserSession || !matchesSession(auth, browserSession.server, browserSession.sid))) {
+    return null
+  }
+  return auth
+}
+
 export const saveAuth = (auth: StoredAuth): void => {
-  localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(auth))
+  if (!auth.sessionId) browserSession = undefined
+  localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(auth.sessionId ? { ...auth, token: '' } : auth))
 }
 
 /** 合并更新本地凭证中的用户元数据（保留稳定 id，供分库与展示使用） */
@@ -81,6 +109,7 @@ export const updateAuthUser = (patch: AuthUser): StoredAuth | null => {
 }
 
 export const clearAuth = (): void => {
+  browserSession = undefined
   localStorage.removeItem(AUTH_STORAGE_KEY)
   // 头像缓存跟账号走，换账号登录不能沿用上一个人的
   localStorage.removeItem(AVATAR_KEY)
@@ -110,14 +139,118 @@ const encryptPassword = async (server: string, password: string): Promise<Record
 
 type LoginResponse = {
   access_token?: string
+  access_expires_at?: number
+  session?: { sid: string }
   require_verification?: boolean
   flow_token?: string
   methods?: { method: string; available: boolean }[]
   user?: AuthUser
 }
 
+const sessionFromResponse = (server: string, result: LoginResponse): BrowserSession => {
+  const { access_token: token, access_expires_at: expiresAt, session } = result
+  if (!token || typeof expiresAt !== 'number' || !Number.isFinite(expiresAt) || expiresAt <= 0 || !session?.sid) {
+    throw new ApiError(translate('accountSessionInvalid'))
+  }
+  return { server, sid: session.sid, token, expiresAt }
+}
+
+const refreshBrowserSession = (server: string, sid: string): Promise<BrowserSession> => {
+  if (refreshing?.server === server && refreshing.sid === sid) return refreshing.promise
+  const refresh = async () => {
+    try {
+      if (!matchesSession(readStoredAuth(), server, sid) || server !== location.origin) {
+        throw new ApiError(translate('accountSessionExpired'), 401)
+      }
+      const result = await request<LoginResponse>(server, '/api/user/auth/refresh', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { [SESSION_HEADER]: sid },
+      })
+      const next = sessionFromResponse(server, result)
+      if (next.sid !== sid || !matchesSession(readStoredAuth(), server, sid)) {
+        throw new ApiError(translate('accountSessionExpired'), 401)
+      }
+      browserSession = next
+      return next
+    } catch (error) {
+      if (error instanceof ApiError && (error.status === 401 || error.status === 409) &&
+        matchesSession(readStoredAuth(), server, sid)) {
+        browserSession = undefined
+        clearExpiredAuth()
+      }
+      throw error
+    }
+  }
+  const locks = globalThis.navigator?.locks
+  const promise = (locks ? locks.request('whaleclient:session-refresh', refresh) : refresh()).finally(() => {
+    if (refreshing?.promise === promise) refreshing = undefined
+  })
+  refreshing = { server, sid, promise }
+  return promise
+}
+
+export const hasSavedBrowserSession = (): boolean =>
+  Boolean(readStoredAuth()?.sessionId)
+
+export const restoreBrowserAuth = async (): Promise<StoredAuth | null> => {
+  const stored = readStoredAuth()
+  if (!stored?.sessionId) return stored
+  try {
+    await refreshBrowserSession(stored.server, stored.sessionId)
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 401 || error.status === 409)) return null
+    throw error
+  }
+  return loadAuth()
+}
+
+const authBearer = async ({ server, sessionId, token }: StoredAuth): Promise<string> => {
+  if (!sessionId) return token
+  if (!matchesSession(readStoredAuth(), server, sessionId)) {
+    throw new ApiError(translate('accountSessionExpired'), 401)
+  }
+  if (browserSession?.server === server && browserSession.sid === sessionId &&
+    browserSession.expiresAt > Date.now() / 1000 + 10) {
+    return browserSession.token
+  }
+  return (await refreshBrowserSession(server, sessionId)).token
+}
+
+const handleAuthFailure = (auth: StoredAuth, bearer: string, status?: number): void => {
+  if (status !== 401) return
+  if (!auth.sessionId) {
+    handleUnauthorizedResponse(status, bearer)
+  } else if (browserSession?.token === bearer && matchesSession(readStoredAuth(), auth.server, auth.sessionId)) {
+    browserSession = undefined
+    clearExpiredAuth()
+  }
+}
+
+export const requestWithAuth = async <T>(
+  auth: StoredAuth,
+  path: string,
+  init?: RequestInit & { json?: unknown }
+): Promise<T> => {
+  const bearer = auth.sessionId ? await authBearer(auth) : auth.token
+  try {
+    return await request<T>(auth.server, path, { ...init, bearer, skipUnauthorizedHandler: true })
+  } catch (error) {
+    if (error instanceof ApiError) handleAuthFailure(auth, bearer, error.status)
+    throw error
+  }
+}
+
+export const requestRawWithAuth = async (auth: StoredAuth, path: string, init: RequestInit): Promise<Response> => {
+  const bearer = auth.sessionId ? await authBearer(auth) : auth.token
+  const response = await requestRaw(auth.server, path, { ...init, bearer })
+  handleAuthFailure(auth, bearer, response.status)
+  return response
+}
+
 /** 拿到临时会话、还没换成长期令牌时的中间状态 */
 export type PendingSession = { server: string; sessionToken: string; user?: AuthUser }
+type AuthMode = 'password' | 'wechat' | 'authing'
 
 /**
  * 登录的下一步：
@@ -128,7 +261,7 @@ export type PendingSession = { server: string; sessionToken: string; user?: Auth
  */
 export type LoginStep =
   | { kind: 'done'; auth: StoredAuth }
-  | { kind: 'loginCode'; flowToken: string }
+  | { kind: 'loginCode'; flowToken: string; authMode: AuthMode }
   | { kind: 'stepUpCode'; pending: PendingSession; method: StepUpMethod }
 
 /** 服务端开启 Turnstile 时，new-api 从查询参数 turnstile 读取 token */
@@ -145,9 +278,10 @@ export const login = async (
   const passwordBody = await encryptPassword(server, password)
   const result = await request<LoginResponse>(server, withTurnstile('/api/user/login', turnstile), {
     method: 'POST',
+    credentials: 'same-origin',
     json: { username, ...passwordBody },
   })
-  return afterLogin(server, result, password)
+  return afterLogin(server, result, 'password')
 }
 
 /** 微信公众号验证码登录：用户关注公众号并回复「验证码」拿到 code；首次登录会自动注册 */
@@ -156,27 +290,27 @@ export const wechatLogin = async (rawServer: string, code: string): Promise<Logi
   const result = await request<LoginResponse>(server, `/api/oauth/wechat?code=${encodeURIComponent(code)}`, {
     method: 'GET',
   })
-  return afterLogin(server, result, null)
+  return afterLogin(server, result, 'wechat')
 }
 
-/** password 为 null 表示不是密码登录（如微信），之后不会用密码做安全验证 */
 export const submitLoginCode = async (
   rawServer: string,
   flowToken: string,
   code: string,
-  password: string | null
+  authMode: AuthMode
 ): Promise<LoginStep> => {
   const server = normalizeServer(rawServer)
   const result = await request<LoginResponse>(server, '/api/user/login/verify', {
     method: 'POST',
+    credentials: authMode === 'password' ? 'same-origin' : 'omit',
     json: { flow_token: flowToken, method: '2fa', code },
   })
-  return afterLogin(server, result, password)
+  return afterLogin(server, result, authMode)
 }
 
 export const authingLogin = async (rawServer: string): Promise<LoginStep> => {
   const server = normalizeServer(rawServer)
-  return afterLogin(server, await authorizeAuthing<LoginResponse>(server), null)
+  return afterLogin(server, await authorizeAuthing<LoginResponse>(server), 'authing')
 }
 
 export type StepUpMethod = '2fa' | 'wechat' | 'authing'
@@ -187,37 +321,38 @@ export const submitStepUpCode = async (
   code: string
 ): Promise<StoredAuth> => createAccessToken(pending, { method, code })
 
-const afterLogin = async (server: string, result: LoginResponse, password: string | null): Promise<LoginStep> => {
+const afterLogin = async (server: string, result: LoginResponse, authMode: AuthMode): Promise<LoginStep> => {
   if (result.require_verification) {
     if (!result.flow_token) throw new ApiError('登录响应缺少 flow_token')
     if (!(result.methods ?? []).some((m) => m.method === '2fa' && m.available)) {
       throw new ApiError('该账号需要 Passkey 验证登录，暂不支持，请先在网页控制台启用两步验证')
     }
-    return { kind: 'loginCode', flowToken: result.flow_token }
+    return { kind: 'loginCode', flowToken: result.flow_token, authMode }
   }
   if (!result.access_token) throw new ApiError('登录响应缺少 access_token')
-  return exchangeSession(
-    { server, sessionToken: result.access_token, user: pickAuthUser(result.user) },
-    password
-  )
+  const user = pickAuthUser(result.user)
+  if (authMode === 'password') {
+    const session = sessionFromResponse(server, result)
+    const auth: StoredAuth = { server, token: '', expiresAt: session.expiresAt, sessionId: session.sid, user }
+    resetAccountCaches()
+    browserSession = session
+    saveAuth(auth)
+    return { kind: 'done', auth }
+  }
+  return exchangeSession({ server, sessionToken: result.access_token, user })
 }
 
 /**
  * 用临时会话（15 分钟）换长期令牌（PAT）。创建 PAT 需要一次安全验证：
- * 能用密码就用密码，账号开了 2FA 就再要一次验证码。
- * 两样都没有时（典型是微信注册、没设密码的账号，后端的第三方验证不含微信），
- * 退而用临时会话直接取 API Key，只能聊天，不能看用量。
+ * 根据服务端提供的方法，使用 2FA、Authing 或公众号验证码验证。
+ * 没有可用验证方法时，用临时会话直接取 API Key，只能聊天。
  */
-const exchangeSession = async (pending: PendingSession, password: string | null): Promise<LoginStep> => {
+const exchangeSession = async (pending: PendingSession): Promise<LoginStep> => {
   const requirements = await request<{
     methods: { method: string; available: boolean }[]
     oauth_providers?: { slug: string }[]
   }>(pending.server, '/api/verify/methods?scope=access_token.generate', { method: 'GET', bearer: pending.sessionToken })
   const available = new Set((requirements.methods ?? []).filter((m) => m.available).map((m) => m.method))
-  if (password !== null && available.has('password')) {
-    const passwordBody = await encryptPassword(pending.server, password)
-    return { kind: 'done', auth: await createAccessToken(pending, { method: 'password', ...passwordBody }) }
-  }
   if (available.has('2fa')) {
     return { kind: 'stepUpCode', pending, method: '2fa' }
   }
@@ -314,12 +449,31 @@ const endSession = async ({ server, sessionToken }: PendingSession): Promise<voi
   }).catch(() => undefined)
 }
 
-/** 退出登录时销毁当前 PAT，并同步通知服务端注销会话 */
-export const revokeSessionOnSignOut = async (auth: StoredAuth | null): Promise<void> => {
-  if (!auth?.server || !auth.token || auth.token === 'demo' || auth.keyOnly) return
+/** 退出登录时撤销当前会话或设备 PAT */
+export const revokeSessionOnSignOut = async (): Promise<void> => {
+  const auth = readStoredAuth()
+  if (!auth?.server || auth.token === 'demo' || auth.keyOnly) return
+  const { server, sessionId } = auth
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 3000)
   try {
+    if (sessionId) {
+      const current = browserSession
+      const bearer = current?.server === server && current.sid === sessionId ? current.token : undefined
+      const logout = () => request(server, '/api/user/auth/logout', {
+        method: 'POST',
+        bearer,
+        credentials: 'same-origin',
+        headers: { [SESSION_HEADER]: sessionId },
+        signal: controller.signal,
+        skipUnauthorizedHandler: true,
+      })
+      const locks = globalThis.navigator?.locks
+      await (locks
+        ? locks.request('whaleclient:session-refresh', { signal: controller.signal }, logout)
+        : logout()).catch(() => undefined)
+      return
+    }
     await Promise.allSettled([
       request(auth.server, '/api/user/access_tokens/current', {
         method: 'DELETE',
@@ -339,13 +493,18 @@ export const revokeSessionOnSignOut = async (auth: StoredAuth | null): Promise<v
   }
 }
 
-export const fetchSelf = async (auth: StoredAuth): Promise<StoredAuth['user']> => {
-  if (auth.keyOnly) return undefined
-  const data = await request<StoredAuth['user']>(auth.server, '/api/user/self', {
-    method: 'GET',
-    bearer: auth.token,
+const profilesInFlight = new Map<string, Promise<AuthUser | undefined>>()
+
+export const fetchSelf = (auth: StoredAuth): Promise<AuthUser | undefined> => {
+  if (auth.keyOnly) return Promise.resolve(undefined)
+  const identity = JSON.stringify([auth.server, auth.sessionId ?? auth.token])
+  const pending = profilesInFlight.get(identity)
+  if (pending) return pending
+  const request = requestWithAuth<AuthUser | undefined>(auth, '/api/user/self').finally(() => {
+    profilesInFlight.delete(identity)
   })
-  return data
+  profilesInFlight.set(identity, request)
+  return request
 }
 
 export type ServerStatus = {
@@ -392,9 +551,8 @@ export const registerAccount = async (rawServer: string, input: RegisterInput): 
 
 /** 修改用户名 */
 export const updateUsername = async (auth: StoredAuth, username: string): Promise<void> => {
-  await request(auth.server, '/api/user/self', {
+  await requestWithAuth(auth, '/api/user/self', {
     method: 'PUT',
-    bearer: auth.token,
     json: { username },
   })
 }
@@ -405,9 +563,8 @@ export const changePassword = async (
   currentPassword: string,
   newPassword: string
 ): Promise<void> => {
-  const proof = await request<{ proof_token?: string }>(auth.server, '/api/verify', {
+  const proof = await requestWithAuth<{ proof_token?: string }>(auth, '/api/verify', {
     method: 'POST',
-    bearer: auth.token,
     json: {
       method: 'password',
       scope: 'account.password.change',
@@ -417,22 +574,23 @@ export const changePassword = async (
   })
   const token = proof?.proof_token
   if (!token) throw new Error('验证失败')
-  await request(auth.server, '/api/user/self', {
+  const result = await requestWithAuth<LoginResponse>(auth, '/api/user/self', {
     method: 'PUT',
-    bearer: auth.token,
     json: { password: newPassword },
     headers: { 'X-Security-Proof': token },
   })
+  if (auth.sessionId && result?.access_token && matchesSession(readStoredAuth(), auth.server, auth.sessionId)) {
+    const rotated = sessionFromResponse(auth.server, result)
+    if (rotated.sid === auth.sessionId) browserSession = rotated
+  }
 }
 
 /** 上传头像到服务端，返回头像路径 */
 export const uploadAvatar = async (auth: StoredAuth, file: File): Promise<string> => {
   const form = new FormData()
   form.append('file', file)
-  const res = await fetch(auth.server + '/api/user/avatar', {
-    credentials: 'omit',
+  const res = await requestRawWithAuth(auth, '/api/user/avatar', {
     method: 'POST',
-    headers: { Authorization: `Bearer ${auth.token}` },
     body: form,
   })
   const body = await res.json().catch(() => ({}))

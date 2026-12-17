@@ -2,7 +2,8 @@
 import { rateLimitMessage, translateServerMessage } from './messages.js'
 
 export const AUTH_EXPIRED_EVENT = 'whaleclient:auth-expired'
-const AUTH_STORAGE_KEY = 'whaleclient:auth'
+export const AUTH_STORAGE_KEY = 'whaleclient:auth'
+export const SESSION_HEADER = 'X-Auth-Session'
 const STORED_AUTH_CLEANUP_KEYS = [
   AUTH_STORAGE_KEY,
   'whaleclient:avatar',
@@ -24,11 +25,15 @@ export const handleUnauthorizedResponse = (
     if (!raw) return
     const parsed = JSON.parse(raw) as { token?: string } | null
     if (!parsed || parsed.token !== bearer) return
-    for (const key of STORED_AUTH_CLEANUP_KEYS) {
-      localStorage.removeItem(key)
-    }
   } catch {
     return
+  }
+  clearExpiredAuth()
+}
+
+export const clearExpiredAuth = (): void => {
+  for (const key of STORED_AUTH_CLEANUP_KEYS) {
+    localStorage.removeItem(key)
   }
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event(AUTH_EXPIRED_EVENT))
@@ -89,10 +94,10 @@ export const request = async <T>(
 
   let response: Response
   try {
-    // 客户端只用 Bearer 令牌，不带 cookie：避免和后台管理端的会话 cookie 抢同一个域
+    // 只有会话端点显式启用 Cookie，业务接口仍用 Bearer。
     response = await fetch(`${server}${path}`, {
       ...rest,
-      credentials: 'omit',
+      credentials: rest.credentials ?? 'omit',
       headers: finalHeaders,
       body: json !== undefined ? JSON.stringify(json) : rest.body,
     })

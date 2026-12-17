@@ -1,4 +1,4 @@
-/** 登录会话（new-api 账号 + PAT），供侧栏账号块与按账号存储隔离使用 */
+/** 登录会话，供侧栏账号块与按账号存储隔离使用 */
 import {
   DEMO_API_KEY_STORAGE,
   USER_STORAGE_KEY,
@@ -74,6 +74,9 @@ export const accountStorageScope = (auth: StoredAuth | null = loadAuth()): strin
   if (hasStableUserId(auth)) {
     return `${serverKey}:u${auth.user?.id}`
   }
+  if (auth.sessionId) {
+    return `${serverKey}:t-${hashScopePart(auth.sessionId)}`
+  }
   if (auth.token) {
     return `${serverKey}:t-${hashScopePart(auth.token)}`
   }
@@ -103,9 +106,8 @@ let signOutPromise: Promise<void> | null = null
 export const signOut = (): Promise<void> => {
   if (signOutPromise) return signOutPromise
   signOutPromise = (async () => {
-    const auth = loadAuth()
     try {
-      await revokeSessionOnSignOut(auth)
+      await revokeSessionOnSignOut()
     } finally {
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new Event(SIGN_OUT_EVENT))

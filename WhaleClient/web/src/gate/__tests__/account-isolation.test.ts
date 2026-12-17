@@ -2,10 +2,14 @@ import assert from 'node:assert/strict'
 import { afterEach, beforeEach, test } from 'node:test'
 import {
   AUTH_STORAGE_KEY,
+  fetchSelf,
   loadAuth,
   login,
+  requestWithAuth,
+  restoreBrowserAuth,
   saveAvatar,
   saveAuth,
+  submitLoginCode,
   updateAuthUser,
   type StoredAuth,
 } from '../api/auth.js'
@@ -22,7 +26,7 @@ import {
 ;(globalThis as { __API_ORIGIN__?: string }).__API_ORIGIN__ ??= ''
 const { setDraftText, useDrafts } = await import('../../demo/services/chat/drafts.js')
 const { getMemoryFileCount, saveFiles } = await import('../../demo/services/chat/db.js')
-const { resetChatStore, useChatStore } = await import('../../demo/services/chat/store.js')
+const { initChat, resetChatStore, useChatStore } = await import('../../demo/services/chat/store.js')
 const { useUploads } = await import('../../demo/services/attachments.js')
 
 class MemoryStorage implements Storage {
@@ -372,57 +376,139 @@ test('readSession prefers active auth.user.username over stale whaleclient:user 
   assert.equal(readSession()?.username, 'bob')
 })
 
-test('login syncs granted wallet:write scope and clears previous account caches', async () => {
+test('password login and concurrent chat initialization reuse the session without issuing a PAT', async () => {
   rememberUser('old-alice')
   saveAvatar('/avatars/old-alice.png')
-  localStorage.setItem('whaleclient:apikey', JSON.stringify({ server: 'https://api.example.com', userId: 10, key: 'sk-old' }))
+  localStorage.setItem('whaleclient:apikey', JSON.stringify({ server: location.origin, userId: 10, key: 'sk-old' }))
   localStorage.setItem('chat-demo:api-key', 'sk-old')
 
+  const user = { id: 20, username: 'bob' }
+  const steps = [
+    ['GET /api/user/login/encryption-key', { enabled: false }],
+    ['POST /api/user/login', {
+      access_token: 'session-bob',
+      access_expires_at: Math.floor(Date.now() / 1000) + 900,
+      session: { sid: 'sid-bob' },
+      user,
+    }],
+    ['GET /api/user/self', user],
+    ['GET /api/token/?p=1&page_size=100', { items: [{ id: 8, name: 'WhaleClient Web', status: 1 }] }],
+    ['POST /api/token/8/key', { key: 'sk-bob' }],
+    ['GET /api/conversations', { items: [] }],
+  ] as const
+  const calls: string[] = []
   Object.defineProperty(globalThis, 'fetch', {
-    value: async (input: string | URL) => {
-      const url = String(input)
-      if (url.endsWith('/api/user/login/encryption-key')) {
-        return Response.json({ success: true, data: { enabled: false } })
-      }
-      if (url.endsWith('/api/user/login')) {
-        return Response.json({
-          success: true,
-          data: { access_token: 'session-bob', user: { id: 20, username: 'bob' } },
-        })
-      }
-      if (url.includes('/api/verify/methods')) {
-        return Response.json({ success: true, data: { methods: [{ method: 'password', available: true }] } })
-      }
-      if (url.endsWith('/api/verify')) {
-        return Response.json({ success: true, data: { proof_token: 'proof-1' } })
-      }
-      if (url.endsWith('/api/user/access_tokens') && !url.includes('?')) {
-        return Response.json({
-          success: true,
-          data: {
-            token: 'pat-bob',
-            item: { scopes: ['profile:read', 'usage:read', 'wallet:read', 'wallet:write'] },
-          },
-        })
-      }
-      if (url.endsWith('/api/user/auth/logout')) {
-        return Response.json({ success: true, data: null })
-      }
-      return Response.json({ success: true, data: { items: [] } })
+    value: async (input: string | URL, init?: RequestInit) => {
+      const url = new URL(input)
+      const call = `${init?.method ?? 'GET'} ${url.pathname}${url.search}`
+      const step = steps[calls.length]
+      calls.push(call)
+      assert.equal(call, step?.[0])
+      assert.equal(init?.credentials, url.pathname === '/api/user/login' ? 'same-origin' : 'omit')
+      if (calls.length > 2) assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer session-bob')
+      return Response.json({ success: true, data: step[1] })
     },
     configurable: true,
   })
 
-  const step = await login('https://api.example.com', 'bob', 'secret-123')
+  const step = await login(location.origin, 'bob', 'secret-123')
   assert.equal(step.kind, 'done')
   if (step.kind !== 'done') return
-  assert.equal(step.auth.token, 'pat-bob')
+  assert.equal(step.auth.sessionId, 'sid-bob')
   assert.equal(step.auth.user?.id, 20)
-  assert.equal(step.auth.scopes?.includes('wallet:write'), true)
+  assert.equal(localStorage.getItem(AUTH_STORAGE_KEY)?.includes('session-bob'), false)
   assert.equal(localStorage.getItem('whaleclient:avatar'), null)
   assert.equal(localStorage.getItem('whaleclient:apikey'), null)
   assert.equal(localStorage.getItem('chat-demo:api-key'), null)
   assert.equal(readSession()?.username, 'bob')
+
+  assert.deepEqual(await Promise.all([fetchSelf(step.auth), fetchSelf(step.auth)]), [user, user])
+  assert.deepEqual(await Promise.all([ensureApiKey(step.auth), ensureApiKey(step.auth)]), ['sk-bob', 'sk-bob'])
+  await Promise.all([initChat(), initChat()])
+  assert.equal(useChatStore.getState().ready, true)
+  assert.deepEqual(calls, steps.map(([call]) => call))
+})
+
+test('password login keeps server-required 2FA and completes only after a valid code', async () => {
+  const calls: string[] = []
+  Object.defineProperty(globalThis, 'fetch', {
+    value: async (input: string | URL, init?: RequestInit) => {
+      const path = new URL(input).pathname
+      calls.push(path)
+      if (path === '/api/user/login/encryption-key') {
+        return Response.json({ success: true, data: { enabled: false } })
+      }
+      if (path === '/api/user/login') {
+        return Response.json({ success: true, data: {
+          require_verification: true, flow_token: 'login-flow', methods: [{ method: '2fa', available: true }],
+        } })
+      }
+      assert.equal(path, '/api/user/login/verify')
+      assert.equal(init?.credentials, 'same-origin')
+      const body = JSON.parse(String(init?.body))
+      assert.deepEqual({ ...body, code: undefined }, { flow_token: 'login-flow', method: '2fa', code: undefined })
+      if (body.code === 'wrong') return Response.json({ success: false, message: 'Invalid code' }, { status: 401 })
+      return Response.json({ success: true, data: {
+        access_token: 'verified-token', access_expires_at: Math.floor(Date.now() / 1000) + 900,
+        session: { sid: 'verified-sid' }, user: { id: 20 },
+      } })
+    },
+    configurable: true,
+  })
+
+  const step = await login(location.origin, 'bob', 'secret-123')
+  assert.equal(step.kind, 'loginCode')
+  assert.equal(loadAuth(), null)
+  if (step.kind !== 'loginCode') return
+  await assert.rejects(submitLoginCode(location.origin, step.flowToken, 'wrong', step.authMode), { status: 401 })
+  assert.equal(loadAuth(), null)
+  assert.equal((await submitLoginCode(location.origin, step.flowToken, '123456', step.authMode)).kind, 'done')
+  assert.equal(loadAuth()?.sessionId, 'verified-sid')
+  assert.deepEqual(calls, [
+    '/api/user/login/encryption-key', '/api/user/login', '/api/user/login/verify', '/api/user/login/verify',
+  ])
+})
+
+test('cookie restore is shared, binds the expected SID, and drops invalid sessions', async () => {
+  const server = location.origin
+  saveAuth({ server, token: '', sessionId: 'expected-sid', expiresAt: 0, user: { id: 20 } })
+  let refreshCount = 0
+  let mismatch = false
+  Object.defineProperty(globalThis, 'fetch', {
+    value: async (input: string | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers)
+      if (String(input) === server + '/api/user/auth/refresh') {
+        ++refreshCount
+        assert.equal(headers.get('X-Auth-Session'), 'expected-sid')
+        assert.equal(headers.has('Authorization'), false)
+        assert.equal(init?.credentials, 'same-origin')
+        if (mismatch) {
+          return Response.json({ success: false, message: 'Conflict' }, { status: 409 })
+        }
+        return Response.json({ success: true, data: {
+          access_token: 'renewed-token', access_expires_at: Math.floor(Date.now() / 1000) + 900,
+          session: { sid: 'expected-sid' },
+        } })
+      }
+      assert.equal(String(input), server + '/api/user/self')
+      assert.equal(headers.get('Authorization'), 'Bearer renewed-token')
+      return Response.json({ success: true, data: { id: 20 } })
+    },
+    configurable: true,
+  })
+
+  assert.equal(loadAuth(), null)
+  const [first, second] = await Promise.all([restoreBrowserAuth(), restoreBrowserAuth()])
+  assert.deepEqual(first, second)
+  assert.ok(first)
+  assert.equal(refreshCount, 1)
+  assert.deepEqual(await requestWithAuth(first, '/api/user/self'), { id: 20 })
+  assert.equal(localStorage.getItem(AUTH_STORAGE_KEY)?.includes('renewed-token'), false)
+
+  mismatch = true
+  assert.equal(await restoreBrowserAuth(), null)
+  assert.equal(loadAuth(), null)
+  assert.equal(localStorage.getItem(AUTH_STORAGE_KEY), null)
 })
 
 test('signOut still clears local storage and reloads when revoke fails with network error or 401', async () => {

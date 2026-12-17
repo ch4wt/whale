@@ -1,9 +1,11 @@
-/** 聊天：用 PAT 换一个 API Key，再走 /v1 转发 */
-import type { StoredAuth } from './auth.js'
+/** 聊天：用当前登录凭证取得 API Key，再走 /v1 转发 */
+import { requestWithAuth, type StoredAuth } from './auth.js'
 import { request, requestRaw } from './http.js'
 
 const KEY_NAME = 'WhaleClient Web'
 const KEY_STORAGE = 'whaleclient:apikey'
+const keysInFlight = new Map<string, Promise<string>>()
+let keyCacheVersion = 0
 
 type TokenRow = { id: number; name: string; status?: number; key?: string }
 type TokenList = TokenRow[] | { items?: TokenRow[]; data?: TokenRow[] }
@@ -35,55 +37,52 @@ const rememberKey = (auth: StoredAuth, key: string): void => {
 
 /** 换账号登录前清掉上个账号缓存的 Key，否则会拿别人的 Key 聊天 */
 export const forgetApiKey = (): void => {
+  keyCacheVersion += 1
+  keysInFlight.clear()
   localStorage.removeItem(KEY_STORAGE)
 }
 
 /** 找到或创建一个 API Key；PAT 需要 api_key:read / reveal / write 三个权限 */
-export const ensureApiKey = async (auth: StoredAuth): Promise<string> => {
+export const ensureApiKey = (auth: StoredAuth): Promise<string> => {
   const cached = cachedKey(auth)
-  if (cached) return cached
+  if (cached) return Promise.resolve(cached)
+  const identity = JSON.stringify([auth.server, auth.user?.id, auth.sessionId ?? auth.token])
+  const pending = keysInFlight.get(identity)
+  if (pending) return pending
 
-  const list = await request<TokenList>(auth.server, '/api/token/?p=1&page_size=100', {
-    method: 'GET',
-    bearer: auth.token,
-  })
-  const existing = rows(list).find((row) => row.name === KEY_NAME && row.status === 1)
-  if (existing) {
-    const revealed = await request<{ key: string }>(auth.server, `/api/token/${existing.id}/key`, {
-      method: 'POST',
-      bearer: auth.token,
-    })
-    rememberKey(auth, revealed.key)
+  const version = keyCacheVersion
+  const preparation = (async () => {
+    const list = await requestWithAuth<TokenList>(auth, '/api/token/?p=1&page_size=100')
+    let token = rows(list).find((row) => row.name === KEY_NAME && row.status === 1)
+    if (!token) {
+      await requestWithAuth(auth, '/api/token/', {
+        method: 'POST',
+        json: {
+          name: KEY_NAME,
+          remain_quota: 0,
+          unlimited_quota: true,
+          expired_time: -1,
+          model_limits_enabled: false,
+          model_limits: '',
+          allow_ips: '',
+          group: '',
+        },
+      })
+      const search = await requestWithAuth<TokenList>(
+        auth, `/api/token/search?keyword=${encodeURIComponent(KEY_NAME)}`
+      )
+      token = rows(search).find((row) => row.name === KEY_NAME && row.status === 1)
+      if (!token) throw new Error('创建 API Key 后没有找到它')
+    }
+
+    const revealed = await requestWithAuth<{ key: string }>(auth, `/api/token/${token.id}/key`, { method: 'POST' })
+    if (version === keyCacheVersion) rememberKey(auth, revealed.key)
     return revealed.key
-  }
-
-  await request(auth.server, '/api/token/', {
-    method: 'POST',
-    bearer: auth.token,
-    json: {
-      name: KEY_NAME,
-      remain_quota: 0,
-      unlimited_quota: true,
-      expired_time: -1,
-      model_limits_enabled: false,
-      model_limits: '',
-      allow_ips: '',
-      group: '',
-    },
+  })().finally(() => {
+    if (keysInFlight.get(identity) === preparation) keysInFlight.delete(identity)
   })
-
-  const after = await request<TokenList>(auth.server, '/api/token/?p=1&page_size=100', {
-    method: 'GET',
-    bearer: auth.token,
-  })
-  const created = rows(after).find((row) => row.name === KEY_NAME && row.status === 1)
-  if (!created) throw new Error('创建 API Key 后没有找到它')
-  const revealed = await request<{ key: string }>(auth.server, `/api/token/${created.id}/key`, {
-    method: 'POST',
-    bearer: auth.token,
-  })
-  rememberKey(auth, revealed.key)
-  return revealed.key
+  keysInFlight.set(identity, preparation)
+  return preparation
 }
 
 export const listModels = async (server: string, key: string): Promise<string[]> => {

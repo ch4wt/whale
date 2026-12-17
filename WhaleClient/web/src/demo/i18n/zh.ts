@@ -37,6 +37,8 @@ export const zh = {
   accountErrExists: '这个手机号已经注册过了',
   accountErrNoUser: '这个手机号还没注册',
   accountErrBadPassword: '密码不对',
+  accountSessionInvalid: '服务端返回的登录会话不完整。',
+  accountSessionExpired: '登录已过期，请重新登录。',
   accountTitle: '账号',
   accountLogout: '退出登录',
   accountKeySet: 'API Key 已配置',

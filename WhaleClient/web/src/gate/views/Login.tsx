@@ -72,8 +72,6 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
   const [email, setEmail] = useState('')
   const [code, setCode] = useState('')
   const [step, setStep] = useState<CodeStep | null>(null)
-  /** 进入两步验证时是否是微信登录（微信登录没有密码可用于后续安全验证） */
-  const [viaWechat, setViaWechat] = useState(false)
   /** 与具体输入框无关的错误（网络、限流、权限等），显示在按钮上方 */
   const [error, setError] = useState('')
   const [fieldError, setFieldError] = useState<FieldError | null>(null)
@@ -150,7 +148,7 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
       localStorage.setItem(LAST_SERVER, server.trim())
 
       if (step?.kind === 'loginCode') {
-        const next = await submitLoginCode(server, step.flowToken, code.trim(), viaWechat ? null : password)
+        const next = await submitLoginCode(server, step.flowToken, code.trim(), step.authMode)
         advance(next)
         completed = next.kind === 'done'
         return
@@ -163,7 +161,6 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
 
       if (mode === 'wechat') {
         if (!code.trim()) throw new InputError('code', '请输入微信验证码')
-        setViaWechat(true)
         const next = await wechatLogin(server, code.trim())
         advance(next)
         completed = next.kind === 'done'
@@ -198,8 +195,8 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
         return
       }
 
-      setViaWechat(false)
       const next = await login(server, username.trim(), password, turnstile)
+      setPassword('')
       advance(next)
       completed = next.kind === 'done'
     } catch (e) {
@@ -237,7 +234,6 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
             submittingRef.current = true
             clearMessages()
             setBusy(true)
-            setViaWechat(true)
             let completed = false
             try {
               const next = await authingLogin(server)

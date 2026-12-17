@@ -2,9 +2,9 @@
  * 充值：易支付下单与兑换码，直接调用 new-api 的 /api/user/* 接口。
  * 支付完成后易支付会跳回 new-api 主站，客户端靠轮询订单状态得知到账。
  */
-import type { StoredAuth } from './auth.js'
+import { requestRawWithAuth, requestWithAuth, type StoredAuth } from './auth.js'
 import { isStandaloneMode } from '../../demo/utils/deviceEnv.js'
-import { ApiError, handleUnauthorizedResponse, request, requestRaw, responseError, type ApiEnvelope } from './http.js'
+import { ApiError, responseError, type ApiEnvelope } from './http.js'
 
 export type GiftRecord = {
   id: number
@@ -16,10 +16,7 @@ export type GiftRecord = {
 }
 
 export const fetchGiftRecords = async (auth: StoredAuth): Promise<GiftRecord[]> => {
-  const page = await request<{ items?: GiftRecord[] }>(auth.server, '/api/user/gift/self', {
-    method: 'GET',
-    bearer: auth.token,
-  })
+  const page = await requestWithAuth<{ items?: GiftRecord[] }>(auth, '/api/user/gift/self')
   return page?.items ?? []
 }
 
@@ -49,7 +46,7 @@ export const isReauthError = (error: unknown): boolean =>
   error instanceof ApiError && (error.status === 401 || error.status === 403)
 
 export const fetchTopupInfo = (auth: StoredAuth): Promise<TopupInfo> =>
-  request<TopupInfo>(auth.server, '/api/user/topup/info', { method: 'GET', bearer: auth.token })
+  requestWithAuth<TopupInfo>(auth, '/api/user/topup/info')
 
 /** 后台配置的支付方式里属于易支付的那些（支付宝、微信等） */
 export const epayMethods = (info: TopupInfo): PayMethod[] =>
@@ -64,17 +61,14 @@ type PaymentBody = ApiEnvelope<unknown> & { url?: string }
 const paymentRequest = async (auth: StoredAuth, path: string, json: unknown): Promise<PaymentBody> => {
   let response: Response
   try {
-    response = await requestRaw(auth.server, path, {
+    response = await requestRawWithAuth(auth, path, {
       method: 'POST',
-      bearer: auth.token,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(json),
     })
   } catch (error) {
+    if (error instanceof ApiError) throw error
     throw new ApiError(`连不上服务器：${(error as Error).message}`)
-  }
-  if (response.status === 401) {
-    handleUnauthorizedResponse(response.status, auth.token)
   }
   if (response.status === 403) throw new ApiError(SCOPE_DENIED_MESSAGE, 403)
 
@@ -174,10 +168,9 @@ type TopUpPage = { items?: { trade_no: string; status: TopUpStatus }[] }
 
 /** 查自己的充值订单状态；查不到返回 null */
 export const fetchTopUpStatus = async (auth: StoredAuth, tradeNo: string): Promise<TopUpStatus | null> => {
-  const page = await request<TopUpPage>(
-    auth.server,
-    `/api/user/topup/self?p=1&page_size=10&keyword=${encodeURIComponent(tradeNo)}`,
-    { method: 'GET', bearer: auth.token }
+  const page = await requestWithAuth<TopUpPage>(
+    auth,
+    `/api/user/topup/self?p=1&page_size=10&keyword=${encodeURIComponent(tradeNo)}`
   )
   return page?.items?.find((item) => item.trade_no === tradeNo)?.status ?? null
 }
@@ -185,7 +178,7 @@ export const fetchTopUpStatus = async (auth: StoredAuth, tradeNo: string): Promi
 /** 兑换成功返回到账额度（quota 单位） */
 export const redeemCode = async (auth: StoredAuth, key: string): Promise<number> => {
   try {
-    return await request<number>(auth.server, '/api/user/topup', { method: 'POST', bearer: auth.token, json: { key } })
+    return await requestWithAuth<number>(auth, '/api/user/topup', { method: 'POST', json: { key } })
   } catch (error) {
     if (error instanceof ApiError && error.status === 403) throw new ApiError(SCOPE_DENIED_MESSAGE, 403)
     throw error

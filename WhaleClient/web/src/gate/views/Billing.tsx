@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
 
-import { loadAuth, type StoredAuth } from '../api/auth.js'
-import { request } from '../api/http.js'
+import { loadAuth, requestWithAuth, type StoredAuth } from '../api/auth.js'
 import { fetchGiftRecords, type GiftRecord } from '../api/wallet.js'
 
 type TopUp = {
@@ -39,9 +38,8 @@ export const BillingContent = ({ auth: authProp }: { auth?: StoredAuth | null })
     }
     let alive = true
     setLoading(true)
-    request<{ items?: TopUp[] }>(auth.server, '/api/user/topup/self?p=1&size=50', {
+    requestWithAuth<{ items?: TopUp[] }>(auth, '/api/user/topup/self?p=1&size=50', {
       method: 'GET',
-      bearer: auth.token,
     })
       .then((page) => alive && setRows(page?.items ?? []))
       .catch((err: Error) => alive && setError(err.message))
@@ -52,7 +50,7 @@ export const BillingContent = ({ auth: authProp }: { auth?: StoredAuth | null })
     return () => {
       alive = false
     }
-  }, [auth?.server, auth?.token])
+  }, [auth])
 
   return (
     <div className='bill-page'>

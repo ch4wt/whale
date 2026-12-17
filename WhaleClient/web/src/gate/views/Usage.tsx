@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { fetchSelf, loadAuth, readAvatar, saveAvatar, updateAuthUser, type StoredAuth } from '../api/auth.js'
+import { fetchSelf, loadAuth, requestWithAuth, readAvatar, saveAvatar, updateAuthUser, type StoredAuth } from '../api/auth.js'
 import { request } from '../api/http.js'
 import { isReauthError } from '../api/wallet.js'
 import { accountStorageScope, signOut } from '../session.js'
@@ -234,11 +234,11 @@ export const Usage = ({ billingView, auth: authProp }: { billingView: boolean; a
         const [profile, site, page, data] = await Promise.all([
           fetchSelf(auth),
           request<Status>(auth.server, '/api/status', { method: 'GET' }).catch(() => ({}) as Status),
-          request<LogPage>(auth.server, '/api/log/self?p=1&size=100', { method: 'GET', bearer: auth.token }),
-          request<QuotaRow[]>(
-            auth.server,
+          requestWithAuth<LogPage>(auth, '/api/log/self?p=1&size=100', { method: 'GET' }),
+          requestWithAuth<QuotaRow[]>(
+            auth,
             `/api/data/self?start_timestamp=${now - 30 * 86400}&end_timestamp=${now}`,
-            { method: 'GET', bearer: auth.token }
+            { method: 'GET' }
           ).catch(() => []),
         ])
         if (!alive) return
@@ -447,7 +447,7 @@ export const Usage = ({ billingView, auth: authProp }: { billingView: boolean; a
 
       {recharging && auth ? (
         <Recharge
-          key={`${accountStorageScope(auth)}:${auth.token}`}
+          key={`${accountStorageScope(auth)}:${auth.sessionId ?? auth.token}`}
           auth={auth}
           unit={{ quotaPerUnit: unit, rate, displayType: status.quota_display_type }}
           onClose={() => setRecharging(false)}

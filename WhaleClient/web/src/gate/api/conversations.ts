@@ -1,7 +1,7 @@
 /** 云端会话同步 API：以服务端数据库为会话与消息的唯一数据源 */
 import type { FileAttachment } from '../../demo/services/chat/types.js'
-import { loadAuth, type StoredAuth } from './auth.js'
-import { ApiError, request } from './http.js'
+import { loadAuth, requestWithAuth, type StoredAuth } from './auth.js'
+import { ApiError } from './http.js'
 
 export type ConversationDTO = {
   id: string
@@ -103,7 +103,7 @@ const isDemoHash = (): boolean =>
 /** 判断当前会话是否启用了云端同步（#demo、未登录或 keyOnly 模式不请求 /api/conversations） */
 export const canSyncConversations = (auth: StoredAuth | null = loadAuth()): auth is StoredAuth => {
   if (isDemoHash()) return false
-  return Boolean(auth && auth.token && auth.token !== 'demo' && !auth.keyOnly)
+  return Boolean(auth && (auth.sessionId || auth.token) && auth.token !== 'demo' && !auth.keyOnly)
 }
 
 export const listConversations = async (
@@ -112,10 +112,7 @@ export const listConversations = async (
   if (!canSyncConversations(auth)) {
     return []
   }
-  const data = await request<ConversationListResponse>(auth.server, '/api/conversations', {
-    method: 'GET',
-    bearer: auth.token,
-  })
+  const data = await requestWithAuth<ConversationListResponse>(auth, '/api/conversations')
   return Array.isArray(data?.items) ? data.items : []
 }
 
@@ -126,13 +123,9 @@ export const getConversationMessages = async (
   if (!canSyncConversations(auth)) {
     throw new ApiError('当前未启用云端同步', 401)
   }
-  const data = await request<ConversationMessagesResponse>(
-    auth.server,
-    `/api/conversations/${encodeURIComponent(id)}/messages`,
-    {
-      method: 'GET',
-      bearer: auth.token,
-    }
+  const data = await requestWithAuth<ConversationMessagesResponse>(
+    auth,
+    `/api/conversations/${encodeURIComponent(id)}/messages`
   )
   return {
     conversation: data.conversation,
@@ -156,9 +149,8 @@ export const createConversation = async (
       updated_at: now,
     }
   }
-  return request<ConversationDTO>(auth.server, '/api/conversations', {
+  return requestWithAuth<ConversationDTO>(auth, '/api/conversations', {
     method: 'POST',
-    bearer: auth.token,
     json: input,
   })
 }
@@ -180,9 +172,8 @@ export const updateConversation = async (
       updated_at: now,
     }
   }
-  return request<ConversationDTO>(auth.server, `/api/conversations/${encodeURIComponent(id)}`, {
+  return requestWithAuth<ConversationDTO>(auth, `/api/conversations/${encodeURIComponent(id)}`, {
     method: 'PATCH',
-    bearer: auth.token,
     json: input,
   })
 }
@@ -196,12 +187,11 @@ export const updateConversationMessageAttachments = async (
   if (!canSyncConversations(auth)) {
     return
   }
-  await request<{ updated: boolean }>(
-    auth.server,
+  await requestWithAuth<{ updated: boolean }>(
+    auth,
     `/api/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/attachments`,
     {
       method: 'PUT',
-      bearer: auth.token,
       json: { attachments },
     }
   )
@@ -214,13 +204,10 @@ export const deleteConversation = async (
   if (!canSyncConversations(auth)) {
     return { id, deleted: true }
   }
-  return request<DeleteConversationResponse>(
-    auth.server,
+  return requestWithAuth<DeleteConversationResponse>(
+    auth,
     `/api/conversations/${encodeURIComponent(id)}`,
-    {
-      method: 'DELETE',
-      bearer: auth.token,
-    }
+    { method: 'DELETE' }
   )
 }
 
@@ -241,14 +228,10 @@ export const searchConversations = async (
   if (Number.isFinite(limit) && limit > 0) {
     params.set('limit', String(Math.min(100, Math.floor(limit))))
   }
-  const data = await request<ConversationSearchResponse>(
-    auth.server,
+  const data = await requestWithAuth<ConversationSearchResponse>(
+    auth,
     `/api/conversations/search?${params.toString()}`,
-    {
-      method: 'GET',
-      bearer: auth.token,
-      signal: options?.signal,
-    }
+    { signal: options?.signal }
   )
   return Array.isArray(data?.items) ? data.items : []
 }
@@ -269,9 +252,8 @@ export const importConversationsBatch = async (
     }))
     return { imported: items.length, items }
   }
-  const data = await request<ImportConversationsResponse>(auth.server, '/api/conversations/import', {
+  const data = await requestWithAuth<ImportConversationsResponse>(auth, '/api/conversations/import', {
     method: 'POST',
-    bearer: auth.token,
     json: input,
   })
   return {

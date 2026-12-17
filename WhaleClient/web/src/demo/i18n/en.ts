@@ -39,6 +39,8 @@ export const en = {
   accountErrExists: 'This phone number is already registered',
   accountErrNoUser: 'This phone number is not registered',
   accountErrBadPassword: 'Wrong password',
+  accountSessionInvalid: 'The server returned an incomplete sign-in session.',
+  accountSessionExpired: 'Your session has expired. Sign in again.',
   accountTitle: 'Account',
   accountLogout: 'Sign out',
   accountKeySet: 'API key set',

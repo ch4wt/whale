@@ -18,7 +18,10 @@ import {
   AUTH_STORAGE_KEY,
   DEMO_API_KEY_STORAGE,
   fetchSelf,
+  hasSavedBrowserSession,
   loadAuth,
+  restoreBrowserAuth,
+  saveAvatar,
   updateAuthUser,
   type StoredAuth,
 } from './gate/api/auth.js'
@@ -86,12 +89,13 @@ const Root = () => {
     demo ? { server: location.origin, token: 'demo', expiresAt: 0 } : loadAuth()
   )
   const [key, setKey] = useState<string | null>(() => {
-    const initial = demo ? 'sk-demo-preview' : localStorage.getItem(KEY_STORAGE)
+    const initial = demo ? 'sk-demo-preview' : auth ? localStorage.getItem(KEY_STORAGE) : null
     if (initial) setApiKey(initial)
     return initial
   })
   const [error, setError] = useState('')
   const [prepAttempt, setPrepAttempt] = useState(0)
+  const [restoring, setRestoring] = useState(() => !demo && !auth && hasSavedBrowserSession())
 
   const needsUserIdentity = Boolean(!demo && auth && !auth.keyOnly && !hasStableUserId(auth))
   const chatScope = demo ? 'demo' : accountStorageScope(auth)
@@ -108,10 +112,14 @@ const Root = () => {
       setKey(null)
       setError('')
       setAuth(null)
+      setRestoring(false)
     }
     const onStorage = (event: StorageEvent) => {
       if (demo || (event.key !== AUTH_STORAGE_KEY && event.key !== null)) return
       const nextAuth = loadAuth()
+      const restore = !nextAuth && hasSavedBrowserSession()
+      setRestoring(restore)
+      if (restore) setPrepAttempt((value) => value + 1)
       if (accountStorageScope(nextAuth) !== chatScope) {
         resetChatStore()
         setApiKey(null)
@@ -120,7 +128,10 @@ const Root = () => {
         setAuth(nextAuth)
         return
       }
-      if (nextAuth?.token !== auth?.token) {
+      if (nextAuth?.token !== auth?.token || nextAuth?.sessionId !== auth?.sessionId) {
+        resetChatStore()
+        setApiKey(null)
+        setKey(null)
         setError('')
         setAuth(nextAuth)
       }
@@ -133,10 +144,32 @@ const Root = () => {
       window.removeEventListener(AUTH_EXPIRED_EVENT, onAuthExpired)
       window.removeEventListener('storage', onStorage)
     }
-  }, [auth?.token, chatScope, demo])
+  }, [auth?.token, auth?.sessionId, chatScope, demo])
 
   useEffect(() => {
-    if (!auth || demo || (key && !needsUserIdentity)) return
+    if (!restoring || demo) return
+    let alive = true
+    setError('')
+    restoreBrowserAuth()
+      .then((restored) => {
+        if (!alive) return
+        if (!restored) {
+          setApiKey(null)
+          setKey(null)
+        }
+        setAuth(restored)
+        setRestoring(false)
+      })
+      .catch((err: Error) => {
+        if (alive) setError(err.message)
+      })
+    return () => {
+      alive = false
+    }
+  }, [demo, prepAttempt, restoring])
+
+  useEffect(() => {
+    if (route !== '#chat' || !auth || (key && !needsUserIdentity)) return
     let alive = true
     setError('')
     ;(async () => {
@@ -148,6 +181,7 @@ const Root = () => {
           if (self) {
             resolvedAuth = updateAuthUser(self) ?? { ...auth, user: { ...auth.user, ...self } }
             if (self.username) rememberUser(self.username)
+            saveAvatar(self.avatar ?? '')
           }
         } catch (err) {
           if (!alive) return
@@ -177,7 +211,7 @@ const Root = () => {
     return () => {
       alive = false
     }
-  }, [auth, demo, key, needsUserIdentity, prepAttempt])
+  }, [auth, key, needsUserIdentity, prepAttempt, route])
 
   const handleLoginDone = (value: StoredAuth) => {
     resetChatStore()
@@ -195,15 +229,6 @@ const Root = () => {
     return <SharePreviewPage hash={route} />
   }
 
-  if ((route === '#usage' || route === '#billing') && auth) {
-    return <Usage key={`${chatScope}:${auth.token}`} auth={auth} billingView={route === '#billing'} />
-  }
-
-  // 未登录看用量或账单：先登录，登录后自动停在本页
-  if (route === '#usage' || route === '#billing') {
-    return <Login onDone={handleLoginDone} />
-  }
-
   if (route === '#chat' && auth && key && !needsUserIdentity) {
     return (
       <>
@@ -213,7 +238,8 @@ const Root = () => {
     )
   }
 
-  if (route === '#chat' && auth) {
+  if ((route === '#chat' && auth) ||
+    (restoring && (route === '#chat' || route === '#usage' || route === '#billing'))) {
     return (
       <div className="login">
         <div className="login-card">
@@ -241,6 +267,13 @@ const Root = () => {
         </div>
       </div>
     )
+  }
+
+  // 登录后停在用量或账单页，由该页加载资料。
+  if (route === '#usage' || route === '#billing') {
+    return auth
+      ? <Usage key={`${chatScope}:${auth.sessionId ?? auth.token}`} auth={auth} billingView={route === '#billing'} />
+      : <Login onDone={handleLoginDone} />
   }
 
   // 首页：只要不在 #chat，就先看首页

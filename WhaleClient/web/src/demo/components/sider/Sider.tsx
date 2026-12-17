@@ -33,7 +33,7 @@ import { showToast } from '../base/toastState.js'
 import { openSettings } from '../settings/settingsDialogState.js'
 import { closeMobileSider, useMobileSider } from './mobileSiderState.js'
 import { SessionItem } from './SessionItem.js'
-import { fetchSelf, loadAuth, readAvatar, saveAvatar } from '../../../gate/api/auth.js'
+import { readAvatar } from '../../../gate/api/auth.js'
 import { createPortal } from 'react-dom'
 
 import { DownloadPopover } from '../../../gate/views/DownloadPopover.js'
@@ -55,18 +55,6 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
     const sync = () => setAvatar(readAvatar())
     const syncUser = () => setUserName(readSession()?.username ?? '')
     window.addEventListener('whaleclient:avatar', sync)
-    const auth = loadAuth()
-    if (auth) {
-      fetchSelf(auth)
-        .then((profile) => {
-          const remote = (profile as { avatar?: string } | null)?.avatar
-          if (remote) {
-            saveAvatar(remote)
-            sync()
-          }
-        })
-        .catch(() => undefined)
-    }
     window.addEventListener('whaleclient:user', syncUser)
     return () => {
       window.removeEventListener('whaleclient:avatar', sync)
