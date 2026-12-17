@@ -1,0 +1,144 @@
+name: whale-production
+
+x-logging: &logging
+  driver: local
+  options:
+    max-size: 10m
+    max-file: '3'
+
+services:
+  edge:
+    build:
+      context: ../..
+      dockerfile: deploy/production/chat.Dockerfile
+    restart: unless-stopped
+    security_opt: ['no-new-privileges:true']
+    ports:
+      - '0.0.0.0:80:80'
+      - '0.0.0.0:443:443'
+    volumes:
+      - type: bind
+        source: ${ADMIN_ACCESS_FILE:-/etc/whale/admin-access.conf}
+        target: /etc/nginx/admin-access.conf
+        read_only: true
+        bind:
+          create_host_path: false
+      - ${TLS_CERT_DIR:-/etc/letsencrypt}:/etc/letsencrypt:ro
+      - ${ACME_WEBROOT:-/var/www/whale-acme}:/var/www/acme:ro
+    ulimits:
+      nofile:
+        soft: 16384
+        hard: 16384
+    logging: *logging
+    networks:
+      edge:
+        ipv4_address: 172.29.64.2
+
+  new-api:
+    build:
+      context: ../..
+      dockerfile: ${NEW_API_DOCKERFILE:-Dockerfile}
+    restart: unless-stopped
+    security_opt: ['no-new-privileges:true']
+    cap_drop: [ALL]
+    environment:
+      SQL_DSN: ${SQL_DSN:?Set the PostgreSQL application DSN}
+      LOG_SQL_DSN: ${LOG_SQL_DSN:-}
+      REDIS_CONN_STRING: ${REDIS_CONN_STRING:?Set the Redis connection string}
+      SESSION_SECRET: ${SESSION_SECRET:?Generate SESSION_SECRET}
+      CRYPTO_SECRET: ${CRYPTO_SECRET:?Generate CRYPTO_SECRET}
+      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-true}
+      SESSION_COOKIE_TRUSTED_URL: ${SESSION_COOKIE_TRUSTED_URL:?Set the public HTTPS origins}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:?Set the Nginx IP address}
+      STREAMING_TIMEOUT: ${STREAMING_TIMEOUT:-300}
+      RELAY_RESPONSE_HEADER_TIMEOUT: ${RELAY_RESPONSE_HEADER_TIMEOUT:-1800}
+      MAX_REQUEST_BODY_MB: ${MAX_REQUEST_BODY_MB:-128}
+      SQL_MAX_OPEN_CONNS: ${SQL_MAX_OPEN_CONNS:-40}
+      SQL_MAX_IDLE_CONNS: ${SQL_MAX_IDLE_CONNS:-10}
+      SQL_MAX_LIFETIME: ${SQL_MAX_LIFETIME:-300}
+      NODE_TYPE: ${NODE_TYPE:-master}
+      AUTHING_ENABLED: ${AUTHING_ENABLED:-false}
+      AUTHING_APP_ID: ${AUTHING_APP_ID:-}
+      AUTHING_APP_SECRET: ${AUTHING_APP_SECRET:-}
+      AUTHING_HOST: ${AUTHING_HOST:-}
+      AUTHING_REDIRECT_URI: ${AUTHING_REDIRECT_URI:-}
+      AUTHING_CHAT_REDIRECT_URI: ${AUTHING_CHAT_REDIRECT_URI:-}
+    volumes:
+      - app_state:/data
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:3000/api/status']
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+    ulimits:
+      nofile:
+        soft: 16384
+        hard: 16384
+    logging: *logging
+    networks: [edge, state]
+
+  postgres:
+    profiles: [local-state]
+    image: ${POSTGRES_IMAGE:-postgres:16-bookworm}
+    restart: unless-stopped
+    security_opt: ['no-new-privileges:true']
+    environment:
+      POSTGRES_DB: whale
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:-}
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:-}
+    command: [postgres, -c, 'max_connections=${POSTGRES_MAX_CONNECTIONS:-80}', -c, 'password_encryption=scram-sha-256']
+    shm_size: 256m
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./init-postgres.sh:/docker-entrypoint-initdb.d/10-whale.sh:ro
+    healthcheck:
+      test: [CMD-SHELL, 'PGPASSWORD="$$APP_DB_PASSWORD" psql -h 127.0.0.1 -U whale -d whale -Atqc "SELECT 1"']
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    logging: *logging
+    networks: [state]
+
+  redis:
+    profiles: [local-state]
+    image: ${REDIS_IMAGE:-redis:7.4-bookworm}
+    restart: unless-stopped
+    security_opt: ['no-new-privileges:true']
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    command:
+      - sh
+      - -ec
+      - |
+        case "$$REDIS_PASSWORD" in ''|*[!0-9a-f]*) exit 1 ;; esac
+        umask 077
+        printf 'appendonly yes\nrequirepass %s\n' "$$REDIS_PASSWORD" > /run/redis/redis.conf
+        chown redis:redis /run/redis/redis.conf
+        exec docker-entrypoint.sh redis-server /run/redis/redis.conf
+    tmpfs:
+      - /run/redis:mode=0755
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: [CMD-SHELL, 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -qx PONG']
+      interval: 10s
+      timeout: 3s
+      retries: 6
+    logging: *logging
+    networks: [state]
+
+networks:
+  edge:
+    ipam:
+      config:
+        - subnet: 172.29.64.0/24
+  state:
+    internal: true
+
+volumes:
+  pg_data:
+  redis_data:
+  app_state:

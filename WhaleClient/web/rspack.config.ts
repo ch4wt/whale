@@ -36,7 +36,7 @@ const resolveAppVersion = (): string => {
 const appVersion = resolveAppVersion()
 
 /** 联调目标：/api 与 /v1 转发到哪个后端 */
-const proxyTarget = process.env.DS_API_BASE || 'http://nlb-mzyxzqfly9br3tjbzz.cn-beijing.nlb.aliyuncsslb.com'
+const proxyTarget = process.env.DS_API_BASE || 'http://127.0.0.1:3000'
 
 export const createConfig = ({
   apiOrigin = process.env.DS_API_ORIGIN ?? '',

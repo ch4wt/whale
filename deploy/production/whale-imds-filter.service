@@ -1,0 +1,13 @@
+[Unit]
+Description=Block forwarded traffic to ECS instance metadata
+After=docker.service
+Requires=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -ec '/usr/sbin/iptables -w -C DOCKER-USER -d 100.100.100.200/32 -j REJECT || /usr/sbin/iptables -w -I DOCKER-USER 1 -d 100.100.100.200/32 -j REJECT'
+
+[Install]
+WantedBy=docker.service

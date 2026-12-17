@@ -1,0 +1,18 @@
+[Unit]
+Description=Back up Whale PostgreSQL and avatars to private OSS
+After=docker.service network-online.target whale-imds-filter.service
+Wants=network-online.target
+Requires=docker.service whale-imds-filter.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/whale/backup.env
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/bin/bash /opt/whale/deploy/production/backup.sh
+StateDirectory=whale-backup
+StateDirectoryMode=0700
+UMask=0077
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=strict
+TimeoutStartSec=2h

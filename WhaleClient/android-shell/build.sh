@@ -3,14 +3,18 @@
 # aapt2 + javac + d8 + zipalign + apksigner，可重复执行。
 #
 # 用法：
-#   ./build.sh                     默认：官方接口、应用名 DeepSeek Chat、不预填 Key
+#   ./build.sh                     默认：本机网关、不预填 Key
 #   ./build.sh --web               先构建网页再打包
 #   ./build.sh --clean             清空中间产物
 #
 # 变体参数（环境变量）：
 #   DS_APP_NAME        应用显示名，默认 "DeepSeek Chat"
 #   DS_PKG             包名，默认 whale.app（不同包名可同时安装）
-#   DS_UPSTREAM        上游 API，默认 https://api.deepseek.com
+#   DS_UPSTREAM        上游 API，默认 http://127.0.0.1:3000（真机需配置可访问的地址）
+#   DS_KEYSTORE        仓库外的现有签名库路径
+#   DS_KS_ALIAS        签名别名
+#   DS_KS_PASS         签名库口令，通过环境变量提供
+#   DS_KEY_PASS        私钥口令，缺省时使用 DS_KS_PASS
 #   DS_STRIP_ANTHROPIC true 时把 /anthropic 前缀去掉（ModelHub 需要）
 #   DS_DEFAULT_KEY     首次启动预填的 API Key（空 = 不预填）
 #   DS_APK_SUFFIX      APK 文件名后缀，如 -ds
@@ -30,7 +34,7 @@ BT="35.0.0"
 PLATFORM="android-35"
 PKG="${DS_PKG:-whale.app}"
 APP_NAME="${DS_APP_NAME:-小虎鲸}"
-UPSTREAM="${DS_UPSTREAM:-http://nlb-m49t3666wybeevyd16.cn-beijing.nlb.aliyuncsslb.com}"
+UPSTREAM="${DS_UPSTREAM:-http://127.0.0.1:3000}"
 STRIP_ANTHROPIC="${DS_STRIP_ANTHROPIC:-false}"
 DEFAULT_KEY="${DS_DEFAULT_KEY:-}"
 PORT_BASE="${DS_PORT_BASE:-18731}"
@@ -46,9 +50,7 @@ fi
 VERSION_CODE="2"
 VERSION_NAME="1.0.1"
 APK_NAME="deepseek-chat-${VERSION_NAME}${DS_APK_SUFFIX:-}.apk"
-KEYSTORE="$APP_DIR/deepseek-app.keystore"
-KS_PASS="deepseekapp"
-KS_ALIAS="deepseekapp"
+
 PKG_PATH="$(printf '%s' "$PKG" | tr '.' '/')"
 
 log() { printf '\033[1m[build]\033[0m %s\n' "$*"; }
@@ -63,6 +65,14 @@ for arg in "$@"; do
     *) die "未知参数：${arg}（用法：./build.sh [--clean] [--web]）" ;;
   esac
 done
+
+# 验证签名配置后再生成构建产物。
+: "${DS_KEYSTORE:?请设置仓库外的签名库 DS_KEYSTORE}"
+: "${DS_KS_ALIAS:?请设置签名别名 DS_KS_ALIAS}"
+: "${DS_KS_PASS:?请设置签名口令 DS_KS_PASS}"
+[ -f "$DS_KEYSTORE" ] || die "找不到签名库：$DS_KEYSTORE"
+export DS_KS_PASS
+export DS_KEY_PASS="${DS_KEY_PASS:-$DS_KS_PASS}"
 
 # ---------------------------------------------------------------- 1. JDK
 resolve_jdk() {
@@ -172,16 +182,6 @@ else
   log "上游=$UPSTREAM 端口段=$PORT_BASE 预填Key=无"
 fi
 
-# ---------------------------------------------------------------- 6. keystore
-if [ ! -f "$KEYSTORE" ]; then
-  log "生成签名密钥：$KEYSTORE"
-  "$JAVA_HOME/bin/keytool" -genkeypair \
-    -keystore "$KEYSTORE" -storetype PKCS12 \
-    -storepass "$KS_PASS" -keypass "$KS_PASS" -alias "$KS_ALIAS" \
-    -keyalg RSA -keysize 2048 -validity 10000 \
-    -dname "CN=DeepSeek Chat Local, OU=Local Build, O=Local, L=Local, ST=Local, C=CN" >/dev/null
-fi
-
 # ---------------------------------------------------------------- 7. 资源编译
 log "aapt2 compile"
 "$AAPT2" compile --dir "$BUILD/res" -o "$BUILD/res.zip"
@@ -230,8 +230,8 @@ OUT="$DIST/$APK_NAME"
 rm -f "$OUT" "$OUT.idsig"
 log "apksigner sign -> $OUT"
 "$APKSIGNER" sign \
-  --ks "$KEYSTORE" --ks-key-alias "$KS_ALIAS" \
-  --ks-pass "pass:$KS_PASS" --key-pass "pass:$KS_PASS" \
+  --ks "$DS_KEYSTORE" --ks-key-alias "$DS_KS_ALIAS" \
+  --ks-pass env:DS_KS_PASS --key-pass env:DS_KEY_PASS \
   --out "$OUT" "$BUILD/aligned.apk"
 
 # ---------------------------------------------------------------- 11. 构建信息

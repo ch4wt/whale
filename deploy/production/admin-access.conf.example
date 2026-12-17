@@ -1,0 +1,3 @@
+# Replace this documentation address with the administrator's public IP/CIDR.
+allow 192.0.2.10/32;
+deny all;
