@@ -1,6 +1,7 @@
 import clsx from 'clsx'
 import { useEffect, useRef, useState } from 'react'
 import {
+  type AuthUser,
   changePassword,
   fetchSelf,
   loadAuth,
@@ -38,7 +39,7 @@ export const AccountPanel = () => {
   const session = readSession()
   const fileInputRef = useRef<HTMLInputElement>(null)
 
-  const [profile, setProfile] = useState<{ username?: string; email?: string } | null>(null)
+  const [profile, setProfile] = useState<AuthUser | null>(null)
   const [avatar, setAvatar] = useState<string | null>(() => readAvatar())
   const [viewingAvatar, setViewingAvatar] = useState(false)
 
@@ -75,6 +76,10 @@ export const AccountPanel = () => {
     }
   }, [auth])
 
+  const nextRename = profile?.username_next_change_at ? new Date(profile.username_next_change_at) : null
+  const renameHint = nextRename && nextRename.getTime() > Date.now()
+    ? t('whaleNext', { date: nextRename.toLocaleString() })
+    : t('whaleRule')
   const displayName = profile?.username || auth?.user?.username || session?.username || '-'
   const canEditProfile = Boolean(auth && !auth.keyOnly)
   const securityUrl = authingConfig?.securityUrl?.startsWith('https://')
@@ -105,10 +110,10 @@ export const AccountPanel = () => {
     setBusy('name')
     setError('')
     try {
-      await updateUsername(auth, nextName)
+      const updated = await updateUsername(auth, nextName)
       rememberUser(nextName)
-      updateAuthUser({ username: nextName })
-      setProfile((prev) => ({ ...prev, username: nextName }))
+      updateAuthUser(updated)
+      setProfile(updated)
       window.dispatchEvent(new Event('whaleclient:user'))
       setNameDraft('')
       setEditingName(false)
@@ -193,6 +198,7 @@ export const AccountPanel = () => {
         <div className={styles.row}>
           <div className={styles.text}>
             <div className={styles.label}>{t('accountUsernameLabel')}</div>
+            <small>{profile?.email || '—'}</small>
           </div>
           {!editingName ? (
             <div className={styles.accountValueGroup}>
@@ -207,12 +213,13 @@ export const AccountPanel = () => {
                     setEditingName(true)
                   }}
                 >
-                  {t('accountEdit')}
+                  {t('whaleRename')}
                 </button>
               ) : null}
             </div>
           ) : null}
         </div>
+        {editingName && <small>{renameHint}</small>}
         {editingName ? (
           <div className={styles.accountExpandForm}>
             <input

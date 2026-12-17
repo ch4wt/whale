@@ -96,6 +96,25 @@ api.interceptors.response.use(
     const skipErrorHandler = config?.skipErrorHandler
     const status = error?.response?.status
 
+    if (
+      status === 403 &&
+      error.response.data?.code === 'PHONE_BINDING_REQUIRED'
+    ) {
+      const { user, accessToken, setUser } = useAuthStore.getState().auth
+      if (
+        user &&
+        accessToken &&
+        config?.headers?.Authorization === `Bearer ${accessToken}` &&
+        !user.compliance?.requires_phone_binding
+      ) {
+        setUser({
+          ...user,
+          compliance: { ...user.compliance, requires_phone_binding: true },
+        })
+      }
+      throw error
+    }
+
     if (status === 401) {
       if (config && !config.skipAuthRefresh && !config.authRetry) {
         config.authRetry = true

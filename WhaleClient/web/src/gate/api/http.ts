@@ -40,7 +40,18 @@ export const clearExpiredAuth = (): void => {
   }
 }
 
+export const PHONE_REQUIRED = 'whaleclient:phone-required'
+export const checkPhoneResponse = async (response: Response) => {
+  if (response.status !== 403) return
+  const data = await response
+    .clone()
+    .json()
+    .catch(() => null)
+  if (data?.code === 'PHONE_BINDING_REQUIRED') window.dispatchEvent(new Event(PHONE_REQUIRED))
+}
+
 export type ApiEnvelope<T> = {
+  code?: string
   success?: boolean
   message?: string
   data?: T
@@ -69,9 +80,8 @@ export const responseError = (response: Response, body: ApiEnvelope<unknown> | n
   if (response.status === 429) return new ApiError(rateLimitMessage(response.headers.get('Retry-After')), 429)
   const original = body?.message === 'error' && typeof body.data === 'string' ? body.data : body?.message
   const fallback = response.status === 401 ? '登录已过期，请重新登录' : `HTTP ${response.status}`
-  const message =
-    translateServerMessage(body?.message_key, body?.message_params) || original || fallback
-  return new ApiError(message, response.status, body?.message_key)
+  const message = translateServerMessage(body?.message_key, body?.message_params) || original || fallback
+  return new ApiError(message, response.status, body?.code ?? body?.message_key)
 }
 
 export const normalizeServer = (input: string): string => {
@@ -105,6 +115,7 @@ export const request = async <T>(
     throw new ApiError(`连不上服务器：${(error as Error).message}`)
   }
 
+  await checkPhoneResponse(response)
   const text = await response.text()
   let body: ApiEnvelope<T> | null = null
   try {
@@ -127,7 +138,7 @@ export const request = async <T>(
         : response.status >= 500
           ? '服务暂时不可用，请稍后再试'
           : `HTTP ${response.status}`
-    throw new ApiError(translated || body?.message || fallback, response.status, body?.message_key)
+    throw new ApiError(translated || body?.message || fallback, response.status, body?.code ?? body?.message_key)
   }
   return (body?.data ?? (body as unknown)) as T
 }
@@ -139,5 +150,7 @@ export const requestRaw = async (
 ): Promise<Response> => {
   const headers = new Headers(init.headers)
   if (init.bearer) headers.set('Authorization', `Bearer ${init.bearer}`)
-  return fetch(`${server}${path}`, { ...init, credentials: 'omit', headers })
+  const response = await fetch(`${server}${path}`, { ...init, credentials: 'omit', headers })
+  await checkPhoneResponse(response)
+  return response
 }

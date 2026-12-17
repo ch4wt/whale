@@ -385,7 +385,7 @@ test('password login and concurrent chat initialization reuse the session withou
   const user = { id: 20, username: 'bob' }
   const steps = [
     ['GET /api/user/login/encryption-key', { enabled: false }],
-    ['POST /api/user/login', {
+    ['POST /api/auth/login', {
       access_token: 'session-bob',
       access_expires_at: Math.floor(Date.now() / 1000) + 900,
       session: { sid: 'sid-bob' },
@@ -404,7 +404,7 @@ test('password login and concurrent chat initialization reuse the session withou
       const step = steps[calls.length]
       calls.push(call)
       assert.equal(call, step?.[0])
-      assert.equal(init?.credentials, url.pathname === '/api/user/login' ? 'same-origin' : 'omit')
+      assert.equal(init?.credentials, url.pathname === '/api/auth/login' ? 'same-origin' : 'omit')
       if (calls.length > 2) assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer session-bob')
       return Response.json({ success: true, data: step[1] })
     },
@@ -438,7 +438,7 @@ test('password login keeps server-required 2FA and completes only after a valid 
       if (path === '/api/user/login/encryption-key') {
         return Response.json({ success: true, data: { enabled: false } })
       }
-      if (path === '/api/user/login') {
+      if (path === '/api/auth/login') {
         return Response.json({ success: true, data: {
           require_verification: true, flow_token: 'login-flow', methods: [{ method: '2fa', available: true }],
         } })
@@ -465,7 +465,7 @@ test('password login keeps server-required 2FA and completes only after a valid 
   assert.equal((await submitLoginCode(location.origin, step.flowToken, '123456', step.authMode)).kind, 'done')
   assert.equal(loadAuth()?.sessionId, 'verified-sid')
   assert.deepEqual(calls, [
-    '/api/user/login/encryption-key', '/api/user/login', '/api/user/login/verify', '/api/user/login/verify',
+    '/api/user/login/encryption-key', '/api/auth/login', '/api/user/login/verify', '/api/user/login/verify',
   ])
 })
 

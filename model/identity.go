@@ -107,6 +107,9 @@ func ApplyIdentityPatchWithTx(tx *gorm.DB, userID int, patch UserIdentityPatch) 
 		if prev == entry.patch.Value {
 			continue
 		}
+		if entry.column == "phone" {
+			updates["phone_verified_at"] = nil
+		}
 		if entry.patch.Value == "" {
 			updates[entry.column] = nil
 			continue

@@ -252,6 +252,7 @@ type securityMailbox struct {
 // Use a real local SMTP boundary so delivery, failure and code handling are
 // exercised without exporting test-only mail hooks from production packages.
 func newSecurityMailbox(t *testing.T) *securityMailbox {
+	setupAuthCodeStore(t)
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -748,7 +749,10 @@ func TestSecurityAccountEmailConcurrentClaimsHaveOneOwner(t *testing.T) {
 	secondIdentity, err := service.ParseAccessToken(bundle.AccessToken)
 	require.NoError(t, err)
 	start, results := make(chan struct{}), make(chan error, 2)
-	for _, identity := range []service.AuthIdentity{firstIdentity, secondIdentity} {
+	cache := setupAuthCodeStore(t)
+	for i, identity := range []service.AuthIdentity{firstIdentity, secondIdentity} {
+		// Both challenges must be outstanding, but sending twice within a minute is prohibited.
+		cache.SetTime(time.Now().Add(time.Duration(i) * time.Minute))
 		flow := startSecurityEmailBinding(t, identity, "shared@example.com", service.VerificationMethodPassword)
 		code := mailbox.code(t, flow.Email)
 		go func(identity service.AuthIdentity, token, code string) {

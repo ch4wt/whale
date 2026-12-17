@@ -36,12 +36,15 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { sendPasswordResetEmail } from '@/features/auth/api'
+import { ImageCode } from '@/features/auth/components/image-code'
 import {
   forgotPasswordFormSchema,
   PASSWORD_RESET_COUNTDOWN,
 } from '@/features/auth/constants'
+import { useImageCode } from '@/features/auth/hooks/use-image-code'
 import { useTurnstile } from '@/features/auth/hooks/use-turnstile'
 import { useCountdown } from '@/hooks/use-countdown'
+import { useStatus } from '@/hooks/use-status'
 import { handleServerError } from '@/lib/handle-server-error'
 import { AuthOperationError } from '@/lib/secure-verification'
 import { createServerError } from '@/lib/server-error-message'
@@ -52,6 +55,8 @@ export function ForgotPasswordForm({
   ...props
 }: React.HTMLAttributes<HTMLFormElement>) {
   const { t } = useTranslation()
+  const { status } = useStatus()
+  const captcha = useImageCode(status?.captcha_enabled === true)
   const [isLoading, setIsLoading] = useState(false)
 
   const {
@@ -78,7 +83,11 @@ export function ForgotPasswordForm({
 
     setIsLoading(true)
     try {
-      const res = await sendPasswordResetEmail(data.email, turnstileToken)
+      const res = await sendPasswordResetEmail(
+        data.email,
+        turnstileToken,
+        captcha.proof
+      )
       if (res?.success) {
         form.reset()
         startCountdown()
@@ -93,6 +102,7 @@ export function ForgotPasswordForm({
         AuthOperationError.from(_error, t('Failed to send reset email'))
       )
     } finally {
+      captcha.refresh()
       setIsLoading(false)
     }
   }
@@ -118,6 +128,7 @@ export function ForgotPasswordForm({
           )}
         />
 
+        <ImageCode challenge={captcha} />
         <Button
           type='submit'
           className='mt-2'

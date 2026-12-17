@@ -141,12 +141,13 @@ export async function sendEmailVerification(
 export function startEmailBinding(
   email: string,
   proofToken: string,
-  signal: AbortSignal
+  signal: AbortSignal,
+  captcha?: import('@/features/auth/types').CaptchaProof
 ): Promise<EmailBindingFlow> {
   return authResult(
     api.post(
       '/api/oauth/email/bind/start',
-      { email },
+      { email, ...captcha },
       {
         ...authRequestOptions,
         headers: { 'X-Security-Proof': proofToken },
@@ -159,12 +160,13 @@ export function startEmailBinding(
 
 export function resendEmailBinding(
   flowToken: string,
-  signal: AbortSignal
+  signal: AbortSignal,
+  captcha?: import('@/features/auth/types').CaptchaProof
 ): Promise<EmailBindingFlow> {
   return authResult(
     api.post(
       '/api/oauth/email/bind/resend',
-      { flow_token: flowToken },
+      { flow_token: flowToken, ...captcha },
       {
         ...authRequestOptions,
         singleUseAuthorization: true,

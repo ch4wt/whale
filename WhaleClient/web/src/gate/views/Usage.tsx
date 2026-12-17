@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
-import { fetchSelf, loadAuth, requestWithAuth, readAvatar, saveAvatar, updateAuthUser, type StoredAuth } from '../api/auth.js'
+import { fetchSelf, loadAuth, requestWithAuth, readAvatar, saveAvatar, updateAuthUser, type StoredAuth, type AuthUser } from '../api/auth.js'
+import { useTranslate } from '../../demo/i18n/index.js'
+import { Button } from '../../demo/components/base/Button.js'
 import { request } from '../api/http.js'
 import { isReauthError } from '../api/wallet.js'
 import { accountStorageScope, signOut } from '../session.js'
@@ -8,7 +10,7 @@ import { AccountDialog } from './AccountDialog.js'
 import { AppDialog } from './AppDialog.js'
 import { BillingContent } from './Billing.js'
 
-type Self = { username?: string; quota?: number; used_quota?: number; request_count?: number }
+type Self = AuthUser & { used_quota?: number; request_count?: number }
 type LogRow = {
   id?: number
   created_at: number
@@ -197,6 +199,7 @@ const Chart = ({
 
 export const Usage = ({ billingView, auth: authProp }: { billingView: boolean; auth?: StoredAuth | null }) => {
   // 只读一次：每次渲染新建对象会让下面的 effect 反复请求
+  const t = useTranslate()
   const [storedAuth] = useState(loadAuth)
   const auth = authProp !== undefined ? authProp : storedAuth
   const [self, setSelf] = useState<Self | null>(null)
@@ -335,7 +338,12 @@ export const Usage = ({ billingView, auth: authProp }: { billingView: boolean; a
         </main>
       ) : (
       <main className="pf-main">
-        <h1 className="pf-title">用量信息</h1>
+        <div className="pf-heading">
+          <h1 className="pf-title">用量信息</h1>
+          {self && !auth.keyOnly && <Button size="s" variant="outlined" onClick={() => setAccountOpen(true)}>
+            {t('whaleRename')}
+          </Button>}
+        </div>
         <div className="pf-note">所有日期均按 GMT+8 时间显示，数据可能有 5 分钟延迟</div>
 
         {error ? <div className="pf-error">{error}</div> : null}
@@ -461,7 +469,7 @@ export const Usage = ({ billingView, auth: authProp }: { billingView: boolean; a
           }}
         />
       ) : null}
-      {accountOpen ? <AccountDialog onClose={() => setAccountOpen(false)} /> : null}
+      {accountOpen ? <AccountDialog initialProfile={self} onUpdate={setSelf} onClose={() => setAccountOpen(false)} /> : null}
       {appOpen ? <AppDialog onClose={() => setAppOpen(false)} /> : null}
     </div>
   )

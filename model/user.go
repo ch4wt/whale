@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
@@ -91,6 +92,10 @@ type User struct {
 	GitHubId             string                     `json:"github_id" gorm:"column:github_id;index"`
 	DiscordId            string                     `json:"discord_id" gorm:"column:discord_id;index"`
 	OidcId               string                     `json:"oidc_id" gorm:"column:oidc_id;index"`
+	UsernameUpdatedAt    *time.Time                 `json:"-"`
+	UsernameChangeCount  int                        `json:"-" gorm:"not null;default:0"`
+	PhoneVerifiedAt      *time.Time                 `json:"-"`
+	AuthProvider         string                     `json:"-" gorm:"type:varchar(32);not null;default:local_email"`
 	Phone                *string                    `json:"-" gorm:"type:varchar(32);uniqueIndex"`
 	WeChatUnionId        *string                    `json:"-" gorm:"column:wechat_unionid;type:varchar(64);index"`
 	AuthingId            *string                    `json:"-" gorm:"column:authing_id;type:varchar(128);uniqueIndex"`
@@ -122,6 +127,7 @@ type User struct {
 }
 
 func (user *User) BeforeCreate(_ *gorm.DB) error {
+	user.Email = NormalizeEmail(user.Email)
 	if user.Quota != 0 && user.PaidQuota == 0 && user.GiftQuota == 0 {
 		user.PaidQuota = user.Quota
 	}
@@ -549,7 +555,7 @@ func GetSelfUserById(id int) (*User, error) {
 		"group", "quota", "paid_quota", "gift_quota", "used_quota", "request_count", "aff_code", "aff_count",
 		"aff_quota", "aff_history", "inviter_id", "linux_do_id", "setting",
 		"stripe_customer", "auth_version",
-		"authing_id", hasPasswordSQL,
+		"authing_id", "phone_verified_at", "username_updated_at", "username_change_count", hasPasswordSQL,
 	}).First(&profile, "id = ?", id).Error
 	profile.User.HasPassword = profile.HasPassword
 	return &profile.User, err
@@ -1010,7 +1016,11 @@ func (user *User) ClearBinding(bindingType string) error {
 		if nullableColumns[column] {
 			clearVal = nil
 		}
-		if err := tx.Model(&User{}).Where("id = ?", user.Id).Update(column, clearVal).Error; err != nil {
+		updates := map[string]any{column: clearVal}
+		if column == "phone" {
+			updates["phone_verified_at"] = nil
+		}
+		if err := tx.Model(&User{}).Where("id = ?", user.Id).Updates(updates).Error; err != nil {
 			return err
 		}
 		if nullableColumns[column] {
@@ -1154,20 +1164,30 @@ func (user *User) ValidateAndFill() (err error) {
 	if username == "" || password == "" {
 		return ErrUserEmptyCredentials
 	}
-	// find by username or email
-	err = DB.Where("username = ? OR email = ?", username, username).First(user).Error
+	if err := user.LookupLogin(username); err != nil {
+		return err
+	}
+	if !user.HasLocalPassword() || !common.ValidatePasswordAndHash(password, user.Password) || user.Status != common.UserStatusEnabled {
+		return ErrInvalidCredentials
+	}
+	return nil
+}
+
+func (user *User) LookupLogin(identifier string) error {
+	query := DB.Where("username = ?", identifier)
+	if strings.Contains(identifier, "@") {
+		query = DB.Where("email = ?", NormalizeEmail(identifier))
+	}
+	err := query.First(user).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) && strings.Contains(identifier, "@") {
+		// Retain historical email-shaped usernames only if no email owns the identifier.
+		err = DB.Where("username = ?", identifier).First(user).Error
+	}
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return ErrInvalidCredentials
+	}
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return ErrInvalidCredentials
-		}
 		return fmt.Errorf("%w: %v", ErrDatabase, err)
-	}
-	if !user.HasLocalPassword() {
-		return ErrInvalidCredentials
-	}
-	okay := common.ValidatePasswordAndHash(password, user.Password)
-	if !okay || user.Status != common.UserStatusEnabled {
-		return ErrInvalidCredentials
 	}
 	return nil
 }
@@ -1283,11 +1303,22 @@ func ResetUserPasswordByEmail(email string, password string) error {
 	if err != nil {
 		return err
 	}
+	return ResetAccountPassword(user, password)
+}
+
+func ResetAccountPassword(user *User, password string) error {
 	hashedPassword, err := common.HashAccountPassword(password)
 	if err != nil {
 		return err
 	}
 	if err = DB.Transaction(func(tx *gorm.DB) error {
+		var current User
+		if err := lockForUpdate(tx).First(&current, user.Id).Error; err != nil {
+			return err
+		}
+		if current.Email != user.Email || current.AuthVersion != user.AuthVersion || current.Status != common.UserStatusEnabled {
+			return ErrUserSessionInactive
+		}
 		if _, err := IncrementUserAuthVersionWithTx(tx, user.Id); err != nil {
 			return err
 		}

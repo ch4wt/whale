@@ -1,3 +1,4 @@
+import {checkPhoneResponse} from '../../../gate/api/http.js'
 import { translate, type TranslationMessage } from '../../i18n/index.js'
 import type { FileAttachment } from '../chat/types.js'
 import { readMessageEvent } from './parseEvent.js'
@@ -98,6 +99,7 @@ export const request = async (url: string, init: RequestInit): Promise<Response>
     throw new ApiError('network', error instanceof Error ? error.message : String(error))
   }
   if (!response.ok) {
+    await checkPhoneResponse(response)
     throw await readErrorResponse(response)
   }
   return response

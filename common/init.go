@@ -101,6 +101,13 @@ func InitEnv() {
 			}
 		}
 	}
+	SMTPServer = GetEnvOrDefaultString("SMTP_HOST", GetEnvOrDefaultString("SMTP_SERVER", SMTPServer))
+	SMTPAccount = GetEnvOrDefaultString("SMTP_USERNAME", GetEnvOrDefaultString("SMTP_ACCOUNT", SMTPAccount))
+	SMTPFrom = GetEnvOrDefaultString("SMTP_FROM", SMTPAccount)
+	SMTPToken = GetEnvOrDefaultString("SMTP_PASSWORD", GetEnvOrDefaultString("SMTP_TOKEN", SMTPToken))
+	SMTPPort = GetEnvOrDefault("SMTP_PORT", SMTPPort)
+	SMTPSSLEnabled = GetEnvOrDefaultBool("SMTP_SSL_ENABLED", SMTPPort == 465)
+	SMTPForceAuthLogin = GetEnvOrDefaultBool("SMTP_FORCE_AUTH_LOGIN", false)
 	SMTPStartTLSEnabled = GetEnvOrDefaultBool("SMTP_STARTTLS_ENABLE", GetEnvOrDefaultBool("SMTP_STARTTLS_ENABLED", false))
 	SMTPInsecureSkipVerify = GetEnvOrDefaultBool("SMTP_INSECURE_SKIP_VERIFY", GetEnvOrDefaultBool("SMTP_TLS_INSECURE_SKIP_VERIFY", false))
 

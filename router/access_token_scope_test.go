@@ -35,6 +35,7 @@ var accessTokenExemptRoutes = []string{
 	"GET /api/user/groups",
 
 	// Anonymous account entry points.
+	"GET /api/auth/capabilities", "GET /api/auth/captcha", "POST /api/auth/login", "POST /api/auth/register", "POST /api/auth/reset-password", "GET /api/auth/wechat/url", "GET /api/auth/wechat/callback",
 	"GET /api/auth/authing/config",
 	"POST /api/auth/authing/callback",
 	"GET /api/verification",

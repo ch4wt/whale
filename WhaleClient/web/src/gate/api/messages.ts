@@ -5,6 +5,15 @@
  */
 const ZH: Record<string, string> = {
   // 登录、注册
+  'Enter a new image verification code': '请重新输入图形验证码',
+  'Image verification code': '图形验证码',
+  'Invalid invitation code': '邀请码无效',
+  'Use 8–128 characters including letters and numbers': '密码须为 8–128 位，包含字母和数字',
+  'Username change is on cooldown': '暂时无法再次修改用户名，请在冷却期结束后重试',
+  'Username is invalid, reserved or already taken': '用户名格式不正确、属于保留名称或已被占用',
+  'Verify your phone number to continue': '请先验证手机号再继续',
+  'Sign in again to verify your phone': '请重新登录后验证手机号',
+  'Please agree to the legal terms first': '请先阅读并同意用户服务协议和隐私政策',
   'Password login has been disabled by administrator': '管理员关闭了密码登录',
   'Username or password is incorrect, or user has been banned': '用户名或密码错误，或用户已被封禁',
   'User has been banned': '用户已被封禁',

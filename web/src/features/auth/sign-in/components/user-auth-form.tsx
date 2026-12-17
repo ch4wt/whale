@@ -40,10 +40,12 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { login, wechatLoginByCode } from '@/features/auth/api'
+import { ImageCode } from '@/features/auth/components/image-code'
 import { LegalConsent } from '@/features/auth/components/legal-consent'
 import { OAuthProviders } from '@/features/auth/components/oauth-providers'
 import { loginFormSchema } from '@/features/auth/constants'
 import { useAuthRedirect } from '@/features/auth/hooks/use-auth-redirect'
+import { useImageCode } from '@/features/auth/hooks/use-image-code'
 import { useTurnstile } from '@/features/auth/hooks/use-turnstile'
 import { beginPasskeyLogin, finishPasskeyLogin } from '@/features/auth/passkey'
 import {
@@ -84,6 +86,8 @@ export function UserAuthForm({
   const loginFailedMessage = t('Login failed')
 
   const { status } = useStatus()
+  const [captchaRequired, setCaptchaRequired] = useState(false)
+  const captcha = useImageCode(captchaRequired)
   const passkeyLoginEnabled = Boolean(
     status?.passkey_login ?? status?.data?.passkey_login
   )
@@ -180,11 +184,13 @@ export function UserAuthForm({
     try {
       const res = await login({
         username: data.username,
+        captcha: captcha.proof,
         password: data.password,
         turnstile: submittedTurnstileToken,
         passwordEncryptionEnabled: passwordLoginEncryptionEnabled,
       })
 
+      if (res.captcha_required) setCaptchaRequired(true)
       if (res.success) {
         form.setValue('password', '')
         if (await handleLoginResult(res.data, redirectTo)) {
@@ -196,6 +202,7 @@ export function UserAuthForm({
     } catch (error: unknown) {
       handleServerError(AuthOperationError.from(error, loginFailedMessage))
     } finally {
+      captcha.refresh()
       setIsLoading(false)
     }
   }
@@ -398,6 +405,7 @@ export function UserAuthForm({
               )}
             />
 
+            <ImageCode challenge={captcha} />
             {/* Submit Button */}
             <Button
               type='submit'

@@ -113,7 +113,7 @@ export const BillingContent = ({ auth: authProp }: { auth?: StoredAuth | null })
             <tbody>
               {rows.map((row) => (
                 <tr key={row.id}>
-                  <td className='mono'>{row.trade_no}</td>
+                  <td className='mono'>{row.trade_no.replace(/^((?:SUB(?:BAL)?)?USR)\d+NO/, '$1••NO')}</td>
                   <td>{statusText(row.status)}</td>
                   <td>¥{Number(row.money ?? 0).toFixed(2)}</td>
                   <td>{row.payment_method || '—'}</td>

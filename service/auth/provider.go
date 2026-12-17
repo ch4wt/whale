@@ -52,9 +52,9 @@ func ValidExternalID(value string, maxLen int) bool {
 	return value != "" && len(value) <= maxLen && externalID.MatchString(value)
 }
 
-func Enabled() bool { return common.GetEnvOrDefaultBool("AUTHING_ENABLED", false) }
+func Enabled() bool { return common.Authentication().Authing }
 func AdminPasswordOnly() bool {
-	return Enabled() && common.GetEnvOrDefaultBool("AUTHING_ADMIN_PASSWORD_ONLY", false)
+	return common.Authentication().AdminPasswordOnly
 }
 
 // AuthorizationCodeProvider adds the browser challenge for redirect-based providers.

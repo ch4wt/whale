@@ -34,6 +34,7 @@ import { getAffiliateCode } from './lib/storage'
 import type { TelegramAuthorization } from './lib/telegram-login'
 import type { VerificationOperation } from './secure-verification/types'
 import type {
+  CaptchaProof,
   LoginPayload,
   LoginResponse,
   Login2FAResponse,
@@ -71,6 +72,7 @@ export async function login(payload: LoginPayload): Promise<LoginResponse> {
       {
         username: payload.username,
         ...passwordFields,
+        ...payload.captcha,
       },
       { skipAuthRefresh: true }
     )
@@ -151,9 +153,18 @@ export async function logout(): Promise<ApiResponse> {
 // Send password reset email
 export async function sendPasswordResetEmail(
   email: string,
-  turnstile?: string
+  turnstile?: string,
+  captcha?: CaptchaProof
 ): Promise<ApiResponse> {
   const res = await api.get('/api/reset_password', {
+    headers: captcha
+      ? {
+          'X-Captcha-ID': captcha.captcha_id,
+          'X-Captcha-Code': captcha.captcha_code,
+        }
+      : undefined,
+    skipAuthRefresh: true,
+    singleUseAuthorization: true,
     params: { email, turnstile },
   })
   return res.data
@@ -287,8 +298,12 @@ export async function telegramLogin(
 // ----------------------------------------------------------------------------
 
 // User registration
-export async function register(payload: RegisterPayload): Promise<ApiResponse> {
+export async function register(
+  payload: RegisterPayload
+): Promise<LoginResponse> {
   const res = await api.post(`/api/user/register`, payload, {
+    skipAuthRefresh: true,
+    singleUseAuthorization: true,
     params: { turnstile: payload.turnstile ?? '' },
   })
   return res.data
@@ -297,9 +312,18 @@ export async function register(payload: RegisterPayload): Promise<ApiResponse> {
 // Send email verification code
 export async function sendEmailVerification(
   email: string,
-  turnstile?: string
+  turnstile?: string,
+  captcha?: CaptchaProof
 ): Promise<ApiResponse> {
   const res = await api.get('/api/verification', {
+    headers: captcha
+      ? {
+          'X-Captcha-ID': captcha.captcha_id,
+          'X-Captcha-Code': captcha.captcha_code,
+        }
+      : undefined,
+    skipAuthRefresh: true,
+    singleUseAuthorization: true,
     params: { email, turnstile },
   })
   return res.data

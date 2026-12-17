@@ -3,6 +3,7 @@ package controller
 import (
 	"errors"
 	"net/http"
+	"net/url"
 	"os"
 	"time"
 
@@ -39,7 +40,14 @@ func StartAuthing(c *gin.Context) {
 func startAuthingFlow(c *gin.Context, req oauthStateRequest) {
 	chat := c.Query("client") == "chat"
 	provider, err := auth.NewAuthingProvider(chat)
-	if err != nil || c.GetHeader("Origin") != provider.Origin() || (chat && req.Intent == model.AuthFlowIntentBind) {
+	origin := c.GetHeader("Origin")
+	// A same-origin GET often carries only Referer. Never relax POST origin checks.
+	if origin == "" && c.Request.Method == http.MethodGet && c.GetHeader("Sec-Fetch-Site") == "same-origin" {
+		if ref, parseErr := url.Parse(c.Request.Referer()); parseErr == nil && ref.User == nil {
+			origin = ref.Scheme + "://" + ref.Host
+		}
+	}
+	if err != nil || origin != provider.Origin() || (chat && req.Intent == model.AuthFlowIntentBind) {
 		writeAccountStatusError(c, http.StatusForbidden, "OAuth failed")
 		return
 	}

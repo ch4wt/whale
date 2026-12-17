@@ -28,6 +28,9 @@ import (
 )
 
 type LoginRequest struct {
+	captchaInput
+	Identifier        string `json:"identifier"`
+	Email             string `json:"email"`
 	Username          string `json:"username"`
 	Password          string `json:"password"`
 	PasswordEncrypted string `json:"password_encrypted"`
@@ -62,7 +65,13 @@ func Login(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	username := loginRequest.Username
+	username := strings.TrimSpace(loginRequest.Identifier)
+	if username == "" {
+		username = strings.TrimSpace(loginRequest.Username)
+	}
+	if username == "" {
+		username = strings.TrimSpace(loginRequest.Email)
+	}
 	password := loginRequest.Password
 	if common.PasswordLoginEncryptionEnabled {
 		if loginRequest.PasswordEncrypted == "" || loginRequest.EncryptionKeyID == "" {
@@ -79,29 +88,7 @@ func Login(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	user := model.User{
-		Username: username,
-		Password: password,
-	}
-	err = user.ValidateAndFill()
-	if err != nil {
-		switch {
-		case errors.Is(err, model.ErrDatabase):
-			common.SysLog(common.LogText("Login database error for user %s: %v", username, err))
-			common.ApiErrorT(c, "Database error, please contact the administrator")
-		case errors.Is(err, model.ErrUserEmptyCredentials):
-			common.ApiErrorT(c, "Invalid parameters")
-		default:
-			common.ApiErrorT(c, "Username or password is incorrect, or user has been banned")
-		}
-		return
-	}
-
-	if auth.AdminPasswordOnly() && user.Role < common.RoleAdminUser {
-		common.ApiErrorT(c, "Username or password is incorrect, or user has been banned")
-		return
-	}
-	setupLogin(&user, nil, c)
+	authenticatePassword(c, username, password, loginRequest.captchaInput)
 }
 
 // loginMethodFromContext 根据请求路径推导登录方式，用于登录审计日志。
@@ -215,92 +202,88 @@ func writeLoginResponse(c *gin.Context, user *model.User, bundle *service.AuthBu
 			"access_expires_at": bundle.AccessExpiresAt,
 			"session":           bundle.Session,
 			"user":              buildSelfUserData(user),
+			"compliance":        compliance(user),
 		},
 	})
 }
 
 func Register(c *gin.Context) {
-	if !common.RegisterEnabled {
-		common.ApiErrorT(c, "New user registration has been disabled by administrator")
+	if !common.Authentication().EmailRegister {
+		featureDisabled(c)
 		return
 	}
-	if !common.PasswordRegisterEnabled || auth.AdminPasswordOnly() {
-		common.ApiErrorT(c, "Password registration has been disabled by administrator, please use third-party account verification")
+	var req struct {
+		Email            string `json:"email"`
+		Code             string `json:"email_code"`
+		VerificationCode string `json:"verification_code"`
+		Password         string `json:"password"`
+		Invite           string `json:"invite_code"`
+		Aff              string `json:"aff_code"`
+		Terms            bool   `json:"agreed_terms"`
+	}
+	if common.DecodeJson(c.Request.Body, &req) != nil {
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	var user model.User
-	err := common.DecodeJson(c.Request.Body, &user)
+	if !req.Terms {
+		common.ApiErrorT(c, "Please agree to the legal terms first")
+		return
+	}
+	email, err := service.ValidateAccountEmail(req.Email)
 	if err != nil {
-		common.ApiErrorT(c, "Invalid parameters")
+		writeSecurityOperationError(c, err)
 		return
 	}
-	user.Username = strings.TrimSpace(user.Username)
-	user.Email = model.NormalizeEmail(user.Email)
-	if user.Username == "" {
-		common.ApiErrorT(c, "Invalid parameters")
+	if !validWhalePassword(req.Password) {
+		common.ApiErrorT(c, "Use 8–128 characters including letters and numbers")
 		return
 	}
-	if err := common.Validate.Struct(&user); err != nil {
-		common.ApiErrorT(c, "Invalid input {{error}}", map[string]any{"error": err.Error()})
-		return
+	if req.Invite == "" {
+		req.Invite = req.Aff
 	}
-	if common.EmailVerificationEnabled {
-		if user.Email == "" || user.VerificationCode == "" {
-			common.ApiErrorT(c, "Email verification is enabled, please enter email address and verification code")
+	inviter := 0
+	if code := strings.TrimSpace(req.Invite); code != "" {
+		inviter, err = model.GetUserIdByAffCode(code)
+		if err != nil || inviter == 0 {
+			common.ApiErrorT(c, "Invalid invitation code")
 			return
 		}
-		if !common.VerifyCodeWithKey(user.Email, user.VerificationCode, common.EmailVerificationPurpose) {
-			common.ApiErrorT(c, "Verification code is incorrect or has expired")
+	}
+	if req.Code == "" {
+		req.Code = req.VerificationCode
+	}
+	if !auth.ConsumeCode(c.Request.Context(), "register", email, req.Code) {
+		common.ApiErrorT(c, "Verification code is incorrect or has expired")
+		return
+	}
+	var cleanUser model.User
+	for range 6 {
+		name := auth.RandomUsername()
+		var count int64
+		if err := model.DB.Unscoped().Model(&model.User{}).Where("LOWER(username)=?", name).Count(&count).Error; err != nil {
+			authUnavailable(c)
 			return
 		}
-		if err := model.EnsureEmailAvailable(user.Email, 0); err != nil {
+		if count != 0 {
+			continue
+		}
+		cleanUser = model.User{Username: name, DisplayName: name, Email: email, Password: req.Password, InviterId: inviter, Role: common.RoleCommonUser}
+		if err := cleanUser.Insert(inviter); err != nil {
 			if errors.Is(err, model.ErrEmailAlreadyTaken) {
 				common.ApiErrorT(c, "Email address is already in use")
 				return
 			}
-			common.ApiErrorT(c, "Database error, please contact the administrator")
+			if exists, _ := model.CheckUserExistOrDeleted(name, ""); exists {
+				cleanUser = model.User{}
+				continue
+			}
+			authUnavailable(c)
 			return
 		}
+		break
 	}
-	emailForExistCheck := ""
-	if common.EmailVerificationEnabled {
-		emailForExistCheck = user.Email
-	}
-	exist, err := model.CheckUserExistOrDeleted(user.Username, emailForExistCheck)
-	if err != nil {
-		common.ApiErrorT(c, "Database error, please contact the administrator")
-		common.SysLog(common.LogText("CheckUserExistOrDeleted error: %v", err))
-		return
-	}
-	if exist {
-		common.ApiErrorT(c, "Username already exists or has been deleted")
-		return
-	}
-	affCode := user.AffCode // this code is the inviter's code, not the user's own code
-	inviterId, _ := model.GetUserIdByAffCode(affCode)
-	cleanUser := model.User{
-		Username:    user.Username,
-		Password:    user.Password,
-		DisplayName: user.Username,
-		InviterId:   inviterId,
-		Role:        common.RoleCommonUser, // 明确设置角色为普通用户
-	}
-	if common.EmailVerificationEnabled {
-		cleanUser.Email = user.Email
-	}
-	if err := cleanUser.Insert(inviterId); err != nil {
-		if errors.Is(err, model.ErrEmailAlreadyTaken) {
-			common.ApiErrorT(c, "Email address is already in use")
-			return
-		}
-		common.ApiError(c, err)
-		return
-	}
-
-	// 获取插入后的用户ID
-	var insertedUser model.User
-	if err := model.DB.Where("username = ?", cleanUser.Username).First(&insertedUser).Error; err != nil {
-		common.ApiErrorT(c, "User registration failed or user ID retrieval failed")
+	if cleanUser.Id == 0 {
+		authUnavailable(c)
 		return
 	}
 	// 生成默认令牌
@@ -313,7 +296,7 @@ func Register(c *gin.Context) {
 		}
 		// 生成默认令牌
 		token := model.Token{
-			UserId:             insertedUser.Id, // 使用插入后的用户ID
+			UserId:             cleanUser.Id, // 使用插入后的用户ID
 			Name:               i18n.T(c, i18n.MsgUserDefaultTokenName, map[string]any{"Username": cleanUser.Username}),
 			Key:                key,
 			CreatedTime:        common.GetTimestamp(),
@@ -333,11 +316,8 @@ func Register(c *gin.Context) {
 		}
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-	})
-	return
+	c.Set("login_method", "password")
+	setupLogin(&cleanUser, nil, c)
 }
 
 type adminUserView struct {
@@ -533,36 +513,39 @@ func buildSelfUserData(user *model.User) map[string]any {
 	permissions := calculateUserPermissions(user.Role)
 	permissions["admin_permissions"] = authz.Capabilities(user.Id, user.Role)
 	return map[string]any{
-		"id":                user.Id,
-		"username":          user.Username,
-		"display_name":      user.DisplayName,
-		"avatar":            user.Avatar,
-		"has_password":      user.HasPassword,
-		"authing_bound":     user.AuthingId != nil,
-		"role":              user.Role,
-		"status":            user.Status,
-		"email":             user.Email,
-		"github_id":         user.GitHubId,
-		"discord_id":        user.DiscordId,
-		"oidc_id":           user.OidcId,
-		"wechat_id":         user.WeChatId,
-		"telegram_id":       user.TelegramId,
-		"group":             user.Group,
-		"quota":             user.Quota,
-		"paid_quota":        user.PaidQuota,
-		"gift_quota":        user.GiftQuota,
-		"used_quota":        user.UsedQuota,
-		"request_count":     user.RequestCount,
-		"aff_code":          user.AffCode,
-		"aff_count":         user.AffCount,
-		"aff_quota":         user.AffQuota,
-		"aff_history_quota": user.AffHistoryQuota,
-		"inviter_id":        user.InviterId,
-		"linux_do_id":       user.LinuxDOId,
-		"setting":           user.Setting,
-		"stripe_customer":   user.StripeCustomer,
-		"sidebar_modules":   userSetting.SidebarModules, // 正确提取sidebar_modules字段
-		"permissions":       permissions,
+		"id":                      user.Id,
+		"username":                user.Username,
+		"compliance":              compliance(user),
+		"username_next_change_at": user.NextRename(),
+		"username_change_count":   user.UsernameChangeCount,
+		"display_name":            user.DisplayName,
+		"avatar":                  user.Avatar,
+		"has_password":            user.HasPassword,
+		"authing_bound":           user.AuthingId != nil,
+		"role":                    user.Role,
+		"status":                  user.Status,
+		"email":                   user.Email,
+		"github_id":               user.GitHubId,
+		"discord_id":              user.DiscordId,
+		"oidc_id":                 user.OidcId,
+		"wechat_id":               user.WeChatId,
+		"telegram_id":             user.TelegramId,
+		"group":                   user.Group,
+		"quota":                   user.Quota,
+		"paid_quota":              user.PaidQuota,
+		"gift_quota":              user.GiftQuota,
+		"used_quota":              user.UsedQuota,
+		"request_count":           user.RequestCount,
+		"aff_code":                user.AffCode,
+		"aff_count":               user.AffCount,
+		"aff_quota":               user.AffQuota,
+		"aff_history_quota":       user.AffHistoryQuota,
+		"inviter_id":              user.InviterId,
+		"linux_do_id":             user.LinuxDOId,
+		"setting":                 user.Setting,
+		"stripe_customer":         user.StripeCustomer,
+		"sidebar_modules":         userSetting.SidebarModules, // 正确提取sidebar_modules字段
+		"permissions":             permissions,
 	}
 }
 
@@ -882,6 +865,17 @@ func AdminClearUserBinding(c *gin.Context) {
 	})
 }
 
+func ChangeUsername(c *gin.Context) {
+	var req struct {
+		Username string `json:"username"`
+	}
+	if common.DecodeJson(c.Request.Body, &req) != nil || req.Username == "" {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	renameSelf(c, req.Username, "")
+}
+
 func UpdateSelf(c *gin.Context) {
 	var requestData map[string]any
 	if err := common.DecodeJson(c.Request.Body, &requestData); err != nil {
@@ -986,6 +980,11 @@ func UpdateSelf(c *gin.Context) {
 			writeSecurityOperationError(c, err)
 			return
 		}
+		if cleanUser.Username != "" && cleanUser.Username != current.Username {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		cleanUser.Username = ""
 		firstPassword := !current.HasLocalPassword()
 		scope := service.VerificationScopePasswordChange
 		if firstPassword {
@@ -1021,20 +1020,14 @@ func UpdateSelf(c *gin.Context) {
 		return
 	}
 	if cleanUser.Username != "" {
-		if current, err := model.GetUserById(cleanUser.Id, false); err == nil && current.Username != cleanUser.Username {
-			recordUserSecurityAudit(c, cleanUser.Id, "user.username_change", map[string]any{
-				"from": current.Username,
-				"to":   cleanUser.Username,
-			})
-		}
-	}
-	if err := cleanUser.Update(false); err != nil {
-		common.ApiError(c, err)
+		renameSelf(c, cleanUser.Username, cleanUser.DisplayName)
 		return
 	}
-
-	c.JSON(http.StatusOK, gin.H{"success": true, "message": ""})
-	return
+	if err := cleanUser.Update(false); err != nil {
+		authUnavailable(c)
+		return
+	}
+	common.ApiSuccess(c, nil)
 }
 
 func DeleteUser(c *gin.Context) {
@@ -1585,4 +1578,23 @@ func UpdateUserSetting(c *gin.Context) {
 	}
 
 	common.ApiSuccessT(c, "Settings updated", nil)
+}
+
+func renameSelf(c *gin.Context, name, display string) {
+	updated, err := model.RenameUser(c.GetInt("id"), name, display)
+	if errors.Is(err, model.ErrUsernameCooldown) {
+		common.ApiErrorT(c, "Username change is on cooldown")
+		return
+	}
+	if errors.Is(err, model.ErrUsernameUnavailable) {
+		common.ApiErrorT(c, "Username is invalid, reserved or already taken")
+		return
+	}
+	if err != nil {
+		authUnavailable(c)
+		return
+	}
+	recordUserSecurityAudit(c, updated.Id, "user.username_change", map[string]any{"to": updated.Username})
+	updated.HasPassword = updated.HasLocalPassword()
+	common.ApiSuccess(c, buildSelfUserData(updated))
 }

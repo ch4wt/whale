@@ -1,5 +1,13 @@
 {
   "translation": {
+    "Enter a new image verification code": "Saisissez un nouveau code visuel",
+    "Image verification code": "Code de vérification visuel",
+    "Invalid invitation code": "Code d’invitation invalide",
+    "Use 8\u2013128 characters including letters and numbers": "Utilisez 8 à 128 caractères avec des lettres et des chiffres",
+    "Username change is on cooldown": "Veuillez patienter avant de changer à nouveau de nom",
+    "Username is invalid, reserved or already taken": "Nom invalide, réservé ou déjà utilisé",
+    "Verify your phone number to continue": "Vérifiez votre téléphone pour continuer",
+    "Sign in again to verify your phone": "Reconnectez-vous pour vérifier votre téléphone",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

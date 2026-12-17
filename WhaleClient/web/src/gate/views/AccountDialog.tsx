@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 
 import {
+  type AuthUser,
   changePassword,
   fetchSelf,
   loadAuth,
@@ -10,17 +11,27 @@ import {
   updateUsername,
   uploadAvatar,
 } from '../api/auth.js'
+import { useIsMobile, useMobileViewport } from '../../demo/app/viewport.js'
 import { useTranslate } from '../../demo/i18n/index.js'
 import { request } from '../api/http.js'
 import { readSession, rememberUser } from '../session.js'
 import { AvatarViewer } from './AvatarViewer.js'
 
 /** 账号管理：头像、用户名、密码 */
-export const AccountDialog = ({ onClose }: { onClose: () => void }) => {
+export const AccountDialog = ({
+  initialProfile,
+  onUpdate,
+  onClose,
+}: {
+  initialProfile: AuthUser | null
+  onUpdate: (user: AuthUser) => void
+  onClose: () => void
+}) => {
+  const frame = useMobileViewport(useIsMobile())
   const t = useTranslate()
   const [securityUrl, setSecurityUrl] = useState('')
   const [auth] = useState(loadAuth)
-  const [profile, setProfile] = useState<{ username?: string; email?: string } | null>(null)
+  const [profile, setProfile] = useState<AuthUser | null>(initialProfile)
   const [nameDraft, setNameDraft] = useState('')
   const [pwdCurrent, setPwdCurrent] = useState('')
   const [pwdNext, setPwdNext] = useState('')
@@ -40,6 +51,14 @@ export const AccountDialog = ({ onClose }: { onClose: () => void }) => {
         if (alive && config.securityUrl?.startsWith('https://')) setSecurityUrl(config.securityUrl)
       })
       .catch(() => undefined)
+    return () => {
+      alive = false
+    }
+  }, [auth])
+
+  useEffect(() => {
+    if (!auth || initialProfile) return
+    let alive = true
     fetchSelf(auth)
       .then((value) => {
         if (!alive) return
@@ -54,7 +73,7 @@ export const AccountDialog = ({ onClose }: { onClose: () => void }) => {
     return () => {
       alive = false
     }
-  }, [auth])
+  }, [auth, initialProfile])
 
   const saveName = async () => {
     if (!auth || !nameDraft.trim()) return
@@ -62,11 +81,12 @@ export const AccountDialog = ({ onClose }: { onClose: () => void }) => {
     setError('')
     setMessage('')
     try {
-      await updateUsername(auth, nameDraft.trim())
+      const updated = await updateUsername(auth, nameDraft.trim())
       const nextName = nameDraft.trim()
       rememberUser(nextName)
-      updateAuthUser({ username: nextName })
-      setProfile((prev) => ({ ...prev, username: nextName }))
+      updateAuthUser(updated)
+      setProfile(updated)
+      onUpdate(updated)
       window.dispatchEvent(new Event('whaleclient:user'))
       setMessage('用户名已更新')
       setNameDraft('')
@@ -109,10 +129,15 @@ export const AccountDialog = ({ onClose }: { onClose: () => void }) => {
     }
   }
 
+  const nextRename = profile?.username_next_change_at ? new Date(profile.username_next_change_at) : null
+  const renameHint =
+    nextRename && nextRename.getTime() > Date.now()
+      ? t('whaleNext', { date: nextRename.toLocaleString() })
+      : t('whaleRule')
   const displayName = profile?.username || session?.username || '-'
 
   return (
-    <div className='acc-mask' onClick={onClose}>
+    <div ref={frame} className='acc-mask' onClick={onClose}>
       <div className='acc-dialog' onClick={(event) => event.stopPropagation()}>
         <div className='acc-head'>
           <span>账号管理</span>
@@ -140,7 +165,12 @@ export const AccountDialog = ({ onClose }: { onClose: () => void }) => {
           <strong>{displayName}</strong>
         </div>
         <div className='acc-field'>
-          <span>新用户名</span>
+          <span>{t('whaleEmail')}</span>
+          <strong>{profile?.email || '—'}</strong>
+        </div>
+        <div className='acc-field'>
+          <span>{t('whaleRename')}</span>
+          <small>{renameHint}</small>
           <div className='acc-inline'>
             <input
               value={nameDraft}
@@ -149,7 +179,12 @@ export const AccountDialog = ({ onClose }: { onClose: () => void }) => {
               placeholder='输入新用户名'
               onChange={(event) => setNameDraft(event.target.value)}
             />
-            <button type='button' disabled={busy === 'name'} onClick={saveName}>
+            <button
+              type='button'
+              aria-label={t('whaleRename')}
+              disabled={busy === 'name' || !nameDraft.trim()}
+              onClick={saveName}
+            >
               保存
             </button>
           </div>

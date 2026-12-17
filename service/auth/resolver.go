@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -122,7 +123,8 @@ func resolve(tx *gorm.DB, v VerifiedIdentity, session *model.AuthSessionIdentity
 			return nil, false, ErrPhone
 		}
 		username := "u_" + strings.ToLower(rand.Text()[:18])
-		owner = &model.User{
+		now := time.Now().UTC()
+		owner = &model.User{PhoneVerifiedAt: &now, AuthProvider: v.Provider,
 			Username: username, DisplayName: username, Password: rand.Text() + rand.Text(),
 			Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AuthVersion: 1,
 			Phone: &v.Phone, WeChatId: v.WeChatOpenID,
@@ -145,6 +147,9 @@ func resolve(tx *gorm.DB, v VerifiedIdentity, session *model.AuthSessionIdentity
 		"wechat_id": &owner.WeChatId, "phone": owner.Phone,
 	}
 	changes := map[string]any{}
+	if v.Phone != "" && owner.PhoneVerifiedAt == nil {
+		changes["phone_verified_at"] = time.Now().UTC()
+	}
 	for _, f := range fields {
 		if f.value == "" {
 			continue

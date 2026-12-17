@@ -27,6 +27,16 @@ const ChatIcon = () => (
   </svg>
 )
 
+function invitationURL() {
+  const url = new URL(location.pathname, location.origin)
+  const invitation = new URLSearchParams(location.search)
+  for (const key of ['aff', 'invite']) {
+    const value = invitation.get(key)
+    if (value) url.searchParams.set(key, value)
+  }
+  return url
+}
+
 /** 首页：配色与版式对齐 deepseek.com */
 export const Landing = () => {
   const [text, setText] = useState('')
@@ -37,16 +47,14 @@ export const Landing = () => {
   /** 已登录直接看用量，未登录先去登录 */
   const openAccount = () => {
     const target = loadAuth() ? '#usage' : '#chat'
-    const url = new URL(location.href)
-    url.search = ''
+    const url = invitationURL()
     url.hash = target
     window.open(url.toString(), '_blank', 'noopener')
   }
 
   /** 新开一个页面进会话，和官方一致 */
   const goChat = (question?: string) => {
-    const url = new URL(location.href)
-    url.search = ''
+    const url = invitationURL()
     const value = (question ?? '').trim()
     if (value) url.searchParams.set('q', value)
     url.hash = '#chat'

@@ -1,6 +1,7 @@
 package common
 
 import (
+	"crypto/subtle"
 	"strings"
 	"sync"
 	"time"
@@ -52,7 +53,7 @@ func VerifyCodeWithKey(key string, code string, purpose string) bool {
 	if !okay || int(now.Sub(value.time).Seconds()) >= VerificationValidMinutes*60 {
 		return false
 	}
-	return code == value.code
+	return subtle.ConstantTimeCompare([]byte(code), []byte(value.code)) == 1
 }
 
 func DeleteKey(key string, purpose string) {
@@ -75,4 +76,15 @@ func init() {
 	verificationMutex.Lock()
 	defer verificationMutex.Unlock()
 	verificationMap = make(map[string]verificationValue)
+}
+
+func ConsumeVerificationCode(key, code, purpose string) bool {
+	verificationMutex.Lock()
+	defer verificationMutex.Unlock()
+	v, ok := verificationMap[purpose+key]
+	if !ok || time.Since(v.time) >= time.Duration(VerificationValidMinutes)*time.Minute || subtle.ConstantTimeCompare([]byte(v.code), []byte(code)) != 1 {
+		return false
+	}
+	delete(verificationMap, purpose+key)
+	return true
 }

@@ -402,6 +402,9 @@ func migrateDB() error {
 	if err != nil {
 		return err
 	}
+	if err := MigrateUserIdentities(DB); err != nil {
+		return fmt.Errorf("user identity migration: %w", err)
+	}
 	if len(extraAutoMigrateModels) > 0 {
 		if err := DB.AutoMigrate(extraAutoMigrateModels...); err != nil {
 			return err

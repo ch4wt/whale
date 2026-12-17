@@ -27,8 +27,10 @@ import { createServerError } from '@/lib/server-error-message'
 
 import { sendEmailVerification } from '../api'
 import { EMAIL_VERIFICATION_COUNTDOWN } from '../constants'
+import type { CaptchaProof } from '../types'
 
 interface UseEmailVerificationOptions {
+  captcha?: CaptchaProof
   turnstileToken?: string
   validateTurnstile?: () => boolean
 }
@@ -60,7 +62,11 @@ export function useEmailVerification(options?: UseEmailVerificationOptions) {
 
     setIsSending(true)
     try {
-      const res = await sendEmailVerification(email, options?.turnstileToken)
+      const res = await sendEmailVerification(
+        email,
+        options?.turnstileToken,
+        options?.captcha
+      )
       if (res?.success) {
         startCountdown()
         toast.success(i18next.t('Verification email sent'))

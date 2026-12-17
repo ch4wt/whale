@@ -1272,13 +1272,13 @@ func TestAuthingIdentityAndAccounting(t *testing.T) {
 		assert.Equal(t, wechat.WeChatUnionID, *stored.WeChatUnionId)
 		assert.Equal(t, wechat.WeChatOpenID, stored.WeChatId)
 		assert.Equal(t, wechat.AuthingSub, *stored.AuthingId)
-		// gpt-4o: (8 prompt + 2 completion * 4) * 1.25
-		assert.Equal(t, 99980, stored.Quota)
-		assert.Equal(t, 20, stored.UsedQuota)
+		// CNY ledger: (8 prompt + 2 completion * 4) * 1.25 * 7.3
+		assert.Equal(t, 99854, stored.Quota)
+		assert.Equal(t, 146, stored.UsedQuota)
 		assert.Equal(t, 1, stored.RequestCount)
 	}
 	require.NoError(t, model.DB.First(token, token.Id).Error)
-	assert.Equal(t, 20, token.UsedQuota)
+	assert.Equal(t, 146, token.UsedQuota)
 	require.NoError(t, model.DB.Model(user).Update("status", common.UserStatusDisabled).Error)
 	_, err = auth.ResolveLogin(sms)
 	assert.ErrorIs(t, err, model.ErrUserSessionInactive)

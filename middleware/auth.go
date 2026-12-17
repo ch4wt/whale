@@ -49,6 +49,26 @@ func validUserInfo(username string, role int) bool {
 	return true
 }
 
+func phoneGate(c *gin.Context, id int) bool {
+	if !common.Authentication().ForcePhone {
+		return true
+	}
+	switch c.Request.Method + " " + c.FullPath() {
+	case "GET /api/user/self", "POST /api/auth/sms-code", "POST /api/auth/bind-phone", "POST /api/user/auth/logout":
+		return true
+	}
+	var verified int64
+	if err := model.DB.Model(&model.User{}).Where("id=? AND phone_verified_at IS NOT NULL", id).Count(&verified).Error; err != nil {
+		abortWithWebMessage(c, 503, "AUTH_INTERNAL_ERROR", common.NewMessage("Please try again later."))
+		return false
+	}
+	if verified == 1 {
+		return true
+	}
+	abortWithWebMessage(c, 403, "PHONE_BINDING_REQUIRED", common.NewMessage("Verify your phone number to continue"))
+	return false
+}
+
 func authHelper(c *gin.Context, minRole int) {
 	if _, started := c.Get(accessTokenAuditContextKey); !started {
 		defer finishAccessTokenAudit(c)
@@ -75,6 +95,9 @@ func authHelper(c *gin.Context, minRole int) {
 	}
 	if !validUserInfo(user.Username, user.Role) {
 		abortWithWebMessage(c, http.StatusUnauthorized, "AUTH_USER_INVALID", common.NewMessage("Unauthorized, invalid user info"))
+		return
+	}
+	if !phoneGate(c, user.Id) {
 		return
 	}
 	setDashboardAuthContext(c, user, identity, useAccessToken)
@@ -120,6 +143,9 @@ func TryUserAuth() func(c *gin.Context) {
 			}
 		}
 		if credentialKind != dashboardCredentialUnmatched {
+			if !phoneGate(c, user.Id) {
+				return
+			}
 			setDashboardAuthContext(c, user, identity, credentialKind == dashboardCredentialPAT)
 			if credentialKind == dashboardCredentialPAT {
 				setAccessTokenContext(c, lookup)
@@ -443,6 +469,9 @@ func TokenOrUserAuth() func(c *gin.Context) {
 				writeDashboardAuthError(c, err)
 				return
 			}
+			if !phoneGate(c, user.Id) {
+				return
+			}
 			setDashboardAuthContext(c, user, identity, false)
 			c.Next()
 			return
@@ -505,6 +534,9 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 			}
 		}
 
+		if !phoneGate(c, token.UserId) {
+			return
+		}
 		userCache, err := model.GetUserCache(token.UserId)
 		if err != nil {
 			common.SysLog(common.LogText("TokenAuthReadOnly GetUserCache error for user %d: %v", token.UserId, err))
@@ -607,6 +639,9 @@ func TokenAuth() func(c *gin.Context) {
 			logger.LogDebug(c, "Client IP %s passed the token IP restrictions check", clientIp)
 		}
 
+		if !phoneGate(c, token.UserId) {
+			return
+		}
 		userCache, err := model.GetUserCache(token.UserId)
 		if err != nil {
 			common.SysLog(common.LogText("TokenAuth GetUserCache error for user %d: %v", token.UserId, err))

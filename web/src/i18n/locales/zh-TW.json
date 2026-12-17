@@ -1,5 +1,13 @@
 {
   "translation": {
+    "Enter a new image verification code": "請重新輸入圖形驗證碼",
+    "Image verification code": "圖形驗證碼",
+    "Invalid invitation code": "邀請碼無效",
+    "Use 8\u2013128 characters including letters and numbers": "密碼須為 8–128 個字元，包含字母和數字",
+    "Username change is on cooldown": "暫時無法再次修改使用者名稱，請稍後再試",
+    "Username is invalid, reserved or already taken": "使用者名稱格式無效、已保留或已被使用",
+    "Verify your phone number to continue": "請先驗證手機號碼再繼續",
+    "Sign in again to verify your phone": "請重新登入後驗證手機號碼",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

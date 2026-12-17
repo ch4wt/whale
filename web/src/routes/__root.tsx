@@ -33,6 +33,7 @@ import { ThemeCustomizationProvider } from '@/context/theme-customization-provid
 import { saveAffiliateCode } from '@/features/auth/lib/storage'
 import { GeneralError } from '@/features/errors/general-error'
 import { NotFoundError } from '@/features/errors/not-found-error'
+import { PhoneBindingDialog } from '@/features/security/components/dialogs/phone-binding-dialog'
 import { getSetupStatus } from '@/features/setup/api'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import {
@@ -45,6 +46,9 @@ import { resolveLegacyRoute } from '@/lib/legacy-route'
 import { useAuthStore } from '@/stores/auth-store'
 
 function RootComponent() {
+  const phoneRequired = useAuthStore(
+    (s) => s.auth.user?.compliance?.requires_phone_binding
+  )
   const navigate = useNavigate()
   const queryClient = useQueryClient()
 
@@ -95,7 +99,7 @@ function RootComponent() {
   return (
     <ThemeCustomizationProvider>
       <NavigationProgress />
-      <Outlet />
+      {phoneRequired ? <PhoneBindingDialog /> : <Outlet />}
       <Toaster closeButton duration={5000} position='top-center' richColors />
       {import.meta.env.MODE === 'development' && (
         <>

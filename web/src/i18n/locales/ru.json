@@ -1,5 +1,13 @@
 {
   "translation": {
+    "Enter a new image verification code": "Введите новый код с картинки",
+    "Image verification code": "Код с картинки",
+    "Invalid invitation code": "Недействительный код приглашения",
+    "Use 8\u2013128 characters including letters and numbers": "Введите от 8 до 128 символов, включая буквы и цифры",
+    "Username change is on cooldown": "Срок ожидания для смены имени ещё не истёк",
+    "Username is invalid, reserved or already taken": "Имя недопустимо, зарезервировано или занято",
+    "Verify your phone number to continue": "Подтвердите номер телефона для продолжения",
+    "Sign in again to verify your phone": "Войдите снова для подтверждения телефона",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

@@ -32,6 +32,9 @@ export const PAT_SCOPES = [
 const PAT_LIFETIME_SECONDS = 90 * 24 * 3600
 
 export type AuthUser = {
+  email?: string
+  username_next_change_at?: string | null
+  compliance?: { email_verified: boolean; phone_verified: boolean; requires_phone_binding: boolean }
   id?: number
   username?: string
   display_name?: string
@@ -61,6 +64,7 @@ export const DEMO_API_KEY_STORAGE = 'chat-demo:api-key'
 const pickAuthUser = (raw: AuthUser | null | undefined): AuthUser | undefined => {
   if (!raw) return undefined
   const user: AuthUser = {}
+  if (raw.compliance) user.compliance = raw.compliance
   if (typeof raw.id === 'number' && Number.isFinite(raw.id) && raw.id > 0) user.id = raw.id
   if (typeof raw.username === 'string' && raw.username.trim()) user.username = raw.username.trim()
   if (typeof raw.display_name === 'string' && raw.display_name.trim()) {
@@ -126,13 +130,9 @@ const encryptPassword = async (server: string, password: string): Promise<Record
   const pem = key.public_key
   const base64 = pem.replace(/-----[^-]+-----/g, '').replace(/\s+/g, '')
   const der = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))
-  const cryptoKey = await crypto.subtle.importKey(
-    'spki',
-    der,
-    { name: 'RSA-OAEP', hash: 'SHA-256' },
-    false,
-    ['encrypt']
-  )
+  const cryptoKey = await crypto.subtle.importKey('spki', der, { name: 'RSA-OAEP', hash: 'SHA-256' }, false, [
+    'encrypt',
+  ])
   const cipher = await crypto.subtle.encrypt({ name: 'RSA-OAEP' }, cryptoKey, new TextEncoder().encode(password))
   return { password_encrypted: btoa(String.fromCharCode(...new Uint8Array(cipher))), encryption_key_id: key.kid }
 }
@@ -172,10 +172,14 @@ const refreshBrowserSession = (server: string, sid: string): Promise<BrowserSess
         throw new ApiError(translate('accountSessionExpired'), 401)
       }
       browserSession = next
+      if (result.user) updateAuthUser(result.user)
       return next
     } catch (error) {
-      if (error instanceof ApiError && (error.status === 401 || error.status === 409) &&
-        matchesSession(readStoredAuth(), server, sid)) {
+      if (
+        error instanceof ApiError &&
+        (error.status === 401 || error.status === 409) &&
+        matchesSession(readStoredAuth(), server, sid)
+      ) {
         browserSession = undefined
         clearExpiredAuth()
       }
@@ -190,8 +194,7 @@ const refreshBrowserSession = (server: string, sid: string): Promise<BrowserSess
   return promise
 }
 
-export const hasSavedBrowserSession = (): boolean =>
-  Boolean(readStoredAuth()?.sessionId)
+export const hasSavedBrowserSession = (): boolean => Boolean(readStoredAuth()?.sessionId)
 
 export const restoreBrowserAuth = async (): Promise<StoredAuth | null> => {
   const stored = readStoredAuth()
@@ -210,8 +213,11 @@ const authBearer = async ({ server, sessionId, token }: StoredAuth): Promise<str
   if (!matchesSession(readStoredAuth(), server, sessionId)) {
     throw new ApiError(translate('accountSessionExpired'), 401)
   }
-  if (browserSession?.server === server && browserSession.sid === sessionId &&
-    browserSession.expiresAt > Date.now() / 1000 + 10) {
+  if (
+    browserSession?.server === server &&
+    browserSession.sid === sessionId &&
+    browserSession.expiresAt > Date.now() / 1000 + 10
+  ) {
     return browserSession.token
   }
   return (await refreshBrowserSession(server, sessionId)).token
@@ -250,7 +256,7 @@ export const requestRawWithAuth = async (auth: StoredAuth, path: string, init: R
 
 /** 拿到临时会话、还没换成长期令牌时的中间状态 */
 export type PendingSession = { server: string; sessionToken: string; user?: AuthUser }
-type AuthMode = 'password' | 'wechat' | 'authing'
+type AuthMode = 'wechat-oauth' | 'password' | 'wechat' | 'authing'
 
 /**
  * 登录的下一步：
@@ -272,14 +278,15 @@ export const login = async (
   rawServer: string,
   username: string,
   password: string,
-  turnstile?: string
+  turnstile?: string,
+  captcha?: CaptchaProof
 ): Promise<LoginStep> => {
   const server = normalizeServer(rawServer)
   const passwordBody = await encryptPassword(server, password)
-  const result = await request<LoginResponse>(server, withTurnstile('/api/user/login', turnstile), {
+  const result = await request<LoginResponse>(server, withTurnstile('/api/auth/login', turnstile), {
     method: 'POST',
     credentials: 'same-origin',
-    json: { username, ...passwordBody },
+    json: { identifier: username, ...passwordBody, ...captcha },
   })
   return afterLogin(server, result, 'password')
 }
@@ -287,7 +294,8 @@ export const login = async (
 /** 微信公众号验证码登录：用户关注公众号并回复「验证码」拿到 code；首次登录会自动注册 */
 export const wechatLogin = async (rawServer: string, code: string): Promise<LoginStep> => {
   const server = normalizeServer(rawServer)
-  const result = await request<LoginResponse>(server, `/api/oauth/wechat?code=${encodeURIComponent(code)}`, {
+  const result = await request<LoginResponse>(server, `/api/auth/wechat/callback?code=${encodeURIComponent(code)}`, {
+    credentials: 'same-origin',
     method: 'GET',
   })
   return afterLogin(server, result, 'wechat')
@@ -302,7 +310,7 @@ export const submitLoginCode = async (
   const server = normalizeServer(rawServer)
   const result = await request<LoginResponse>(server, '/api/user/login/verify', {
     method: 'POST',
-    credentials: authMode === 'password' ? 'same-origin' : 'omit',
+    credentials: 'same-origin',
     json: { flow_token: flowToken, method: '2fa', code },
   })
   return afterLogin(server, result, authMode)
@@ -331,7 +339,7 @@ const afterLogin = async (server: string, result: LoginResponse, authMode: AuthM
   }
   if (!result.access_token) throw new ApiError('登录响应缺少 access_token')
   const user = pickAuthUser(result.user)
-  if (authMode === 'password') {
+  if (authMode === 'password' || authMode === 'wechat-oauth' || user?.compliance?.requires_phone_binding) {
     const session = sessionFromResponse(server, result)
     const auth: StoredAuth = { server, token: '', expiresAt: session.expiresAt, sessionId: session.sid, user }
     resetAccountCaches()
@@ -460,18 +468,19 @@ export const revokeSessionOnSignOut = async (): Promise<void> => {
     if (sessionId) {
       const current = browserSession
       const bearer = current?.server === server && current.sid === sessionId ? current.token : undefined
-      const logout = () => request(server, '/api/user/auth/logout', {
-        method: 'POST',
-        bearer,
-        credentials: 'same-origin',
-        headers: { [SESSION_HEADER]: sessionId },
-        signal: controller.signal,
-        skipUnauthorizedHandler: true,
-      })
+      const logout = () =>
+        request(server, '/api/user/auth/logout', {
+          method: 'POST',
+          bearer,
+          credentials: 'same-origin',
+          headers: { [SESSION_HEADER]: sessionId },
+          signal: controller.signal,
+          skipUnauthorizedHandler: true,
+        })
       const locks = globalThis.navigator?.locks
-      await (locks
-        ? locks.request('whaleclient:session-refresh', { signal: controller.signal }, logout)
-        : logout()).catch(() => undefined)
+      await (
+        locks ? locks.request('whaleclient:session-refresh', { signal: controller.signal }, logout) : logout()
+      ).catch(() => undefined)
       return
     }
     await Promise.allSettled([
@@ -508,61 +517,54 @@ export const fetchSelf = (auth: StoredAuth): Promise<AuthUser | undefined> => {
 }
 
 export type ServerStatus = {
-  authing_enabled?: boolean
-  authing_admin_password_only?: boolean
-  register_enabled?: boolean
-  password_register_enabled?: boolean
-  email_verification?: boolean
+  authing_enabled: boolean
+  authing_admin_password_only: boolean
+  email_register_enabled: boolean
+  captcha_enabled: boolean
+  wechat_mode: 'disabled' | 'coming_soon' | 'enabled'
+  wechat_provider?: string
   turnstile_check?: boolean
   turnstile_site_key?: string
-  wechat_login?: boolean
-  wechat_qrcode?: string
 }
 
-export const fetchStatus = async (rawServer: string): Promise<ServerStatus> => {
-  const server = normalizeServer(rawServer)
-  return request<ServerStatus>(server, '/api/status', { method: 'GET' })
-}
+export type CaptchaProof = { captcha_id: string; captcha_code: string }
+export type Captcha = { captcha_id: string; image: string }
 
-export type RegisterInput = {
-  username: string
-  password: string
-  email?: string
-  code?: string
-  affCode?: string
+export const fetchStatus = (rawServer: string) =>
+  request<ServerStatus>(normalizeServer(rawServer), '/api/auth/capabilities')
+
+export const registerAccount = async (
+  rawServer: string,
+  input: {
+    email: string
+    email_code: string
+    password: string
+    invite_code: string
+    agreed_terms: boolean
+  },
   turnstile?: string
-}
-
-/** 注册后不会自动登录，服务端只返回成功 */
-export const registerAccount = async (rawServer: string, input: RegisterInput): Promise<void> => {
+): Promise<LoginStep> => {
   const server = normalizeServer(rawServer)
-  await request(server, withTurnstile('/api/user/register', input.turnstile), {
+  const result = await request<LoginResponse>(server, withTurnstile('/api/auth/register', turnstile), {
     method: 'POST',
-    json: {
-      username: input.username,
-      password: input.password,
-      ...(input.email ? { email: input.email } : {}),
-      ...(input.code ? { verification_code: input.code } : {}),
-      ...(input.affCode ? { aff_code: input.affCode } : {}),
-    },
+    credentials: 'same-origin',
+    json: input,
   })
+  return afterLogin(server, result, 'password')
 }
 
+export const wechatOAuth = async (server: string, direct: boolean) =>
+  afterLogin(
+    server,
+    await authorizeAuthing<LoginResponse>(server, undefined, true),
+    direct ? 'wechat-oauth' : 'authing'
+  )
 
-/** 修改用户名 */
-export const updateUsername = async (auth: StoredAuth, username: string): Promise<void> => {
-  await requestWithAuth(auth, '/api/user/self', {
-    method: 'PUT',
-    json: { username },
-  })
-}
+export const updateUsername = (auth: StoredAuth, username: string) =>
+  requestWithAuth<AuthUser>(auth, '/api/user/username', { method: 'PATCH', json: { username } })
 
 /** 修改密码：先用当前密码拿安全凭证，再提交新密码 */
-export const changePassword = async (
-  auth: StoredAuth,
-  currentPassword: string,
-  newPassword: string
-): Promise<void> => {
+export const changePassword = async (auth: StoredAuth, currentPassword: string, newPassword: string): Promise<void> => {
   const proof = await requestWithAuth<{ proof_token?: string }>(auth, '/api/verify', {
     method: 'POST',
     json: {
@@ -576,7 +578,7 @@ export const changePassword = async (
   if (!token) throw new Error('验证失败')
   const result = await requestWithAuth<LoginResponse>(auth, '/api/user/self', {
     method: 'PUT',
-    json: { password: newPassword },
+    json: { password: newPassword, original_password: currentPassword },
     headers: { 'X-Security-Proof': token },
   })
   if (auth.sessionId && result?.access_token && matchesSession(readStoredAuth(), auth.server, auth.sessionId)) {

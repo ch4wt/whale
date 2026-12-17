@@ -13,7 +13,7 @@ import './demo/app/global.css'
 setupTheme()
 ensureKatex()
 import { ensureApiKey } from './gate/api/chat.js'
-import { AUTH_EXPIRED_EVENT, ApiError } from './gate/api/http.js'
+import { AUTH_EXPIRED_EVENT, ApiError, PHONE_REQUIRED } from './gate/api/http.js'
 import {
   AUTH_STORAGE_KEY,
   DEMO_API_KEY_STORAGE,
@@ -25,15 +25,10 @@ import {
   updateAuthUser,
   type StoredAuth,
 } from './gate/api/auth.js'
-import {
-  SIGN_OUT_EVENT,
-  accountStorageScope,
-  hasStableUserId,
-  rememberUser,
-  signOut,
-} from './gate/session.js'
+import { SIGN_OUT_EVENT, accountStorageScope, hasStableUserId, rememberUser, signOut } from './gate/session.js'
 import { Landing } from './gate/views/Landing.js'
 import { Usage } from './gate/views/Usage.js'
+import { PhoneBinding } from './gate/views/PhoneBinding.js'
 import { Login } from './gate/views/Login.js'
 import './gate/styles/app.css'
 
@@ -97,6 +92,13 @@ const Root = () => {
   const [prepAttempt, setPrepAttempt] = useState(0)
   const [restoring, setRestoring] = useState(() => !demo && !auth && hasSavedBrowserSession())
 
+  const [blocked, setBlocked] = useState(false)
+  const mustBind = !demo && !!auth && (blocked || auth.user?.compliance?.requires_phone_binding === true)
+  useEffect(() => {
+    const requirePhone = () => setBlocked(true)
+    window.addEventListener(PHONE_REQUIRED, requirePhone)
+    return () => window.removeEventListener(PHONE_REQUIRED, requirePhone)
+  }, [])
   const needsUserIdentity = Boolean(!demo && auth && !auth.keyOnly && !hasStableUserId(auth))
   const chatScope = demo ? 'demo' : accountStorageScope(auth)
 
@@ -111,6 +113,7 @@ const Root = () => {
       setApiKey(null)
       setKey(null)
       setError('')
+      setBlocked(false)
       setAuth(null)
       setRestoring(false)
     }
@@ -125,6 +128,7 @@ const Root = () => {
         setApiKey(null)
         setKey(null)
         setError('')
+        setBlocked(false)
         setAuth(nextAuth)
         return
       }
@@ -133,6 +137,7 @@ const Root = () => {
         setApiKey(null)
         setKey(null)
         setError('')
+        setBlocked(false)
         setAuth(nextAuth)
       }
     }
@@ -169,7 +174,7 @@ const Root = () => {
   }, [demo, prepAttempt, restoring])
 
   useEffect(() => {
-    if (route !== '#chat' || !auth || (key && !needsUserIdentity)) return
+    if (mustBind || route !== '#chat' || !auth || (key && !needsUserIdentity)) return
     let alive = true
     setError('')
     ;(async () => {
@@ -180,6 +185,10 @@ const Root = () => {
           if (!alive) return
           if (self) {
             resolvedAuth = updateAuthUser(self) ?? { ...auth, user: { ...auth.user, ...self } }
+            if (self.compliance?.requires_phone_binding) {
+              setAuth(resolvedAuth)
+              return
+            }
             if (self.username) rememberUser(self.username)
             saveAvatar(self.avatar ?? '')
           }
@@ -211,7 +220,7 @@ const Root = () => {
     return () => {
       alive = false
     }
-  }, [auth, key, needsUserIdentity, prepAttempt, route])
+  }, [auth, key, needsUserIdentity, prepAttempt, route, mustBind])
 
   const handleLoginDone = (value: StoredAuth) => {
     resetChatStore()
@@ -222,8 +231,22 @@ const Root = () => {
     if (value.user?.username) {
       rememberUser(value.user.username)
     }
+    setBlocked(false)
     setAuth(value)
   }
+
+  if (mustBind && auth)
+    return (
+      <PhoneBinding
+        auth={auth}
+        onDone={(user) => {
+          const current = loadAuth()
+          if (!current || current.user?.id !== user.id || current.sessionId !== auth.sessionId) return
+          setAuth(updateAuthUser(user))
+          setBlocked(false)
+        }}
+      />
+    )
 
   if (isShareHashRoute(route)) {
     return <SharePreviewPage hash={route} />
@@ -238,31 +261,26 @@ const Root = () => {
     )
   }
 
-  if ((route === '#chat' && auth) ||
-    (restoring && (route === '#chat' || route === '#usage' || route === '#billing'))) {
+  if ((route === '#chat' && auth) || (restoring && (route === '#chat' || route === '#usage' || route === '#billing'))) {
     return (
-      <div className="login">
-        <div className="login-card">
-          <div className="brand">
-            <img className="brand-logo" src="brand-avatar.png" alt="" />
-            <div className="brand-name">小虎鲸</div>
+      <div className='login'>
+        <div className='login-card'>
+          <div className='brand'>
+            <img className='brand-logo' src='brand-avatar.png' alt='' />
+            <div className='brand-name'>小虎鲸</div>
           </div>
           {error ? (
             <>
-              <div className="error">{error}</div>
-              <button
-                type="button"
-                className="primary"
-                onClick={() => setPrepAttempt((value) => value + 1)}
-              >
+              <div className='error'>{error}</div>
+              <button type='button' className='primary' onClick={() => setPrepAttempt((value) => value + 1)}>
                 重试
               </button>
-              <button type="button" className="link-button" onClick={signOut}>
+              <button type='button' className='link-button' onClick={signOut}>
                 重新登录
               </button>
             </>
           ) : (
-            <div className="notice">正在准备…</div>
+            <div className='notice'>正在准备…</div>
           )}
         </div>
       </div>
@@ -271,9 +289,11 @@ const Root = () => {
 
   // 登录后停在用量或账单页，由该页加载资料。
   if (route === '#usage' || route === '#billing') {
-    return auth
-      ? <Usage key={`${chatScope}:${auth.sessionId ?? auth.token}`} auth={auth} billingView={route === '#billing'} />
-      : <Login onDone={handleLoginDone} />
+    return auth ? (
+      <Usage key={`${chatScope}:${auth.sessionId ?? auth.token}`} auth={auth} billingView={route === '#billing'} />
+    ) : (
+      <Login onDone={handleLoginDone} />
+    )
   }
 
   // 首页：只要不在 #chat，就先看首页

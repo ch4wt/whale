@@ -198,7 +198,12 @@ export function BillingHistoryDialog({
                         <div className='flex-1 space-y-1'>
                           <div className='flex min-w-0 items-center gap-2'>
                             <code className='text-foreground truncate font-mono text-sm'>
-                              {record.trade_no}
+                              {isAdmin
+                                ? record.trade_no
+                                : record.trade_no.replace(
+                                    /^((?:SUB(?:BAL)?)?USR)\d+NO/,
+                                    '$1••NO'
+                                  )}
                             </code>
                             <Button
                               variant='ghost'

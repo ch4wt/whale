@@ -28,6 +28,11 @@ export type UserPermissions = {
 }
 
 export interface AuthUser {
+  compliance?: {
+    requires_phone_binding: boolean
+    phone_verified?: boolean
+    email_verified?: boolean
+  }
   has_password?: boolean
   id: number
   username: string

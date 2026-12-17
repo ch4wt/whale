@@ -1,5 +1,13 @@
 {
   "translation": {
+    "Enter a new image verification code": "Nhập mã xác minh hình ảnh mới",
+    "Image verification code": "Mã xác minh hình ảnh",
+    "Invalid invitation code": "Mã mời không hợp lệ",
+    "Use 8\u2013128 characters including letters and numbers": "Dùng 8–128 ký tự gồm chữ và số",
+    "Username change is on cooldown": "Vui lòng chờ trước khi đổi lại tên người dùng",
+    "Username is invalid, reserved or already taken": "Tên người dùng không hợp lệ, được dành riêng hoặc đã có người dùng",
+    "Verify your phone number to continue": "Xác minh số điện thoại để tiếp tục",
+    "Sign in again to verify your phone": "Đăng nhập lại để xác minh số điện thoại",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

@@ -1,5 +1,13 @@
 {
   "translation": {
+    "Enter a new image verification code": "Enter a new image verification code",
+    "Image verification code": "Image verification code",
+    "Invalid invitation code": "Invalid invitation code",
+    "Use 8\u2013128 characters including letters and numbers": "Use 8–128 characters including letters and numbers",
+    "Username change is on cooldown": "Username change is on cooldown",
+    "Username is invalid, reserved or already taken": "Username is invalid, reserved or already taken",
+    "Verify your phone number to continue": "Verify your phone number to continue",
+    "Sign in again to verify your phone": "Sign in again to verify your phone",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

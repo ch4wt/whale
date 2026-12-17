@@ -391,7 +391,8 @@ func TestAdminUserVerificationPolicy(t *testing.T) {
 func TestAdminUserIdentityManagement(t *testing.T) {
 	t.Run("update requires proof, normalizes phone, rejects conflicts, and clears to NULL", func(t *testing.T) {
 		_, identity, target := setupAdminUserTest(t)
-		require.NoError(t, model.DB.AutoMigrate(&model.IdentityLock{}))
+		require.NoError(t, model.DB.AutoMigrate(&model.IdentityLock{}, &model.TopUp{}))
+		require.NoError(t, model.LOG_DB.AutoMigrate(&model.Log{}))
 
 		// Modifying identity without proof must be rejected.
 		noProofResp := adminUserRequest(http.MethodPut, "/api/user/", fmt.Sprintf(`{"id":%d,"username":"managed-user","phone":"13800138000"}`, target.Id), "", identity, common.RoleAdminUser, nil, UpdateUser)

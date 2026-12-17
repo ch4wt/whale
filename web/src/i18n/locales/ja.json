@@ -1,5 +1,13 @@
 {
   "translation": {
+    "Enter a new image verification code": "新しい画像認証コードを入力してください",
+    "Image verification code": "画像認証コード",
+    "Invalid invitation code": "招待コードが無効です",
+    "Use 8\u2013128 characters including letters and numbers": "英字と数字を含む8～128文字を入力してください",
+    "Username change is on cooldown": "ユーザー名を再度変更できるまでお待ちください",
+    "Username is invalid, reserved or already taken": "無効なユーザー名、予約名、または使用中の名前です",
+    "Verify your phone number to continue": "続行するには電話番号を確認してください",
+    "Sign in again to verify your phone": "再ログインして電話番号を確認してください",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

@@ -2752,3 +2752,192 @@ select {
     overflow-y: auto;
   }
 }
+
+.pf-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.acc-mask {
+  top: var(--app-viewport-top, 0px);
+  bottom: auto;
+  height: var(--app-viewport-height, 100dvh);
+}
+.acc-dialog {
+  max-height: calc(100% - 24px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.acc-field strong {
+  overflow-wrap: anywhere;
+}
+.login.whale-auth {
+  position: fixed;
+  inset: var(--app-viewport-top, 0px) 0 auto;
+  height: var(--app-viewport-height, 100dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  flex-direction: column;
+  justify-content: flex-start;
+  padding: max(12px, env(safe-area-inset-top)) 14px max(12px, env(safe-area-inset-bottom));
+  background: #f4f7fc;
+  color: #1b2940;
+}
+.whale-auth .login-card {
+  flex: none;
+  margin: auto;
+  width: 100%;
+  max-width: 420px;
+  background: white;
+  border: 1px solid #e6ebf4;
+  box-shadow: 0 12px 48px #1936670d;
+  padding: clamp(16px, 5vw, 26px);
+}
+.whale-auth .brand {
+  justify-content: center;
+  margin-bottom: 16px;
+}
+.whale-auth .brand-name {
+  color: #12223e;
+}
+.whale-auth .field {
+  margin-bottom: 12px;
+}
+.whale-auth .field span,
+.whale-auth .field label {
+  color: #33435b;
+  font-size: 14px;
+  font-weight: 500;
+}
+.whale-auth .field input {
+  font-size: 16px;
+  min-width: 0;
+  width: 100%;
+  background: #f8fafd;
+  border: 1px solid #dde4ef;
+  color: #192844;
+  scroll-margin-block: 18px;
+}
+.whale-auth .field input::placeholder {
+  color: #78859b;
+  font-size: 14px;
+}
+.whale-auth .field input:focus {
+  border-color: #376cf1;
+  box-shadow: 0 0 0 3px #376cf11a;
+}
+.whale-auth .primary {
+  background: #2864e8;
+  color: white;
+  font-size: 16px;
+}
+.auth-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.auth-row button {
+  flex: none;
+  white-space: nowrap;
+}
+.auth-row .captcha-img {
+  border: 0;
+  border-radius: 9px;
+  padding: 0;
+  overflow: hidden;
+  width: 108px;
+  height: 42px;
+}
+.captcha-img img {
+  width: 100%;
+  height: 100%;
+}
+.password-row {
+  position: relative;
+}
+.whale-auth .password-row input {
+  padding-right: 42px;
+}
+.password-row button {
+  position: absolute;
+  right: 0;
+  width: 42px;
+  height: 42px;
+  color: #596983;
+  background: none;
+  border: 0;
+  display: grid;
+  place-items: center;
+}
+.whale-auth .forgot,
+.auth-terms button {
+  color: #205ccc;
+  background: none;
+  border: 0;
+  padding: 0;
+}
+.whale-auth .forgot {
+  display: block;
+  margin: -2px 0 14px auto;
+  font-size: 14px;
+}
+.auth-terms {
+  font-size: 13px;
+  line-height: 1.9;
+  margin: 6px 0 10px;
+}
+.auth-terms input {
+  width: 16px;
+  height: 16px;
+  vertical-align: middle;
+  margin: 0 6px 2px 0;
+}
+.whale-auth dialog {
+  border: none;
+  border-radius: 16px;
+  max-width: min(90vw, 500px);
+  max-height: 75dvh;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.whale-auth dialog::backdrop {
+  background: #10244455;
+}
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: #65758b;
+  margin: 18px 0 8px;
+  font-size: 13px;
+}
+.auth-divider::before,
+.auth-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: #e3e8f1;
+}
+.wechat-signin {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  padding: 9px 0;
+  border: 0;
+  background: none;
+  color: #253754;
+}
+@media (max-width: 380px) {
+  .whale-auth .field input {
+    padding-left: 9px;
+  }
+  .whale-auth .field input::placeholder {
+    font-size: 12px;
+  }
+  .auth-row .captcha-img {
+    width: 92px;
+  }
+}

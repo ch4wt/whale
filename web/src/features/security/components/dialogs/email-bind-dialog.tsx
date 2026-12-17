@@ -35,6 +35,8 @@ import {
   FormMessage,
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
+import { ImageCode } from '@/features/auth/components/image-code'
+import { useImageCode } from '@/features/auth/hooks/use-image-code'
 import { SecureVerificationDialog } from '@/features/auth/secure-verification'
 import {
   startEmailBinding,
@@ -43,6 +45,7 @@ import {
 } from '@/features/profile/api'
 import type { EmailBindingFlow } from '@/features/profile/types'
 import { useCountdown } from '@/hooks/use-countdown'
+import { useStatus } from '@/hooks/use-status'
 
 import { useAccountSecurity } from '../../hooks/use-account-security'
 
@@ -71,6 +74,8 @@ interface EmailBindDialogProps {
 export function EmailBindDialog(props: EmailBindDialogProps) {
   const { t } = useTranslation()
   const security = useAccountSecurity()
+  const { status } = useStatus()
+  const captcha = useImageCode(props.open && status?.captcha_enabled === true)
   const [flow, setFlow] = useState<EmailBindingFlow | null>(null)
   const form = useForm<EmailBindingValues>({
     resolver: zodResolver(emailBindingSchema),
@@ -135,7 +140,9 @@ export function EmailBindDialog(props: EmailBindDialogProps) {
           },
           signal
         )
-        return startEmailBinding(email, proof, signal)
+        return startEmailBinding(email, proof, signal, captcha.proof).finally(
+          captcha.refresh
+        )
       })
       if (result) applyFlow(result)
       return
@@ -170,7 +177,9 @@ export function EmailBindDialog(props: EmailBindDialogProps) {
   const resendCodes = async () => {
     if (!flow || resend.isActive || expired) return
     const result = await security.run((signal) =>
-      resendEmailBinding(flow.flow_token, signal)
+      resendEmailBinding(flow.flow_token, signal, captcha.proof).finally(
+        captcha.refresh
+      )
     )
     if (result) {
       applyFlow(result)
@@ -254,6 +263,7 @@ export function EmailBindDialog(props: EmailBindDialogProps) {
                 </FormItem>
               )}
             />
+            {(!flow || !resend.isActive) && <ImageCode challenge={captcha} />}
             {flow && (
               <>
                 <p className='text-muted-foreground text-sm'>

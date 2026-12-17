@@ -24,7 +24,9 @@ import type { LoginResult } from './secure-verification/types'
 // API Payloads
 // ============================================================================
 
+export type CaptchaProof = { captcha_id: string; captcha_code: string }
 export interface LoginPayload {
+  captcha?: CaptchaProof
   username: string
   password: string
   turnstile?: string
@@ -37,7 +39,7 @@ export interface TwoFAPayload {
 }
 
 export interface RegisterPayload {
-  username: string
+  agreed_terms: boolean
   password: string
   email?: string
   verification_code?: string
@@ -66,6 +68,7 @@ export interface BindEmailPayload {
 // ============================================================================
 
 export interface LoginResponse {
+  captcha_required?: boolean
   success: boolean
   message: string
   data?: LoginResult

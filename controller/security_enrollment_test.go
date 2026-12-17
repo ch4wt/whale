@@ -30,9 +30,11 @@ import (
 	"github.com/QuantumNous/new-api/oauth"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/system_setting"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/fxamacker/cbor/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
+	"github.com/go-redis/redis/v8"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/pquerna/otp/totp"
 	"github.com/stretchr/testify/assert"
@@ -45,6 +47,7 @@ func setupSecurityEnrollmentTest(t *testing.T) (*model.User, service.AuthIdentit
 	t.Helper()
 	require.NoError(t, i18n.Init())
 	gin.SetMode(gin.TestMode)
+	t.Setenv("AUTH_CAPTCHA_ENABLED", "false")
 	previousDB, previousLogDB := model.DB, model.LOG_DB
 	previousMain, previousLog := common.MainDatabaseType(), common.LogDatabaseType()
 	previousRedis, previousSecret := common.RedisEnabled, common.SessionSecret
@@ -1886,4 +1889,13 @@ func TestSecurityEnrollmentRejectsChangedFirstFactorPolicy(t *testing.T) {
 			})
 		}
 	}
+}
+
+func setupAuthCodeStore(t *testing.T) *miniredis.Miniredis {
+	t.Helper()
+	previousRDB := common.RDB
+	cache := miniredis.RunT(t)
+	common.RDB = redis.NewClient(&redis.Options{Addr: cache.Addr()})
+	t.Cleanup(func() { common.RDB.Close(); common.RDB = previousRDB })
+	return cache
 }
