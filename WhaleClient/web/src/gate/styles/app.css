@@ -63,9 +63,7 @@ select {
 .brand-logo {
   width: 36px;
   height: 36px;
-  border-radius: 10px;
-  object-fit: cover;
-  background: var(--brand-soft);
+  object-fit: contain;
 }
 
 .brand-name {
@@ -443,7 +441,6 @@ select {
 .landing-logo {
   width: 34px;
   height: 34px;
-  border-radius: 10px;
 }
 
 .landing-name {
@@ -609,7 +606,6 @@ select {
 .landing-logo {
   width: 34px;
   height: 34px;
-  border-radius: 10px;
 }
 
 .landing-name {
@@ -735,7 +731,6 @@ select {
 .lp-logo {
   width: 32px;
   height: 32px;
-  border-radius: 10px;
 }
 
 .lp-name {
@@ -915,7 +910,6 @@ select {
 .landing-logo {
   width: 34px;
   height: 34px;
-  border-radius: 10px;
 }
 
 .landing-name {
@@ -1081,7 +1075,6 @@ select {
 .landing-logo {
   width: 34px;
   height: 34px;
-  border-radius: 10px;
 }
 
 .landing-name {
@@ -1207,7 +1200,6 @@ select {
 .lp-logo {
   width: 32px;
   height: 32px;
-  border-radius: 10px;
 }
 
 .lp-name {
@@ -1376,7 +1368,6 @@ select {
 .lp-logo {
   width: 30px;
   height: 30px;
-  border-radius: 9px;
 }
 
 .lp-name {
@@ -2102,7 +2093,6 @@ select {
 .usage-logo {
   width: 28px;
   height: 28px;
-  border-radius: 9px;
 }
 
 .usage-links {
@@ -2153,7 +2143,6 @@ select {
 .pf-logo img {
   width: 26px;
   height: 26px;
-  border-radius: 8px;
 }
 
 .pf-nav {

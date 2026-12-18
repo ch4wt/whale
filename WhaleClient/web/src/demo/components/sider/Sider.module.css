@@ -33,9 +33,7 @@
   flex-shrink: 0;
   width: 28px;
   height: 28px;
-  border-radius: 8px;
-  object-fit: cover;
-  background: var(--dsw-alias-button-elevated-fill);
+  object-fit: contain;
 }
 
 .appName {
@@ -206,6 +204,16 @@
   width: 32px;
   height: 32px;
   object-fit: cover;
+}
+
+.accountBrandWrap {
+  overflow: visible;
+  border-radius: 0;
+  background: transparent;
+}
+
+.accountBrandAvatar {
+  object-fit: contain;
 }
 
 .accountAvatarFallback {

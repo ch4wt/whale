@@ -337,9 +337,13 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
             aria-expanded={menuOpen}
             onClick={() => setMenuOpen((v) => !v)}
           >
-            <span className={styles.accountAvatarWrap}>
+            <span className={clsx(styles.accountAvatarWrap, !avatar && styles.accountBrandWrap)}>
               {brand.avatar ? (
-                <img className={styles.accountAvatar} src={avatar || brand.avatar} alt="" />
+                <img
+                  className={clsx(styles.accountAvatar, !avatar && styles.accountBrandAvatar)}
+                  src={avatar || brand.avatar}
+                  alt=""
+                />
               ) : (
                 <span className={styles.accountAvatarFallback}>
                   {(brand.account || brand.name).slice(0, 1).toUpperCase()}

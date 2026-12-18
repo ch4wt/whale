@@ -854,7 +854,7 @@ function AdminPanel() {
             <img
               src='/whale-girl.png'
               alt=''
-              className='size-7 rounded-lg shadow-2xs ring-1 ring-black/5'
+              className='size-7 shrink-0 object-contain'
             />
             <span className='text-[15px] font-semibold tracking-tight text-[#0F172A] dark:text-white'>
               小虎鲸管理后台
@@ -899,7 +899,7 @@ function AdminPanel() {
             <img
               src='/whale-girl.png'
               alt=''
-              className='size-6 rounded-md sm:hidden'
+              className='size-6 shrink-0 object-contain sm:hidden'
             />
             <span className='text-[15px] font-semibold sm:hidden'>小虎鲸</span>
             <select

@@ -267,9 +267,7 @@ export const EXPORT_CARD_CSS = `
 .cs-brand-avatar {
   width: 28px;
   height: 28px;
-  border-radius: 50%;
-  object-fit: cover;
-  border: 1px solid var(--cs-border);
+  object-fit: contain;
 }
 .cs-brand-name {
   font-size: 13px;
@@ -361,8 +359,7 @@ export const EXPORT_CARD_CSS = `
 .cs-assistant-avatar {
   width: 22px;
   height: 22px;
-  border-radius: 50%;
-  object-fit: cover;
+  object-fit: contain;
 }
 .cs-thinking {
   margin: 0 0 14px;

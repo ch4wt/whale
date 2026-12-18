@@ -15,6 +15,8 @@ declare const styles: {
   readonly "account": string;
   readonly "accountAvatarWrap": string;
   readonly "accountAvatar": string;
+  readonly "accountBrandWrap": string;
+  readonly "accountBrandAvatar": string;
   readonly "accountAvatarFallback": string;
   readonly "accountInfo": string;
   readonly "accountName": string;
