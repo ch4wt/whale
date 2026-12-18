@@ -44,7 +44,6 @@ test('sider settings popup menu stacks above sticky chat history date headers an
   const searchCss = readCss(path.join(siderDir, 'SearchDialog.module.css'))
   const appCss = readCss(path.join(webSrcDir, 'gate/styles/app.css'))
   const modalCss = readCss(path.join(webSrcDir, 'demo/components/base/Modal.module.css'))
-  const accountCss = readCss(path.join(webSrcDir, 'demo/components/settings/AccountPanel.module.css'))
 
   const listWrapBody = extractRuleBody(siderCss, '.listWrap')
   const sectionHeaderBody = extractRuleBody(siderCss, '.sectionHeader')
@@ -53,7 +52,6 @@ test('sider settings popup menu stacks above sticky chat history date headers an
   const searchMaskBody = extractRuleBody(searchCss, '.mask')
   const appDialogMaskBody = extractRuleBody(appCss, '.lp-mask')
   const accountDialogMaskBody = extractRuleBody(modalCss, '.overlay')
-  const accountMobileBody = extractRuleBody(accountCss, '.mobilePage')
 
   const sectionHeaderZ = parseZIndex(sectionHeaderBody) ?? 0
   const bottomZ = parseZIndex(bottomBody)
@@ -76,11 +74,10 @@ test('sider settings popup menu stacks above sticky chat history date headers an
 
   const appMaskZ = parseZIndex(appDialogMaskBody) ?? 0
   const accountMaskZ = parseZIndex(accountDialogMaskBody) ?? 0
-  const accountMobileZ = parseZIndex(accountMobileBody) ?? 0
   const searchMaskZ = parseZIndex(searchMaskBody) ?? 0
 
   assert.ok(
-    bottomZ < appMaskZ && bottomZ < accountMaskZ && bottomZ < accountMobileZ && bottomZ < searchMaskZ,
-    `Expected .bottom z-index (${bottomZ}) to stay below dialog layers (lp=${appMaskZ}, account=${accountMaskZ}, accountMobile=${accountMobileZ}, search=${searchMaskZ})`
+    bottomZ < appMaskZ && bottomZ < accountMaskZ && bottomZ < searchMaskZ,
+    `Expected .bottom z-index (${bottomZ}) to stay below dialog masks (lp=${appMaskZ}, account=${accountMaskZ}, search=${searchMaskZ})`
   )
 })

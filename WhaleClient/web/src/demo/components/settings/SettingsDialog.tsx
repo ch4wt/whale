@@ -28,7 +28,6 @@ import {
   type ThemePreference,
 } from "../../services/settings.js";
 import { APP_VERSION } from "../../app/version.js";
-import { useIsMobile } from "../../app/viewport.js";
 import { useTranslate, type TranslationKey, type TranslationMessage } from "../../i18n/index.js";
 import { Button } from "../base/Button.js";
 import { Modal } from "../base/Modal.js";
@@ -98,7 +97,6 @@ const SettingsContent = ({
   historyImport: ReturnType<typeof useHistoryImport>;
 }) => {
   const t = useTranslate();
-  const mobile = useIsMobile();
   // 打开时按调用方指定的分组选中，之后在弹窗内切换
   const [section, setSection] = useState(() => useSettingsDialog.getState().section);
   const historyDelete = useHistoryDelete();
@@ -110,9 +108,6 @@ const SettingsContent = ({
       closeSettings();
     }
   };
-  if (mobile && section === "account") {
-    return <AccountPanel variant="mobile" onBack={() => setSection("general")} onClose={close} />;
-  }
   return (
     <>
       <Modal

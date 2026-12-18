@@ -454,7 +454,6 @@ export const en = {
   accountLogoutConfirmTitle: "Sign out",
   accountLogoutConfirmText: "Sign out of the current account?",
   accountProfileLoadFailed: "Unable to load account information. Please try again later.",
-  accountMobileBack: "Back",
   accountKeyOnlyNotice:
     "Signed in with API Key only. Full account settings require password or SSO sign-in.",
   accountSignOutLabel: "Sign out",

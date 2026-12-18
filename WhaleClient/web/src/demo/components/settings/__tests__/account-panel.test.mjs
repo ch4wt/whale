@@ -3,10 +3,20 @@ import { installDOM } from "../../../../gate/__tests__/dom.mjs";
 import { stubBrowserGlobals } from "../../../../gate/__tests__/browser-globals.mjs";
 
 const restoreDOM = installDOM();
+globalThis.__API_ORIGIN__ ??= "https://api.example.com";
+let mobileViewport = false;
+window.matchMedia = (query) => ({
+  matches: query.includes("768px") ? mobileViewport : false,
+  media: query,
+  addEventListener() {},
+  removeEventListener() {},
+});
 const { createElement } = await import("react");
 const { cleanup, fireEvent, render, within } = await import("@testing-library/react");
 const { saveAuth } = await import("../../../../gate/api/auth.js");
 const { AccountPanel } = await import("../AccountPanel.js");
+const { SettingsDialog } = await import("../SettingsDialog.js");
+const { closeSettings, openSettings } = await import("../settingsDialogState.js");
 const { setLocale } = await import("../../../services/settings.js");
 
 const server = "https://chat.example";
@@ -31,6 +41,8 @@ const account = (user) =>
 
 afterEach(() => {
   cleanup();
+  closeSettings();
+  mobileViewport = false;
   localStorage.clear();
 });
 afterAll(restoreDOM);
@@ -87,7 +99,7 @@ test("desktop account settings show the supported items and confirm email change
   }
 });
 
-test("mobile account settings render a full-screen grouped layout with back, close and sign out", async () => {
+test("mobile settings keep account management inside the tab dialog", async () => {
   setLocale("en-US");
   const user = {
     id: 4,
@@ -105,19 +117,22 @@ test("mobile account settings render a full-screen grouped layout with back, clo
     },
   });
   try {
-    render(createElement(AccountPanel, { variant: "mobile" }));
-    const portal = within(document.body);
-    expect(await portal.findByRole("heading", { name: "Account" })).toBeTruthy();
-    expect(portal.getByRole("button", { name: "Back" })).toBeTruthy();
-    expect(portal.getByRole("button", { name: "Close" })).toBeTruthy();
-    expect(portal.getByText("Username")).toBeTruthy();
-    expect(portal.getByText("Security email")).toBeTruthy();
-    expect(portal.getByText("mobile@example.com")).toBeTruthy();
-    expect(portal.getByText("WeChat")).toBeTruthy();
-    expect(portal.getByText("Password")).toBeTruthy();
-    expect(portal.getByRole("button", { name: "Sign out" })).toBeTruthy();
-    expect(portal.queryByText("Avatar")).toBeNull();
-    expect(portal.queryByText("Image verification")).toBeNull();
+    mobileViewport = true;
+    openSettings("account");
+    const view = render(createElement(SettingsDialog));
+    const dialog = await view.findByRole("dialog");
+    const tabs = within(dialog).getByRole("tablist");
+    expect(within(tabs).getByRole("tab", { name: "Account" }).getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    expect(within(dialog).getByText("Username")).toBeTruthy();
+    expect(await within(dialog).findByText("mobile@example.com")).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Sign out" })).toBeTruthy();
+    expect(within(dialog).queryByRole("heading", { name: "Account" })).toBeNull();
+
+    fireEvent.click(within(tabs).getByRole("tab", { name: "General" }));
+    expect(within(dialog).getByText("Theme")).toBeTruthy();
+    expect(view.getByRole("dialog")).toBe(dialog);
   } finally {
     restore();
   }

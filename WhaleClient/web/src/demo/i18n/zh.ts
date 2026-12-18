@@ -435,7 +435,6 @@ export const zh = {
   accountLogoutConfirmTitle: "退出登录",
   accountLogoutConfirmText: "确定要退出当前账号吗？",
   accountProfileLoadFailed: "无法加载账号信息，请稍后重试。",
-  accountMobileBack: "返回",
   accountKeyOnlyNotice: "当前为 API Key 快捷模式，完整账号设置需使用账号密码或第三方认证登录。",
   accountSignOutLabel: "退出登录",
 } as const;
