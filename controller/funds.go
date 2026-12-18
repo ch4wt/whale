@@ -156,13 +156,13 @@ func GetFundsOverview(c *gin.Context) {
 		likePattern := "%" + strings.ToLower(keyword) + "%"
 		if idVal, err := strconv.Atoi(keyword); err == nil && idVal > 0 {
 			baseQuery = baseQuery.Where(
-				"(users.id = ? OR LOWER(users.username) LIKE ? OR LOWER(COALESCE(users.phone, '')) LIKE ? OR LOWER(COALESCE(users.authing_id, '')) LIKE ? OR LOWER(COALESCE(users.wechat_unionid, '')) LIKE ?)",
-				idVal, likePattern, likePattern, likePattern, likePattern,
+				"(users.id = ? OR LOWER(users.username) LIKE ? OR LOWER(COALESCE(users.phone, '')) LIKE ? OR LOWER(COALESCE(users.wechat_unionid, '')) LIKE ?)",
+				idVal, likePattern, likePattern, likePattern,
 			)
 		} else {
 			baseQuery = baseQuery.Where(
-				"(LOWER(users.username) LIKE ? OR LOWER(COALESCE(users.phone, '')) LIKE ? OR LOWER(COALESCE(users.authing_id, '')) LIKE ? OR LOWER(COALESCE(users.wechat_unionid, '')) LIKE ?)",
-				likePattern, likePattern, likePattern, likePattern,
+				"(LOWER(users.username) LIKE ? OR LOWER(COALESCE(users.phone, '')) LIKE ? OR LOWER(COALESCE(users.wechat_unionid, '')) LIKE ?)",
+				likePattern, likePattern, likePattern,
 			)
 		}
 	}
@@ -209,7 +209,6 @@ func GetFundsOverview(c *gin.Context) {
 		RequestCount  int     `gorm:"column:request_count"`
 		CreatedAt     int64   `gorm:"column:created_at"`
 		Phone         *string `gorm:"column:phone"`
-		AuthingId     *string `gorm:"column:authing_id"`
 		WeChatUnionId *string `gorm:"column:wechat_unionid"`
 		Quota         int     `gorm:"column:quota"`
 		PaidQuota     int     `gorm:"column:paid_quota"`
@@ -219,7 +218,7 @@ func GetFundsOverview(c *gin.Context) {
 		ApiCallCount  int64   `gorm:"column:api_call_count"`
 	}
 
-	selectCols := "users.id, users.username, users.role, users.status, users.phone, users.authing_id, users.wechat_unionid, users.used_quota, users.quota, users.paid_quota, users.gift_quota, users.request_count, users.created_at, COALESCE(t.topped_up, 0) AS topped_up"
+	selectCols := "users.id, users.username, users.role, users.status, users.phone, users.wechat_unionid, users.used_quota, users.quota, users.paid_quota, users.gift_quota, users.request_count, users.created_at, COALESCE(t.topped_up, 0) AS topped_up"
 	if sameLogDB {
 		selectCols += ", COALESCE(lc.api_call_count, 0) AS api_call_count"
 	}
@@ -396,7 +395,6 @@ func GetFundsOverview(c *gin.Context) {
 		Role          int     `json:"role"`
 		Status        int     `json:"status"`
 		Phone         string  `json:"phone"`
-		AuthingId     string  `json:"authing_id"`
 		WeChatUnionId string  `json:"wechat_unionid"`
 		RequestCount  int     `json:"request_count"`
 		ApiCallCount  int64   `json:"api_call_count"`
@@ -428,7 +426,6 @@ func GetFundsOverview(c *gin.Context) {
 			Role:          user.Role,
 			Status:        user.Status,
 			Phone:         derefString(user.Phone),
-			AuthingId:     derefString(user.AuthingId),
 			WeChatUnionId: derefString(user.WeChatUnionId),
 			RequestCount:  user.RequestCount,
 			ApiCallCount:  user.ApiCallCount,
@@ -2044,8 +2041,6 @@ func GetUserDetail(c *gin.Context) {
 
 	registerType := "用户名密码"
 	switch {
-	case user.AuthingId != nil && *user.AuthingId != "":
-		registerType = "Authing"
 	case user.Phone != nil && *user.Phone != "":
 		registerType = "手机号"
 	case user.WeChatId != "":
@@ -2082,9 +2077,8 @@ func GetUserDetail(c *gin.Context) {
 		"display_name":   user.DisplayName,
 		"email":          user.Email,
 		"phone":          derefString(user.Phone),
-		"authing_id":     derefString(user.AuthingId),
 		"wechat_unionid": derefString(user.WeChatUnionId),
-		"wechat_id":      user.WeChatId,
+		"wechat_openid":  user.WeChatId,
 		"role":           user.Role,
 		"status":         user.Status,
 		"group":          user.Group,

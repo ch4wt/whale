@@ -155,7 +155,6 @@ type usageUserFilterOption struct {
 	Key        string `json:"key"`
 	Username   string `json:"username"`
 	Phone      string `json:"phone"`
-	AuthingId  string `json:"authing_id"`
 	Role       int    `json:"role"`
 	Status     int    `json:"status"`
 	IsDeleted  bool   `json:"is_deleted"`
@@ -196,7 +195,6 @@ type usageDBUser struct {
 	Id        int            `gorm:"column:id"`
 	Username  string         `gorm:"column:username"`
 	Phone     *string        `gorm:"column:phone"`
-	AuthingId *string        `gorm:"column:authing_id"`
 	Role      int            `gorm:"column:role"`
 	Status    int            `gorm:"column:status"`
 	DeletedAt gorm.DeletedAt `gorm:"column:deleted_at"`
@@ -442,7 +440,7 @@ func loadAllUsageUsers() (map[int]usageDBUser, []usageDBUser, error) {
 	var users []usageDBUser
 	err := model.DB.Unscoped().
 		Table("users").
-		Select("id, username, phone, authing_id, role, status, deleted_at").
+		Select("id, username, phone, role, status, deleted_at").
 		Order("id ASC").
 		Find(&users).Error
 	if err != nil {
@@ -1724,7 +1722,6 @@ func buildUserFilterOptions(
 			Key:        strconv.Itoa(u.Id),
 			Username:   u.Username,
 			Phone:      derefString(u.Phone),
-			AuthingId:  derefString(u.AuthingId),
 			Role:       u.Role,
 			Status:     u.Status,
 			IsDeleted:  isDeleted,

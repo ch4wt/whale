@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta name="referrer" content="no-referrer" />
+  <title>微信登录</title>
+  <script>
+    const params = new URLSearchParams(location.search);
+    history.replaceState(null, "", location.pathname);
+    const marker = sessionStorage.getItem("oauth_popup_flow:wechat");
+    let intent;
+    try {
+      intent = JSON.parse(marker)?.intent;
+    } catch {}
+    if (window.opener) {
+      window.opener.postMessage(
+        {
+          type: intent ? "oauth:popup:callback" : "whale-wechat",
+          provider: "wechat",
+          intent,
+          state: params.get("state"),
+          code: params.has("error") ? undefined : params.get("code"),
+          error: params.get("error") || undefined,
+        },
+        location.origin,
+      );
+    } else {
+      location.replace("/oauth/wechat?" + params.toString());
+    }
+  </script>
+  <p>请返回原窗口继续。</p>
+</html>

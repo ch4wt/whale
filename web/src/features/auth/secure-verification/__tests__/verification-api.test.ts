@@ -31,7 +31,7 @@ import { api } from '@/lib/api'
 import { AuthOperationError, authResult } from '@/lib/secure-verification'
 import { useAuthStore, type AuthBundle } from '@/stores/auth-store'
 
-import { createOAuthFlow, finishAuthing } from '../../api'
+import { createOAuthFlow } from '../../api'
 import { OAUTH_POPUP_CALLBACK_MESSAGE } from '../../constants'
 import {
   clearPasswordEncryptionCache,
@@ -498,37 +498,3 @@ it('displays a generic internal error even if the server includes database detai
   })
   expect(failure.message).toBe('Please try again later.')
 })
-
-it.each([
-  ['login', '/api/auth/authing/callback'],
-  ['verify', '/api/auth/authing/verify'],
-  ['bind', '/api/user/bind/sync'],
-] as const)(
-  'submits Authing %s only once from the initiating tab',
-  async (intent, path) => {
-    const post = vi.spyOn(api, 'post').mockResolvedValue({
-      data: {
-        success: true,
-        data: {
-          flow_token: 'authing.state',
-          browser_secret: 'private',
-          authorization_url: 'https://id.example/oidc/auth',
-        },
-      },
-    })
-    const state = await createOAuthFlow('authing', intent)
-    expect(() =>
-      finishAuthing(intent, { state: 'different', code: 'test' })
-    ).toThrow()
-    await finishAuthing(intent, { state, code: 'test' })
-    expect(post).toHaveBeenLastCalledWith(
-      path,
-      { state, code: 'test' },
-      expect.objectContaining({
-        headers: { 'X-Authing-Flow': 'private' },
-        singleUseAuthorization: true,
-      })
-    )
-    expect(() => finishAuthing(intent, { state, code: 'test' })).toThrow()
-  }
-)

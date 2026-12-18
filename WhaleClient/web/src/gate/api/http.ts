@@ -102,11 +102,14 @@ export const request = async <T>(
   if (json !== undefined) finalHeaders.set('Content-Type', 'application/json')
   if (bearer) finalHeaders.set('Authorization', `Bearer ${bearer}`)
 
+  const timeout = AbortSignal.timeout(30000)
+  const signal = rest.signal ? AbortSignal.any([rest.signal, timeout]) : timeout
   let response: Response
   try {
     // 只有会话端点显式启用 Cookie，业务接口仍用 Bearer。
     response = await fetch(`${server}${path}`, {
       ...rest,
+      signal,
       credentials: rest.credentials ?? 'omit',
       headers: finalHeaders,
       body: json !== undefined ? JSON.stringify(json) : rest.body,

@@ -54,7 +54,7 @@ func phoneGate(c *gin.Context, id int) bool {
 		return true
 	}
 	switch c.Request.Method + " " + c.FullPath() {
-	case "GET /api/user/self", "POST /api/auth/sms-code", "POST /api/auth/bind-phone", "POST /api/user/auth/logout":
+	case "GET /api/user/self", "POST /api/auth/sms-code", "POST /api/auth/bind-phone", "POST /api/user/auth/logout", "GET /api/verify/methods", "POST /api/verify", "GET /api/auth/wechat/url", "GET /api/auth/wechat/callback":
 		return true
 	}
 	var verified int64

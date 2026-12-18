@@ -46,7 +46,7 @@ export function useUserDisplay(user: AuthUser | null | undefined) {
       if (user.email) return user.email
       if (user.github_id) return `GitHub ID: ${user.github_id}`
       if (user.oidc_id) return `OIDC ID: ${user.oidc_id}`
-      if (user.wechat_id) return `WeChat ID: ${user.wechat_id}`
+      if (user.wechat_openid) return `WeChat ID: ${user.wechat_openid}`
       if (user.telegram_id) return `Telegram ID: ${user.telegram_id}`
       if (user.linux_do_id) return `LinuxDO ID: ${user.linux_do_id}`
       if (user.username) return user.username

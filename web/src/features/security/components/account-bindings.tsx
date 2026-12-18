@@ -30,7 +30,7 @@ import {
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
-import { createOAuthAuthorization, finishAuthing } from '@/features/auth/api'
+import { createOAuthAuthorization } from '@/features/auth/api'
 import {
   openOAuthPopup,
   type OAuthPopupExchange,
@@ -186,25 +186,23 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
         })
         const callback = exchange.callback
         const outcome = await authResult<AccountSecurityResult>(
-          prepared.provider === 'authing' &&
-            callback.state.startsWith('authing.')
-            ? finishAuthing<{ success: boolean; data?: AccountSecurityResult }>(
-                'bind',
-                callback,
-                exchange.signal
-              )
-            : api.get(`/api/oauth/${prepared.provider}`, {
-                ...authRequestOptions,
-                singleUseAuthorization: true,
-                disableDuplicate: true,
-                signal: exchange.signal,
-                params: {
-                  state: callback.state,
-                  code: callback.code,
-                  error: callback.error,
-                  error_description: callback.errorDescription,
-                },
-              })
+          api.get(
+            prepared.provider === 'wechat'
+              ? '/api/auth/wechat/callback'
+              : `/api/oauth/${prepared.provider}`,
+            {
+              ...authRequestOptions,
+              singleUseAuthorization: true,
+              disableDuplicate: true,
+              signal: exchange.signal,
+              params: {
+                state: callback.state,
+                code: callback.code,
+                error: callback.error,
+                error_description: callback.errorDescription,
+              },
+            }
+          )
         )
         exchange.signal.throwIfAborted()
         exchange.finish({ success: true })
@@ -238,15 +236,6 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
 
   const bindings: BindingItem[] = [
     {
-      id: 'authing',
-      label: 'Authing',
-      icon: Shield,
-      value: t('WeChat QR code or SMS code'),
-      isBound: Boolean(profile.authing_bound),
-      isEnabled: Boolean(status.authing_enabled),
-      onBind: () => void startOAuthBinding('authing'),
-    },
-    {
       id: 'email',
       label: t('Email'),
       icon: Mail,
@@ -261,10 +250,13 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
       icon: IconWeChat,
       value: undefined,
       isBound: Boolean(
-        (profile as unknown as Record<string, unknown>).wechat_id
+        (profile as unknown as Record<string, unknown>).wechat_openid
       ),
-      isEnabled: Boolean(status.wechat_login && !status.authing_enabled),
-      onBind: () => dialogs.open('wechat'),
+      isEnabled: Boolean(status.wechat_login),
+      onBind: () =>
+        status.wechat_direct
+          ? void startOAuthBinding('wechat')
+          : dialogs.open('wechat'),
     },
     {
       id: 'github',
@@ -339,9 +331,7 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
       >
         {bindings.map((binding) => {
           let actionLabel = t('Bind')
-          if (binding.isBound && binding.id === 'authing') {
-            actionLabel = t('Sync')
-          } else if (binding.isBound && binding.id === 'email') {
+          if (binding.isBound && binding.id === 'email') {
             actionLabel = t('Change')
           } else if (binding.isBound) {
             actionLabel = t('Bound')
@@ -383,10 +373,7 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
                 className='h-7 shrink-0 px-2.5 text-xs'
                 onClick={binding.onBind}
                 disabled={
-                  bindingsLocked ||
-                  (binding.isBound &&
-                    binding.id !== 'email' &&
-                    binding.id !== 'authing')
+                  bindingsLocked || (binding.isBound && binding.id !== 'email')
                 }
               >
                 {actionLabel}
@@ -495,6 +482,7 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
           open ? dialogs.open('email') : dialogs.close('email')
         }
         currentEmail={profile.email}
+        initialWeChatBinding={profile.initial_wechat_email_binding}
         onSuccess={onUpdate}
       />
 

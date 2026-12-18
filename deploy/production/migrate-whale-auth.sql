@@ -1,5 +1,4 @@
 -- PostgreSQL, run on the application database before starting the new gateway.
--- Existing authing_id and wechat_id store the Authing subject and WeChat OpenID.
 -- Any identity collision aborts the transaction. Resolve ownership before retrying.
 BEGIN;
 LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE;
@@ -9,16 +8,18 @@ ALTER TABLE users
     ADD COLUMN IF NOT EXISTS phone varchar(32),
     ADD COLUMN IF NOT EXISTS phone_verified_at timestamptz,
     ADD COLUMN IF NOT EXISTS auth_provider varchar(32) NOT NULL DEFAULT 'local_email',
-    ADD COLUMN IF NOT EXISTS authing_id varchar(128),
-    ADD COLUMN IF NOT EXISTS wechat_id text,
+    ADD COLUMN IF NOT EXISTS wechat_openid text,
     ADD COLUMN IF NOT EXISTS wechat_unionid varchar(64);
 
-UPDATE users SET email = lower(trim(email)) WHERE email <> lower(trim(email));
+UPDATE users SET email = NULL WHERE email = '';
+UPDATE users SET phone = NULL WHERE phone = '';
+UPDATE users SET wechat_unionid = NULL WHERE wechat_unionid = '';
+UPDATE users SET wechat_openid = NULL WHERE wechat_openid = '';
+UPDATE users SET email = lower(trim(email)) WHERE email IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS ux_whale_email ON users(email) WHERE email IS NOT NULL AND email <> '';
 CREATE UNIQUE INDEX IF NOT EXISTS ux_whale_username ON users(lower(username));
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone ON users(phone);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_users_authing_id ON users(authing_id);
-CREATE UNIQUE INDEX IF NOT EXISTS ux_whale_wechat_id ON users(wechat_id) WHERE wechat_id IS NOT NULL AND wechat_id <> '';
+
 CREATE UNIQUE INDEX IF NOT EXISTS ux_whale_wechat_unionid ON users(wechat_unionid) WHERE wechat_unionid IS NOT NULL AND wechat_unionid <> '';
 
 -- Never recycle IDs from deleted users or rolled-back inserts.

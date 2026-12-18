@@ -55,7 +55,7 @@ it('opens a user log link with only that user’s conversation history', async (
   }
 })
 
-it('shows, filters, and inspects phone, authing_id, and wechat_unionid in LiteAdmin', async () => {
+it('shows, filters, and inspects phone and wechat_unionid in LiteAdmin', async () => {
   const auth = useAuthStore.getState().auth
   const previousUser = auth.user
   const previous = window.location.href
@@ -63,11 +63,10 @@ it('shows, filters, and inspects phone, authing_id, and wechat_unionid in LiteAd
   const mockUsers = [
     {
       id: 9,
-      username: 'authing_user',
+      username: 'wechat_user',
       role: 1,
       status: 1,
       phone: '+8613800138000',
-      authing_id: 'auth-sub-9',
       wechat_unionid: 'wx-union-9',
       request_count: 3,
       topped_up: 10,
@@ -83,7 +82,6 @@ it('shows, filters, and inspects phone, authing_id, and wechat_unionid in LiteAd
       role: 1,
       status: 1,
       phone: '',
-      authing_id: '',
       wechat_unionid: '',
       request_count: 0,
       topped_up: 0,
@@ -101,7 +99,7 @@ it('shows, filters, and inspects phone, authing_id, and wechat_unionid in LiteAd
       const keyword = (parsed.searchParams.get('keyword') ?? '').toLowerCase()
       const filtered = keyword
         ? mockUsers.filter((u) =>
-            [u.username, u.phone, u.authing_id, u.wechat_unionid].some((v) =>
+            [u.username, u.phone, u.wechat_unionid].some((v) =>
               v.toLowerCase().includes(keyword)
             )
           )
@@ -123,17 +121,16 @@ it('shows, filters, and inspects phone, authing_id, and wechat_unionid in LiteAd
         data: {
           data: {
             id: 9,
-            username: 'authing_user',
-            display_name: 'Authing User',
+            username: 'wechat_user',
+            display_name: 'WeChat User',
             email: '',
             phone: '+8613800138000',
-            authing_id: 'auth-sub-9',
             wechat_unionid: 'wx-union-9',
-            wechat_id: '',
+            wechat_openid: '',
             role: 1,
             status: 1,
             group: 'default',
-            register_type: 'Authing',
+            register_type: '微信',
             created_at: 1700000000,
             last_login_at: 1700000100,
             quota: 13,
@@ -152,7 +149,6 @@ it('shows, filters, and inspects phone, authing_id, and wechat_unionid in LiteAd
     render(<LiteAdmin />)
     fireEvent.click(screen.getByRole('button', { name: '用户' }))
     expect(await screen.findByText('+8613800138000')).toBeVisible()
-    expect(screen.getByText('Authing: auth-sub-9')).toBeVisible()
     expect(screen.getByText('UnionID: wx-union-9')).toBeVisible()
 
     // Header renamed from 剩余 to 余额
@@ -188,18 +184,17 @@ it('shows, filters, and inspects phone, authing_id, and wechat_unionid in LiteAd
     })
 
     const filterInput = screen.getByPlaceholderText(
-      '按用户名、手机号、Authing ID 或 UnionID 筛选…'
+      '按用户名、手机号或 UnionID 筛选…'
     )
     fireEvent.change(filterInput, { target: { value: 'wx-union-9' } })
-    expect(await screen.findByText('authing_user')).toBeVisible()
+    expect(await screen.findByText('wechat_user')).toBeVisible()
     await vi.waitFor(() => {
       expect(screen.queryByText('plain_user')).not.toBeInTheDocument()
     })
 
-    fireEvent.click(screen.getByRole('button', { name: 'authing_user' }))
+    fireEvent.click(screen.getByRole('button', { name: 'wechat_user' }))
     expect(await screen.findByText('身份与绑定管理')).toBeVisible()
     expect(screen.getByDisplayValue('+8613800138000')).toBeVisible()
-    expect(screen.getByDisplayValue('auth-sub-9')).toBeVisible()
     expect(screen.getByDisplayValue('wx-union-9')).toBeVisible()
   } finally {
     auth.setUser(previousUser)

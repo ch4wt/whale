@@ -11,7 +11,6 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/oauth"
-	"github.com/QuantumNous/new-api/service/auth"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"gorm.io/gorm"
 )
@@ -29,6 +28,7 @@ const (
 	VerificationScopeTwoFASetup          = "2fa.setup"
 	VerificationScopeTwoFADisable        = "2fa.disable"
 	VerificationScopeTwoFABackupCodes    = "2fa.backup_codes.regenerate"
+	VerificationScopeLocalUnbind         = "account.binding.local_unbind"
 	VerificationScopeLogin               = "auth.login"
 	VerificationScopeAccessTokenGenerate = "access_token.generate"
 	VerificationScopeAccessTokenRevoke   = "access_token.revoke"
@@ -183,19 +183,25 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 			if len(fields) != 2 || common.Validate.Var(context.Email, "required,email") != nil || context.Code != "" {
 				return VerificationBinding{}, ErrVerificationContextInvalid
 			}
-		case "authing":
-			if len(fields) != 1 || (!auth.Enabled() && oauth.GetProvider(context.Provider) == nil) {
+		case "phone":
+			if len(fields) != 1 {
 				return VerificationBinding{}, ErrVerificationContextInvalid
 			}
 		case "wechat":
 			context.Code = strings.TrimSpace(context.Code)
-			if len(fields) != 2 || context.Code == "" || len(context.Code) > 128 || context.Email != "" {
+			if (len(fields) != 1 && len(fields) != 2) || len(context.Code) > 128 || context.Email != "" {
 				return VerificationBinding{}, ErrVerificationContextInvalid
 			}
 		default:
 			if len(fields) != 1 || context.Provider == "" || len(context.Provider) > 64 || oauth.GetProvider(context.Provider) == nil {
 				return VerificationBinding{}, ErrVerificationContextInvalid
 			}
+		}
+		normalized = context
+	case VerificationScopeLocalUnbind:
+		var context AccountBindingContext
+		if len(fields) != 1 || common.Unmarshal(operation.Context, &context) != nil || !slices.Contains([]string{"email", "phone", "wechat"}, context.Provider) {
+			return VerificationBinding{}, ErrVerificationContextInvalid
 		}
 		normalized = context
 	case VerificationScopeAccountUnbind:
@@ -332,7 +338,7 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 		}
 	case VerificationScopePasskeyRegister, VerificationScopeTwoFASetup,
 		VerificationScopeAccessTokenGenerate, VerificationScopeAccessTokenUpdate, VerificationScopeAccessTokenRevoke,
-		VerificationScopeAccountBind, VerificationScopeAccountUnbind,
+		VerificationScopeAccountBind, VerificationScopeAccountUnbind, VerificationScopeLocalUnbind,
 		VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete,
 		VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete,
 		VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
@@ -398,7 +404,7 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 	for i := range methods {
 		if methods[i].Method == VerificationMethodPassword && !common.PasswordLoginEnabled {
 			switch scope {
-			case VerificationScopeAccountBind, VerificationScopeAccountUnbind, VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete,
+			case VerificationScopeAccountBind, VerificationScopeAccountUnbind, VerificationScopeLocalUnbind, VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete,
 				VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete,
 				VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
 				VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear:
@@ -463,11 +469,15 @@ func verificationOAuthProviders(user *model.User) ([]VerificationOAuthProvider, 
 		}
 	}
 	providers := []VerificationOAuthProvider{}
-	if auth.Enabled() && user.AuthingId != nil {
-		providers = append(providers, VerificationOAuthProvider{Slug: "authing", Name: "Authing", UserID: *user.AuthingId})
+	if common.Authentication().WeChat == "enabled" && user.WeChatId != "" {
+		id := user.WeChatId
+		if user.WeChatUnionId != nil {
+			id = *user.WeChatUnionId
+		}
+		providers = append(providers, VerificationOAuthProvider{Slug: "wechat", Name: "WeChat", UserID: id})
 	}
 	for slug, provider := range oauth.GetAllProviders() {
-		if (slug == "authing" && auth.Enabled()) || !provider.IsEnabled() {
+		if !provider.IsEnabled() {
 			continue
 		}
 		var userID string

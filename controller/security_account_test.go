@@ -936,7 +936,7 @@ func TestSecurityAccountWeChatStepUp(t *testing.T) {
 			t.Cleanup(func() {
 				common.WeChatServerAddress, common.WeChatServerToken, common.WeChatAuthEnabled = previousAddress, previousToken, previousEnabled
 			})
-			updates := map[string]any{"password": "", "wechat_id": "wx-linked"}
+			updates := map[string]any{"password": "", "wechat_openid": "wx-linked"}
 			if scenario == "account with password" {
 				delete(updates, "password")
 			}

@@ -5,7 +5,6 @@ import (
 
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/middleware"
-	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service/authz"
 
 	// Import oauth package to register providers via init()
@@ -56,19 +55,16 @@ func SetApiRouter(router *gin.Engine) {
 		account.GET("/capabilities", controller.Capabilities)
 		account.GET("/captcha", controller.Captcha)
 		account.POST("/email-code", middleware.TryUserAuth(), controller.EmailCode)
+		account.POST("/email-login", middleware.SessionCookieOriginGuard(), middleware.CriticalRateLimit(), controller.EmailCodeLogin)
 		account.POST("/login", middleware.SessionCookieOriginGuard(), middleware.CriticalRateLimit(), middleware.TurnstileCheck(), controller.Login)
 		account.POST("/register", middleware.SessionCookieOriginGuard(), middleware.CriticalRateLimit(), middleware.TurnstileCheck(), controller.Register)
 		account.POST("/reset-password", middleware.CriticalRateLimit(), controller.ResetEmailPassword)
-		account.POST("/sms-code", controller.RequireSMS, middleware.UserAuth(), middleware.CriticalRateLimit(), controller.PhoneCode)
+		account.POST("/sms-code", controller.RequireSMS, middleware.TryUserAuth(), middleware.CriticalRateLimit(), controller.PhoneCode)
+		account.POST("/sms-login", controller.RequireSMS, middleware.SessionCookieOriginGuard(), middleware.CriticalRateLimit(), controller.SMSLogin)
 		account.POST("/bind-phone", controller.RequireSMS, middleware.UserAuth(), middleware.CriticalRateLimit(), controller.BindPhone)
-		account.GET("/wechat/url", middleware.CriticalRateLimit(), controller.WeChatURL)
+		account.DELETE("/bindings/:provider", middleware.UserAuth(), middleware.CriticalRateLimit(), controller.UnbindLocalIdentity)
+		account.GET("/wechat/url", middleware.TryUserAuth(), middleware.CriticalRateLimit(), controller.WeChatURL)
 		account.GET("/wechat/callback", middleware.CriticalRateLimit(), controller.WeChatCallback)
-		authing := apiRouter.Group("/auth/authing", middleware.CriticalRateLimit(), middleware.DisableCache(), anonymousRequestBodyLimit)
-		authing.GET("/config", controller.AuthingConfig)
-		authing.POST("/start", middleware.TryUserAuth(), controller.StartAuthing)
-		authing.POST("/callback", controller.AuthingCallback(model.AuthFlowIntentLogin))
-		authing.POST("/verify", middleware.UserAuth(), controller.AuthingCallback(model.AuthFlowIntentVerify))
-		apiRouter.POST("/user/bind/sync", middleware.UserAuth(), middleware.CriticalRateLimit(), middleware.DisableCache(), anonymousRequestBodyLimit, controller.AuthingCallback(model.AuthFlowIntentBind))
 		apiRouter.POST("/oauth/state", middleware.CriticalRateLimit(), middleware.DisableCache(), middleware.TryUserAuth(), anonymousRequestBodyLimit, controller.GenerateOAuthCode)
 		apiRouter.POST("/oauth/email/bind/start", middleware.UserAuth(), middleware.CriticalRateLimit(), middleware.UserCriticalRateLimit("account-security"), middleware.EmailVerificationRateLimit(), middleware.DisableCache(), controller.EmailBindStart)
 		apiRouter.POST("/oauth/email/bind/resend", middleware.UserAuth(), middleware.CriticalRateLimit(), middleware.UserCriticalRateLimit("account-security"), middleware.EmailVerificationRateLimit(), middleware.DisableCache(), controller.EmailBindResend)

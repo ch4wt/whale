@@ -52,7 +52,7 @@ export interface AuthUser {
   github_id?: string
   discord_id?: string
   oidc_id?: string
-  wechat_id?: string
+  wechat_openid?: string
   telegram_id?: string
   linux_do_id?: string
   language?: string

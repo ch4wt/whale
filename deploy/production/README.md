@@ -13,7 +13,7 @@
 
 2. 在 ECS 安全组入方向放行 `80/443`，将 `22` 限制为管理员公网 IP/CIDR。两个站点都需要允许证书机构从公网访问 `80`。上线前从 ECS 之外查验这两条 A 记录均返回本机公网地址。若有 AAAA，只有确实启用了 IPv6 入口才保留。已有 SSH 访问时，先确认新规则允许新的连接，再收紧旧规则。[ECS 安全组](https://help.aliyun.com/zh/ecs/user-guide/start-using-security-groups) · [Let's Encrypt HTTP-01](https://letsencrypt.org/docs/challenge-types/#http-01-challenge)
 
-3. 首发使用项目的原生账户登录，模板默认关闭 Authing。以后需要托管登录时，在 Authing OIDC 应用登记 `https://whale-admin.whale-girl.com/oauth/authing` 和 `https://whale-girl.com/authing.html`，按根 `.env.example` 的 OIDC 设置填入服务器环境文件，分别验证回调后再开放。应用密钥只放服务器。[Authing OIDC 授权码与 PKCE](https://docs.authing.cn/v2/federation/oidc/pkce/)
+3. 默认使用自有后端邮箱认证；微信开放平台网站应用配置 `WECHAT_OPEN_APP_ID`、`WECHAT_OPEN_APP_SECRET`、`WECHAT_OPEN_REDIRECT_URI=https://whale-girl.com/wechat-callback.html` 后，开启 `ENABLE_WECHAT_LOGIN`。应用密钥仅放服务器，回调页由本站提供。
 
 ## 2. 从 GitHub 拉取并配置服务
 
@@ -131,3 +131,27 @@ sudo certbot renew --dry-run
 - 对话搜索用代表数据和实际 `EXPLAIN (ANALYZE, BUFFERS)` 对比 `LOWER(messages.content)`、`LOWER(conversations.title)` 表达式上的 GIN `gin_trgm_ops`。覆盖一至两字中文、长词、标题反连接和单用户常见查询，同时量测写入和索引体积。有收益时在 PostgreSQL 运维迁移中按需建索引，先确认目标 RDS 实例支持扩展。保持现有跨库查询和自动迁移逻辑。 [PostgreSQL `pg_trgm`](https://www.postgresql.org/docs/16/pgtrgm.html) · [阿里云 RDS 扩展](https://help.aliyun.com/zh/rds/apsaradb-rds-for-postgresql/extensions-supported-by-apsaradb-rds-for-postgresql)
 - 扩到 RDS 时，选同 PostgreSQL 主版本，比较排序规则、编码、扩展、Schema、索引和权限。计划停写窗口，完成最终导出、恢复和比对后再切 DSN。后续 ECS 共享数据库、Redis、`SESSION_SECRET` 和 `CRYPTO_SECRET`，只保留一个迁移主节点。迁出本地 PostgreSQL 前，把备份任务改为备份 RDS 并实测恢复；头像在扩容前进入共享存储。 [阿里云 RDS 迁移](https://help.aliyun.com/zh/rds/apsaradb-rds-for-postgresql/migrate-user-created-databases-to-apsaradb/)
 - 200 MB 文件同步后续新增用户文件索引和用户用量记录。索引保留用户、对象键、字节数、状态与幂等键。在事务中预留额度，完成后按 OSS 实测字节数结算，清理过期预留。目前保留现有会话和 Files API。未来带 Schema 变更的实现需要在 SQLite、MySQL 和 PostgreSQL 验证。
+
+## 6. 本地认证验证
+
+使用新建的空数据库，并按根 `.env.example` 配置本机已有的 `REDIS_CONN_STRING`、一致的 `SESSION_SECRET` 和阿里云 DirectMail SMTP 参数。未绑定的 `email`、`phone`、`wechat_unionid`、`wechat_openid` 存储为 SQL `NULL`；启动时先规范化空凭证，再建立唯一索引。本次没有连接或重建任何生产数据库，也不提供旧身份结构的兼容迁移。
+
+- 邮箱闭环：在聊天端注册页填写安全邮箱、图形验证码，获取邮箱验证码，再填写密码、可选邀请码并勾选协议；注册后退出，使用邮箱和密码登录；随后从忘记密码入口取得新验证码，设置新密码，确认旧密码和已使用的验证码均失效。
+- 异常恢复：请求过程中断网，确认错误可见且提交按钮退出“处理中”状态，恢复网络后可重试。
+- 微信降级：关闭 `ENABLE_WECHAT_LOGIN` 或清空应用配置，确认底部微信按钮显示接入提示，页面不跳转。启用时，回调 URI 必须与发起登录的站点同源；扫码回调使用 `SameSite=Lax; Secure; HttpOnly` Cookie 和 Redis 一次性 state。`/wechat-callback.html` 由入口 Nginx 的精确路径提供。
+- 账号绑定：纯微信无密码账号首次绑定邮箱仅需有效浏览器会话、图形验证码和新邮箱验证码；有密码的账号仍需安全验证。检查重复绑定冲突、验证码重放及最后一种可用登录方式的解绑保护。
+- 短信：默认 `ENABLE_SMS_AUTH=false`，页面隐藏手机入口，接口拒绝调用。阿里云短信参数齐全并开启后，使用同一验证码服务的手机发码、登录/注册及绑定接口。
+
+2026-12-18 本地验证使用 SQLite **3.50.4** 和本机已有 Redis **7.2.4**。SQLite 测试包含两次 `AutoMigrate`/身份初始化、种子用户空凭证、唯一约束和绑定行为。没有安装或启动 MySQL/PostgreSQL，未声称完成这两个引擎的实测。邮件通过真实本地 SMTP 测试服务器验证；微信 token 交换和短信 RPC 使用 HTTP 边界测试，真实阿里云投递、真实微信扫码仍需使用运营配置联调。
+
+在仓库根目录运行认证与数据库回归：
+
+```bash
+TEST_AUTH_REDIS_URL=redis://127.0.0.1:6379/0 GOCACHE=/private/tmp/whale-auth-go-cache \
+  go test ./controller -run 'Test(OfficialWeChatWithExistingRedis|Whale|LocalCredential|PasswordlessWeChat|WeChatWithout|WeChatEnrolled|DirectIdentity|AdminUserIdentityManagement|SecurityAccountEmail|.*AuthFlow|.*LoginVerification|.*Email)' -count=1 -v
+GOCACHE=/private/tmp/whale-auth-go-cache go test ./router ./model ./service ./middleware -count=1
+```
+
+以上筛选回归及四个后端包通过。扩大到完整 controller 测试时发现模型定价/任务结算失败与 WebSocket 失败或阻塞；模型定价、任务结算及 WebSocket 失败也在原始 HEAD 的只读源码 overlay 对照中复现，未把完整 controller 套件记为通过。
+
+安全核对参考 [ASVS 5.0.0](https://github.com/OWASP/ASVS/tree/v5.0.0/5.0/en) 的 6.2.1、7.2.1、10.1.2、10.2.1，以及 [Authentication](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html)、[Session Management](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)、[Forgot Password](https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html) 和 [OAuth2](https://cheatsheetseries.owasp.org/cheatsheets/OAuth2_Cheat_Sheet.html) 指南；本段记录本次验证范围，不作为完整应用的 ASVS 合规声明。

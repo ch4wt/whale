@@ -234,6 +234,7 @@ var accessTokenVerificationScopes = map[string]string{
 	VerificationScopePasswordChange:        "account_security:write",
 	VerificationScopeAccountBind:           "account_security:write",
 	VerificationScopeAccountUnbind:         "account_security:write",
+	VerificationScopeLocalUnbind:           "",
 	VerificationScopeAccountDelete:         "account_security:write",
 	VerificationScopeAccessTokenGenerate:   "",
 	VerificationScopeAccessTokenUpdate:     "",

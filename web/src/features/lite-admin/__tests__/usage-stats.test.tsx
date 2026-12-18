@@ -323,7 +323,7 @@ function createBaseUsageResponse(
         series: [
           {
             key: '9',
-            label: 'authing_user',
+            label: 'wechat_user',
             user_id: 9,
             total_cost_cny: 50.0,
             total_cost_cny_exact: 50.0,
@@ -365,22 +365,20 @@ function createBaseUsageResponse(
         {
           id: 9,
           key: '9',
-          username: 'authing_user',
+          username: 'wechat_user',
           phone: '+8613800138000',
-          authing_id: 'auth-sub-9',
           role: 1,
           status: 1,
           is_deleted: false,
           is_disabled: false,
           is_system: false,
-          label: 'authing_user',
+          label: 'wechat_user',
         },
         {
           id: 10,
           key: '10',
           username: 'disabled_user',
           phone: '+8613900139000',
-          authing_id: '',
           role: 1,
           status: 2,
           is_deleted: false,
@@ -393,7 +391,6 @@ function createBaseUsageResponse(
           key: '11',
           username: 'deleted_admin',
           phone: '',
-          authing_id: 'auth-del-11',
           role: 100,
           status: 1,
           is_deleted: true,
@@ -406,7 +403,6 @@ function createBaseUsageResponse(
           key: 'system',
           username: 'system',
           phone: '',
-          authing_id: '',
           role: 100,
           status: 1,
           is_deleted: false,
@@ -469,7 +465,7 @@ it('navigates to API用量统计 via sidebar, renders 3 KPI cards, and toggles c
     fireEvent.click(userToggle)
     expect(userToggle).toHaveAttribute('aria-pressed', 'true')
     expect(apiToggle).toHaveAttribute('aria-pressed', 'false')
-    expect(screen.getByText('authing_user')).toBeVisible()
+    expect(screen.getByText('wechat_user')).toBeVisible()
     expect(screen.getByText('其他用户')).toBeVisible()
     expect(screen.getByText('¥50.00')).toBeVisible()
 
@@ -515,11 +511,10 @@ it('sorts Users by API调用次数, jumps to API用量统计 on click, and resto
   const mockUsers = [
     {
       id: 9,
-      username: 'authing_user',
+      username: 'wechat_user',
       role: 1,
       status: 1,
       phone: '+8613800138000',
-      authing_id: 'auth-sub-9',
       wechat_unionid: '',
       request_count: 1500,
       api_call_count: 1234,
@@ -583,7 +578,7 @@ it('sorts Users by API调用次数, jumps to API用量统计 on click, and resto
     })
 
     expect(
-      await screen.findByRole('button', { name: /用户：authing_user/ })
+      await screen.findByRole('button', { name: /用户：wechat_user/ })
     ).toBeVisible()
     expect(screen.getByRole('button', { name: '全部' })).toHaveAttribute(
       'aria-pressed',
@@ -615,7 +610,7 @@ it('sorts Users by API调用次数, jumps to API用量统计 on click, and resto
     render(<LiteAdmin />)
 
     expect(
-      await screen.findByRole('button', { name: /用户：authing_user/ })
+      await screen.findByRole('button', { name: /用户：wechat_user/ })
     ).toBeVisible()
     expect(screen.getByRole('button', { name: '全部' })).toHaveAttribute(
       'aria-pressed',
@@ -820,9 +815,7 @@ it('supports include_system switch and searchable user dropdown while omitting u
     auth.setUser({ id: 1, username: 'admin', role: 100 })
     render(<LiteAdmin />)
 
-    expect(
-      await screen.findByText('消费金额（平台售价）')
-    ).toBeVisible()
+    expect(await screen.findByText('消费金额（平台售价）')).toBeVisible()
     expect(screen.getByText('现金消耗 ¥50.00 · 赠金消耗 ¥16.20')).toBeVisible()
     expect(screen.getByText('仅普通用户调用')).toBeVisible()
 
@@ -832,9 +825,7 @@ it('supports include_system switch and searchable user dropdown while omitting u
     })
     fireEvent.click(includeSystemSwitch)
 
-    expect(
-      await screen.findByText('含管理员与系统调用')
-    ).toBeVisible()
+    expect(await screen.findByText('含管理员与系统调用')).toBeVisible()
     await vi.waitFor(() => {
       expect(
         getSpy.mock.calls.some(([url]) => {
@@ -853,22 +844,22 @@ it('supports include_system switch and searchable user dropdown while omitting u
       ).toBe(true)
     })
 
-    // Open User dropdown and search by authing_id / phone
+    // Open User dropdown and search by phone
     fireEvent.click(screen.getByRole('button', { name: /用户：全部/ }))
     const userSearchInput = await screen.findByPlaceholderText(
-      '搜索用户名、手机号或 Authing ID…'
+      '搜索用户名或手机号…'
     )
     expect(screen.getByText('系统内部调用')).toBeVisible()
     expect(screen.getByText('（已禁用）')).toBeVisible()
     expect(screen.getByText('（已删除）')).toBeVisible()
     expect(screen.getAllByText('（管理员）').length).toBeGreaterThanOrEqual(1)
 
-    fireEvent.change(userSearchInput, { target: { value: 'auth-sub-9' } })
-    expect(screen.getByText('authing_user')).toBeVisible()
+    fireEvent.change(userSearchInput, { target: { value: '13800138000' } })
+    expect(screen.getByText('wechat_user')).toBeVisible()
     expect(screen.queryByText('disabled_user')).not.toBeInTheDocument()
 
     // Select single user -> sends user_ids=9
-    fireEvent.click(screen.getByText('authing_user'))
+    fireEvent.click(screen.getByText('wechat_user'))
     await vi.waitFor(() => {
       expect(
         getSpy.mock.calls.some(([url]) => {
@@ -968,8 +959,8 @@ it('clears selected admin and system user_ids when include_system is turned off'
     })
 
     // Admin user is also excluded from dropdown when include_system is off
-    fireEvent.click(screen.getByRole('button', { name: /用户：authing_user/ }))
-    await screen.findByPlaceholderText('搜索用户名、手机号或 Authing ID…')
+    fireEvent.click(screen.getByRole('button', { name: /用户：wechat_user/ }))
+    await screen.findByPlaceholderText('搜索用户名或手机号…')
     expect(screen.queryByText('deleted_admin')).not.toBeInTheDocument()
     expect(screen.queryByText('系统内部调用')).not.toBeInTheDocument()
   } finally {

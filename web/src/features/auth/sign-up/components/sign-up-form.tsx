@@ -113,9 +113,7 @@ export function SignUpForm({
     status?.oauth_register_enabled ??
     status?.data?.oauth_register_enabled ??
     true
-  const hasWeChatLogin = Boolean(
-    status?.wechat_login && !status.authing_enabled
-  )
+  const hasWeChatLogin = Boolean(status?.wechat_login)
   const turnstileReady = !isTurnstileEnabled || Boolean(turnstileToken)
 
   const wechatQrCodeUrl = useMemo(() => {
@@ -242,30 +240,6 @@ export function SignUpForm({
     } finally {
       setIsWeChatSubmitting(false)
     }
-  }
-
-  if (status?.authing_enabled && status.password_register_enabled === false) {
-    return (
-      <>
-        <OAuthProviders
-          status={status}
-          disabled={requiresLegalConsent && !agreedToLegal}
-        />
-        <LegalConsent
-          status={
-            status?.password_register_enabled
-              ? {
-                  ...status,
-                  user_agreement_enabled: true,
-                  privacy_policy_enabled: true,
-                }
-              : status
-          }
-          checked={agreedToLegal}
-          onCheckedChange={setAgreedToLegal}
-        />
-      </>
-    )
   }
 
   let verificationCodeAction: ReactNode = t('Send code')

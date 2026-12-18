@@ -1,11 +1,10 @@
 package service
 
 import (
-	"crypto/rand"
+	stdcontext "context"
 	"errors"
 	"fmt"
 	"html"
-	"math/big"
 	"slices"
 	"strings"
 	"time"
@@ -13,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service/auth"
 )
 
 var (
@@ -63,7 +63,7 @@ func StartEmailBinding(identity AuthIdentity, authorization *model.AuthFlowAutho
 	if err != nil {
 		return nil, err
 	}
-	if err := ValidateFlowAuthorization(identity, VerificationOperation{Scope: VerificationScopeAccountBind, Context: context}, authorization); err != nil {
+	if err := validateEmailBindingAuthorization(identity, context, authorization); err != nil {
 		return nil, err
 	}
 	user, err := model.GetUserById(identity.UserID, false)
@@ -71,8 +71,8 @@ func StartEmailBinding(identity AuthIdentity, authorization *model.AuthFlowAutho
 		return nil, err
 	}
 	state := model.EmailBindingState{Authorization: authorization, CurrentEmail: model.NormalizeEmail(user.Email), Email: email, ResendAt: time.Now().Add(model.EmailBindingResendDelay).Unix()}
-	requireOld := state.CurrentEmail != "" && authorization.Method != VerificationMethodTwoFA && authorization.Method != VerificationMethodPasskey
-	codes, err := generateEmailBindingCodes(requireOld)
+	requireOld := state.CurrentEmail != "" && authorization != nil && authorization.Method != VerificationMethodTwoFA && authorization.Method != VerificationMethodPasskey
+	codes, err := generateEmailBindingCodes(identity, state.CurrentEmail, state.Email, requireOld)
 	if err != nil {
 		return nil, err
 	}
@@ -102,7 +102,7 @@ func ResendAccountEmailBinding(identity AuthIdentity, token string, lang string)
 	if err != nil {
 		return nil, err
 	}
-	if err := ValidateFlowAuthorization(identity, VerificationOperation{Scope: VerificationScopeAccountBind, Context: context}, state.Authorization); err != nil {
+	if err := validateEmailBindingAuthorization(identity, context, state.Authorization); err != nil {
 		return nil, err
 	}
 	if state.ResendAt > time.Now().Unix() {
@@ -111,7 +111,7 @@ func ResendAccountEmailBinding(identity AuthIdentity, token string, lang string)
 	if state.FailedAttempts >= model.EmailBindingMaxAttempts {
 		return nil, model.ErrEmailBindingLocked
 	}
-	codes, err := generateEmailBindingCodes(state.OldCodeHash != "")
+	codes, err := generateEmailBindingCodes(identity, state.CurrentEmail, state.Email, state.OldCodeHash != "")
 	if err != nil {
 		return nil, err
 	}
@@ -135,11 +135,20 @@ func FinishEmailBinding(identity AuthIdentity, token, newCode, oldCode string) (
 	if err != nil {
 		return nil, err
 	}
-	if err := ValidateFlowAuthorization(identity, VerificationOperation{Scope: VerificationScopeAccountBind, Context: context}, state.Authorization); err != nil {
+	if err := validateEmailBindingAuthorization(identity, context, state.Authorization); err != nil {
 		return nil, err
 	}
 	if _, err := ValidateAccountEmail(state.Email); err != nil {
 		return nil, err
+	}
+	if !common.ValidatePasswordAndHash(newCode, state.NewCodeHash) || (state.OldCodeHash != "" && !common.ValidatePasswordAndHash(oldCode, state.OldCodeHash)) {
+		return model.CompleteEmailBinding(identity, token, state.Email, newCode, oldCode)
+	}
+	if !auth.ConsumeCode(stdcontext.Background(), "email", "bind:"+identity.SessionID, state.Email, newCode) {
+		return nil, model.ErrEmailBindingCodeInvalid
+	}
+	if state.OldCodeHash != "" && !auth.ConsumeCode(stdcontext.Background(), "email", "bind:"+identity.SessionID, state.CurrentEmail, oldCode) {
+		return nil, model.ErrEmailBindingCodeInvalid
 	}
 	return model.CompleteEmailBinding(identity, token, state.Email, newCode, oldCode)
 }
@@ -149,33 +158,27 @@ type emailBindingCodes struct {
 	NewHash, OldHash string
 }
 
-func generateEmailBindingCodes(requireOld bool) (emailBindingCodes, error) {
+func generateEmailBindingCodes(identity AuthIdentity, oldEmail, newEmail string, requireOld bool) (emailBindingCodes, error) {
 	var codes emailBindingCodes
-	count := 1
+	scene := "bind:" + identity.SessionID
+	err := auth.DeliverCode(stdcontext.Background(), "email", scene, newEmail, func(code string) error {
+		codes.New = code
+		var err error
+		codes.NewHash, err = common.Password2Hash(code)
+		return err
+	})
+	if err != nil {
+		return codes, err
+	}
 	if requireOld {
-		count = 2
+		err = auth.DeliverCode(stdcontext.Background(), "email", scene, oldEmail, func(code string) error {
+			codes.Old = code
+			var err error
+			codes.OldHash, err = common.Password2Hash(code)
+			return err
+		})
 	}
-	for index := 0; index < count; {
-		number, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
-		if err != nil {
-			return codes, err
-		}
-		code := fmt.Sprintf("%06d", number.Int64())
-		if code == codes.New {
-			continue
-		}
-		hash, err := common.Password2Hash(code)
-		if err != nil {
-			return codes, err
-		}
-		if index == 0 {
-			codes.New, codes.NewHash = code, hash
-		} else {
-			codes.Old, codes.OldHash = code, hash
-		}
-		index++
-	}
-	return codes, nil
+	return codes, err
 }
 
 func sendEmailBindingCodes(lang string, state model.EmailBindingState, codes emailBindingCodes) error {
@@ -203,4 +206,24 @@ func emailBindingData(token string, flow *model.AuthFlow, state *model.EmailBind
 		FlowToken: token, Email: state.Email, CurrentEmail: common.MaskEmail(state.CurrentEmail),
 		OldEmailRequired: state.OldCodeHash != "", ExpiresAt: flow.ExpiresAt.Unix(), ResendAt: state.ResendAt,
 	}
+}
+
+// InitialWeChatEmailBinding allows passwordless users to enroll their first
+// recovery address using their authoritative, active browser session.
+func InitialWeChatEmailBinding(identity AuthIdentity) bool {
+	if _, token := model.ParseAccessTokenSessionID(identity.SessionID); token {
+		return false
+	}
+	if err := model.ValidateAuthSessionWithTx(model.DB, identity); err != nil {
+		return false
+	}
+	user, err := model.GetSelfUserById(identity.UserID)
+	return err == nil && user.Status == common.UserStatusEnabled && user.Email == "" && !user.HasPassword && user.WeChatId != "" && user.Phone == nil
+}
+
+func validateEmailBindingAuthorization(identity AuthIdentity, context []byte, authorization *model.AuthFlowAuthorization) error {
+	if authorization == nil && InitialWeChatEmailBinding(identity) {
+		return nil
+	}
+	return ValidateFlowAuthorization(identity, VerificationOperation{Scope: VerificationScopeAccountBind, Context: context}, authorization)
 }

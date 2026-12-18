@@ -31,5 +31,5 @@ function ResetPassword() {
   const search = useSearch({
     from: '/(auth)/reset',
   }) as ResetPasswordSearchParams
-  return <ResetPasswordConfirm email={search?.email} token={search?.token} />
+  return <ResetPasswordConfirm email={search?.email} />
 }

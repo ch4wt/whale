@@ -140,7 +140,7 @@ export async function sendEmailVerification(
  */
 export function startEmailBinding(
   email: string,
-  proofToken: string,
+  proofToken: string | undefined,
   signal: AbortSignal,
   captcha?: import('@/features/auth/types').CaptchaProof
 ): Promise<EmailBindingFlow> {
@@ -150,7 +150,7 @@ export function startEmailBinding(
       { email, ...captcha },
       {
         ...authRequestOptions,
-        headers: { 'X-Security-Proof': proofToken },
+        headers: proofToken ? { 'X-Security-Proof': proofToken } : undefined,
         singleUseAuthorization: true,
         signal,
       }

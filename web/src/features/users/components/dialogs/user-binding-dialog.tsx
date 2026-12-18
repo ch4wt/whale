@@ -23,7 +23,6 @@ import {
   MessageCircle,
   Phone,
   Send,
-  Shield,
   Link2,
   Unlink,
   Loader2,
@@ -81,7 +80,6 @@ interface BindingItem {
 }
 
 interface StatusInfo {
-  authing_enabled?: boolean
   github_oauth?: boolean
   discord_oauth?: boolean
   oidc_enabled?: boolean
@@ -110,18 +108,11 @@ const BUILTIN_BINDINGS: ReadonlyArray<{
     statusKey: null,
   },
   {
-    key: 'authing',
-    field: 'authing_id',
-    label: 'Authing',
-    icon: <Shield className='h-4 w-4' />,
-    statusKey: 'authing_enabled',
-  },
-  {
     key: 'wechat_unionid',
     field: 'wechat_unionid',
     label: 'WeChat UnionID',
     icon: <MessageCircle className='h-4 w-4' />,
-    statusKey: 'authing_enabled',
+    statusKey: null,
   },
   {
     key: 'email',
@@ -146,7 +137,7 @@ const BUILTIN_BINDINGS: ReadonlyArray<{
   },
   {
     key: 'wechat',
-    field: 'wechat_id',
+    field: 'wechat_openid',
     label: 'WeChat',
     icon: <MessageCircle className='h-4 w-4' />,
     statusKey: 'wechat_login',

@@ -68,6 +68,7 @@ interface EmailBindDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   currentEmail?: string
+  initialWeChatBinding?: boolean
   onSuccess: () => void
 }
 
@@ -133,13 +134,15 @@ export function EmailBindDialog(props: EmailBindDialogProps) {
     if (!flow) {
       const email = values.email.trim().toLowerCase()
       const result = await security.run(async (signal) => {
-        const proof = await security.verify(
-          {
-            scope: 'account.binding.bind',
-            context: { provider: 'email', email },
-          },
-          signal
-        )
+        const proof = props.initialWeChatBinding
+          ? undefined
+          : await security.verify(
+              {
+                scope: 'account.binding.bind',
+                context: { provider: 'email', email },
+              },
+              signal
+            )
         return startEmailBinding(email, proof, signal, captcha.proof).finally(
           captcha.refresh
         )

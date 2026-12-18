@@ -112,6 +112,7 @@ export interface SystemStatus {
     telegram_bot_name?: string
     passkey_login?: boolean
     wechat_login?: boolean
+    wechat_direct?: boolean
     wechat_qrcode?: string
     wechat_qr_code?: string
     wechat_qrcode_image_url?: string
@@ -158,9 +159,8 @@ export interface SystemStatus {
   telegram_oauth_configured?: boolean
   telegram_bot_name?: string
   passkey_login?: boolean
-  authing_enabled?: boolean
-  authing_admin_password_only?: boolean
   wechat_login?: boolean
+  wechat_direct?: boolean
   wechat_qrcode?: string
   wechat_qr_code?: string
   wechat_qrcode_image_url?: string

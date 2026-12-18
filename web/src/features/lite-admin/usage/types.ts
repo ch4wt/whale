@@ -153,7 +153,6 @@ export type UserFilterOption = {
   key: string
   username: string
   phone: string
-  authing_id: string
   role: number
   status: number
   is_deleted: boolean

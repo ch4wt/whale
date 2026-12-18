@@ -33,7 +33,7 @@ export function ForgotPassword() {
           </h2>
           <p className='text-muted-foreground text-left text-sm sm:text-base'>
             {t(
-              'Enter your registered email and we will send you a link to reset your password.'
+              'Enter your registered email and we will send you a verification code to reset your password.'
             )}
           </p>
           <p className='text-muted-foreground text-left text-sm sm:text-base'>

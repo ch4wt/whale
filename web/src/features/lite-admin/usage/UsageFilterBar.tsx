@@ -80,11 +80,7 @@ function formatUserOptionTags(user: UserFilterOption): string[] {
 }
 
 function getUserSecondaryText(user: UserFilterOption): string {
-  if (user.phone && user.authing_id) {
-    return `${user.phone} · ${user.authing_id}`
-  }
   if (user.phone) return user.phone
-  if (user.authing_id) return user.authing_id
   return ''
 }
 
@@ -167,13 +163,7 @@ export function UsageFilterBar(props: UsageFilterBarProps) {
     const query = userSearch.trim().toLowerCase()
     if (!query) return availableUsers
     return availableUsers.filter((user) => {
-      const haystacks = [
-        user.username,
-        user.phone,
-        user.authing_id,
-        user.label,
-        user.key,
-      ]
+      const haystacks = [user.username, user.phone, user.label, user.key]
       return haystacks.some((val) => val.toLowerCase().includes(query))
     })
   }, [availableUsers, userSearch])
@@ -586,7 +576,7 @@ export function UsageFilterBar(props: UsageFilterBarProps) {
                 <Input
                   value={userSearch}
                   onChange={(event) => setUserSearch(event.target.value)}
-                  placeholder='搜索用户名、手机号或 Authing ID…'
+                  placeholder='搜索用户名或手机号…'
                   className='h-9 pl-9 text-[13px]'
                 />
               </div>
@@ -722,7 +712,8 @@ export function UsageFilterBar(props: UsageFilterBarProps) {
                 <Info className='size-4' aria-hidden='true' />
               </TooltipTrigger>
               <TooltipContent className='max-w-76 text-[13px] leading-relaxed'>
-                关闭时仅统计普通用户调用；开启后同时计入管理员内部调用、渠道测速与系统自动标题等内部调用。可配合左侧「平台售价 / 上游成本」口径独立切换。
+                关闭时仅统计普通用户调用；开启后同时计入管理员内部调用、渠道测速与系统自动标题等内部调用。可配合左侧「平台售价
+                / 上游成本」口径独立切换。
               </TooltipContent>
             </Tooltip>
           </div>

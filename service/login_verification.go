@@ -65,6 +65,10 @@ func startLoginVerification(user *model.User, loginMethod string, migration *Leg
 		return nil, model.ErrUserSessionInactive
 	}
 	methods, err := securityVerificationPolicy(VerificationScopeLogin, *state)
+	if identity.Provider == "wechat" && !state.HasTwoFA {
+		methods = nil
+		err = nil
+	}
 	if err != nil || len(methods) == 0 {
 		if err == nil && identity.Provider != "" {
 			err = model.DB.Transaction(func(tx *gorm.DB) error { return auth.SyncLoginWithTx(tx, identity, user.Id, user.AuthVersion) })
@@ -179,9 +183,6 @@ func CompleteLoginVerification(token string, verification *LoginVerification, me
 			return err
 		}
 		if payload.Identity.Provider != "" {
-			if payload.Identity.Provider == "authing" && !auth.Enabled() {
-				return ErrVerificationUnavailable
-			}
 			return auth.SyncLoginWithTx(tx, payload.Identity, state.UserID, state.AuthVersion)
 		}
 		if payload.PendingGitHubID == "" {

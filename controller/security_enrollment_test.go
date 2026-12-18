@@ -239,7 +239,7 @@ func TestSecurityEnrollmentAccessTokenMethodPolicy(t *testing.T) {
 				t.Cleanup(func() { oauth.Unregister("access-token-oauth") })
 			}
 			if test.wechat {
-				require.NoError(t, model.DB.Model(user).Update("wechat_id", "wechat-user").Error)
+				require.NoError(t, model.DB.Model(user).Update("wechat_openid", "wechat-user").Error)
 				previousEnabled := common.WeChatAuthEnabled
 				common.WeChatAuthEnabled = true
 				t.Cleanup(func() { common.WeChatAuthEnabled = previousEnabled })
@@ -1703,7 +1703,7 @@ func TestSecurityEnrollmentTelegramAndWeChatFirstFactor(t *testing.T) {
 					method = service.VerificationMethodOAuth
 				} else {
 					user, identity = setupSecurityEnrollmentTest(t)
-					require.NoError(t, model.DB.Model(user).Updates(map[string]any{"password": "", "wechat_id": "wechat-user"}).Error)
+					require.NoError(t, model.DB.Model(user).Updates(map[string]any{"password": "", "wechat_openid": "wechat-user"}).Error)
 					request, err := common.Marshal(service.VerificationInput{Scope: scope, Method: method})
 					require.NoError(t, err)
 					response = securityEnrollmentRequest("POST", "/api/verify", string(request), "", identity, UniversalVerify)
@@ -1738,7 +1738,7 @@ func TestSecurityEnrollmentNeverTrustsSessionForFirstFactor(t *testing.T) {
 	for _, scenario := range []string{"wechat only", "password", "passkey", "locked 2fa", "telegram", "github", "disabled custom binding", "no binding", "binding storage failure", "revoked session"} {
 		t.Run(scenario, func(t *testing.T) {
 			user, identity := setupSecurityEnrollmentTest(t)
-			require.NoError(t, model.DB.Model(user).Updates(map[string]any{"password": "", "wechat_id": "wechat-user"}).Error)
+			require.NoError(t, model.DB.Model(user).Updates(map[string]any{"password": "", "wechat_openid": "wechat-user"}).Error)
 			switch scenario {
 			case "password":
 				require.NoError(t, model.DB.Model(user).Update("password", "stored-hash").Error)
@@ -1754,7 +1754,7 @@ func TestSecurityEnrollmentNeverTrustsSessionForFirstFactor(t *testing.T) {
 			case "disabled custom binding":
 				require.NoError(t, model.DB.Create(&model.UserOAuthBinding{UserId: user.Id, ProviderId: 42, ProviderUserId: "linked"}).Error)
 			case "no binding":
-				require.NoError(t, model.DB.Model(user).Update("wechat_id", "").Error)
+				require.NoError(t, model.DB.Model(user).Update("wechat_openid", "").Error)
 			case "binding storage failure":
 				require.NoError(t, model.DB.Callback().Query().Before("gorm:query").Register("wechat_bindings_failure", func(tx *gorm.DB) {
 					if tx.Statement.Table == "user_oauth_bindings" {
@@ -1846,7 +1846,7 @@ func TestSecurityEnrollmentRejectsChangedFirstFactorPolicy(t *testing.T) {
 					require.True(t, body.Success, response.Body.String())
 					require.NoError(t, common.Unmarshal(body.Data, &proof))
 				} else {
-					require.NoError(t, model.DB.Model(user).Update("wechat_id", "wechat-user").Error)
+					require.NoError(t, model.DB.Model(user).Update("wechat_openid", "wechat-user").Error)
 					proof, err = service.VerifySecurityInput(identity, service.VerificationInput{Scope: "2fa.setup", Method: "session"})
 					require.Error(t, err)
 					assert.Nil(t, proof)

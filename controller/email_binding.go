@@ -51,9 +51,12 @@ func startEmailBinding(c *gin.Context, request emailBindRequest) {
 		writeSecurityOperationError(c, err)
 		return
 	}
-	authorization := middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: service.VerificationScopeAccountBind, Context: context})
-	if authorization == nil {
-		return
+	var authorization *model.AuthFlowAuthorization
+	if !service.InitialWeChatEmailBinding(identity) {
+		authorization = middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: service.VerificationScopeAccountBind, Context: context})
+		if authorization == nil {
+			return
+		}
 	}
 	data, err := service.StartEmailBinding(identity, authorization, email, service.AccountMailLanguage(c, identity.UserID))
 	if err != nil {

@@ -235,7 +235,7 @@ func Register(c *gin.Context) {
 		return
 	}
 	if !validWhalePassword(req.Password) {
-		common.ApiErrorT(c, "Use 8–128 characters including letters and numbers")
+		common.ApiErrorT(c, "Password must contain between 8 and 128 characters.")
 		return
 	}
 	if req.Invite == "" {
@@ -252,7 +252,7 @@ func Register(c *gin.Context) {
 	if req.Code == "" {
 		req.Code = req.VerificationCode
 	}
-	if !auth.ConsumeCode(c.Request.Context(), "register", email, req.Code) {
+	if !auth.ConsumeCode(c.Request.Context(), "email", "register", email, req.Code) {
 		common.ApiErrorT(c, "Verification code is incorrect or has expired")
 		return
 	}
@@ -324,7 +324,6 @@ type adminUserView struct {
 	*model.User
 	Phone         string `json:"phone"`
 	WeChatUnionId string `json:"wechat_unionid"`
-	AuthingId     string `json:"authing_id"`
 }
 
 func derefString(v *string) string {
@@ -339,7 +338,6 @@ func toAdminUserView(user *model.User) adminUserView {
 		User:          user,
 		Phone:         derefString(user.Phone),
 		WeChatUnionId: derefString(user.WeChatUnionId),
-		AuthingId:     derefString(user.AuthingId),
 	}
 }
 
@@ -513,39 +511,41 @@ func buildSelfUserData(user *model.User) map[string]any {
 	permissions := calculateUserPermissions(user.Role)
 	permissions["admin_permissions"] = authz.Capabilities(user.Id, user.Role)
 	return map[string]any{
-		"id":                      user.Id,
-		"username":                user.Username,
-		"compliance":              compliance(user),
-		"username_next_change_at": user.NextRename(),
-		"username_change_count":   user.UsernameChangeCount,
-		"display_name":            user.DisplayName,
-		"avatar":                  user.Avatar,
-		"has_password":            user.HasPassword,
-		"authing_bound":           user.AuthingId != nil,
-		"role":                    user.Role,
-		"status":                  user.Status,
-		"email":                   user.Email,
-		"github_id":               user.GitHubId,
-		"discord_id":              user.DiscordId,
-		"oidc_id":                 user.OidcId,
-		"wechat_id":               user.WeChatId,
-		"telegram_id":             user.TelegramId,
-		"group":                   user.Group,
-		"quota":                   user.Quota,
-		"paid_quota":              user.PaidQuota,
-		"gift_quota":              user.GiftQuota,
-		"used_quota":              user.UsedQuota,
-		"request_count":           user.RequestCount,
-		"aff_code":                user.AffCode,
-		"aff_count":               user.AffCount,
-		"aff_quota":               user.AffQuota,
-		"aff_history_quota":       user.AffHistoryQuota,
-		"inviter_id":              user.InviterId,
-		"linux_do_id":             user.LinuxDOId,
-		"setting":                 user.Setting,
-		"stripe_customer":         user.StripeCustomer,
-		"sidebar_modules":         userSetting.SidebarModules, // 正确提取sidebar_modules字段
-		"permissions":             permissions,
+		"id":                           user.Id,
+		"username":                     user.Username,
+		"compliance":                   compliance(user),
+		"username_next_change_at":      user.NextRename(),
+		"username_change_count":        user.UsernameChangeCount,
+		"display_name":                 user.DisplayName,
+		"avatar":                       user.Avatar,
+		"has_password":                 user.HasPassword,
+		"initial_wechat_email_binding": user.Email == "" && !user.HasPassword && user.WeChatId != "" && user.Phone == nil,
+		"phone":                        derefString(user.Phone),
+		"wechat_unionid":               derefString(user.WeChatUnionId),
+		"role":                         user.Role,
+		"status":                       user.Status,
+		"email":                        user.Email,
+		"github_id":                    user.GitHubId,
+		"discord_id":                   user.DiscordId,
+		"oidc_id":                      user.OidcId,
+		"wechat_openid":                user.WeChatId,
+		"telegram_id":                  user.TelegramId,
+		"group":                        user.Group,
+		"quota":                        user.Quota,
+		"paid_quota":                   user.PaidQuota,
+		"gift_quota":                   user.GiftQuota,
+		"used_quota":                   user.UsedQuota,
+		"request_count":                user.RequestCount,
+		"aff_code":                     user.AffCode,
+		"aff_count":                    user.AffCount,
+		"aff_quota":                    user.AffQuota,
+		"aff_history_quota":            user.AffHistoryQuota,
+		"inviter_id":                   user.InviterId,
+		"linux_do_id":                  user.LinuxDOId,
+		"setting":                      user.Setting,
+		"stripe_customer":              user.StripeCustomer,
+		"sidebar_modules":              userSetting.SidebarModules, // 正确提取sidebar_modules字段
+		"permissions":                  permissions,
 	}
 }
 
@@ -678,7 +678,6 @@ func UpdateUser(c *gin.Context) {
 		model.User
 		Phone         *string `json:"phone"`
 		WeChatUnionId *string `json:"wechat_unionid"`
-		AuthingId     *string `json:"authing_id"`
 	}
 	err := common.DecodeJson(c.Request.Body, &req)
 	updatedUser := req.User
@@ -722,17 +721,6 @@ func UpdateUser(c *gin.Context) {
 		if normalizedPhone != derefString(originUser.Phone) {
 			identityPatch.Phone = model.IdentityFieldPatch{Set: true, Value: normalizedPhone}
 			changedIdentityFields = append(changedIdentityFields, "phone")
-		}
-	}
-	if req.AuthingId != nil {
-		val := strings.TrimSpace(*req.AuthingId)
-		if val != "" && !auth.ValidExternalID(val, 128) {
-			common.ApiErrorT(c, "Invalid parameters")
-			return
-		}
-		if val != derefString(originUser.AuthingId) {
-			identityPatch.AuthingId = model.IdentityFieldPatch{Set: true, Value: val}
-			changedIdentityFields = append(changedIdentityFields, "authing_id")
 		}
 	}
 	if req.WeChatUnionId != nil {

@@ -147,10 +147,9 @@ export function useUsersColumns(): ColumnDef<User>[] {
         cell: ({ row }) => {
           const user = row.original
           const phone = user.phone || ''
-          const authingId = user.authing_id || ''
           const unionId = user.wechat_unionid || ''
 
-          if (!phone && !authingId && !unionId) {
+          if (!phone && !unionId) {
             return (
               <span className='text-muted-foreground text-xs'>
                 {t('Not bound')}
@@ -170,18 +169,6 @@ export function useUsersColumns(): ColumnDef<User>[] {
                   </LongText>
                   <CopyButton
                     value={phone}
-                    className='h-5 w-5'
-                    iconClassName='h-3 w-3'
-                  />
-                </div>
-              )}
-              {authingId && (
-                <div className='text-muted-foreground flex items-center gap-1'>
-                  <LongText className='max-w-[160px]'>
-                    {t('Authing')}: {authingId}
-                  </LongText>
-                  <CopyButton
-                    value={authingId}
                     className='h-5 w-5'
                     iconClassName='h-3 w-3'
                   />

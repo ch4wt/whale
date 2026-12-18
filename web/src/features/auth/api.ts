@@ -188,6 +188,30 @@ export async function createOAuthAuthorization(
   signal?: AbortSignal,
   proofToken?: string
 ): Promise<{ state: string; authorizationUrl?: string }> {
+  if (provider === 'wechat') {
+    const res = await api.get('/api/auth/wechat/url', {
+      params: {
+        intent,
+        scope: operation?.scope,
+        context: operation?.context
+          ? JSON.stringify(operation.context)
+          : undefined,
+      },
+      headers: proofToken ? { 'X-Security-Proof': proofToken } : undefined,
+      skipAuthRefresh: intent === 'login',
+      singleUseAuthorization: true,
+      signal,
+    })
+    if (!res.data?.success || !res.data.data?.available) {
+      throw new AuthOperationError(
+        'WeChat sign-in is being connected. Please use email for now.'
+      )
+    }
+    return {
+      state: res.data.data.flow_token,
+      authorizationUrl: res.data.data.authorization_url,
+    }
+  }
   const aff = intent === 'login' ? getAffiliateCode() : ''
   const res = await api.post(
     '/api/oauth/state',
@@ -210,16 +234,6 @@ export async function createOAuthAuthorization(
   if (res.data?.success) {
     if (typeof res.data.data === 'string') return { state: res.data.data }
     if (typeof res.data.data?.flow_token === 'string') {
-      if (
-        provider === 'authing' &&
-        res.data.data.flow_token.startsWith('authing.')
-      ) {
-        const secret = res.data.data.browser_secret
-        if (!secret || !res.data.data.authorization_url) {
-          throw new AuthOperationError('Failed to initialize OAuth')
-        }
-        sessionStorage.setItem(`authing:${res.data.data.flow_token}`, secret)
-      }
       return {
         state: res.data.data.flow_token,
         authorizationUrl: res.data.data.authorization_url,
@@ -231,36 +245,6 @@ export async function createOAuthAuthorization(
       getServerMessage(res.data) ||
       'Failed to initialize OAuth',
     res.data?.code
-  )
-}
-
-export function finishAuthing<T>(
-  intent: 'login' | 'bind' | 'verify',
-  callback: { state: string; code?: string; error?: string },
-  signal?: AbortSignal
-) {
-  const key = `authing:${callback.state}`
-  const secret = sessionStorage.getItem(key)
-  sessionStorage.removeItem(key)
-  if (!secret || callback.error || !callback.code) {
-    throw new AuthOperationError('OAuth failed')
-  }
-  const paths = {
-    login: '/api/auth/authing/callback',
-    bind: '/api/user/bind/sync',
-    verify: '/api/auth/authing/verify',
-  }
-  return api.post<T>(
-    paths[intent],
-    { code: callback.code, state: callback.state },
-    {
-      headers: { 'X-Authing-Flow': secret },
-      signal,
-      singleUseAuthorization: true,
-      skipAuthRefresh: intent === 'login',
-      skipBusinessError: true,
-      skipErrorHandler: true,
-    }
   )
 }
 

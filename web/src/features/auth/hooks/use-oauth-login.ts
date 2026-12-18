@@ -170,11 +170,11 @@ export function useOAuthLogin(
     }
   }
 
-  const handleAuthingLogin = async () => {
+  const handleWeChatLogin = async () => {
     setIsLoading(true)
     try {
       await resetSession()
-      const authorization = await createOAuthAuthorization('authing', 'login')
+      const authorization = await createOAuthAuthorization('wechat', 'login')
       if (!authorization.authorizationUrl) {
         throw new AuthOperationError('Failed to initialize OAuth')
       }
@@ -252,8 +252,8 @@ export function useOAuthLogin(
     handleDiscordLogin,
     handleOIDCLogin,
     handleLinuxDOLogin,
-    handleAuthingLogin,
     handleTelegramLogin,
+    handleWeChatLogin,
     handleCustomOAuthLogin,
   }
 }

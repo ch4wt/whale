@@ -322,7 +322,7 @@ func TestUpdateUserBindColumnPreservesRestrictiveChange(t *testing.T) {
 	user := createUserBindTestUser(t)
 	require.NoError(t, DB.Model(&User{}).Where("id = ?", user.Id).
 		Update("status", common.UserStatusDisabled).Error)
-	require.NoError(t, UpdateUserBindColumn(user.Id, "wechat_id", "wx-open-id"))
+	require.NoError(t, UpdateUserBindColumn(user.Id, "wechat_openid", "wx-open-id"))
 
 	reloaded, err := GetUserById(user.Id, true)
 	require.NoError(t, err)

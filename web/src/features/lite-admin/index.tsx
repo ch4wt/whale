@@ -178,9 +178,8 @@ type UserDetail = {
   display_name: string
   email: string
   phone?: string
-  authing_id?: string
   wechat_unionid?: string
-  wechat_id?: string
+  wechat_openid?: string
   role: number
   status: number
   group: string
@@ -194,7 +193,7 @@ type UserDetail = {
 }
 
 type IdentityBindingTarget = {
-  type: 'phone' | 'authing' | 'wechat_unionid'
+  type: 'phone' | 'wechat_unionid'
   label: string
 }
 
@@ -321,7 +320,8 @@ function renderPlatformKeyBalance(row: PlatformKey) {
           查询失败 (N/A)
         </TooltipTrigger>
         <TooltipContent className='max-w-64 text-[12.5px]'>
-          {row.balance_message || '实时余额查询失败，请稍后重试或检查渠道密钥。'}
+          {row.balance_message ||
+            '实时余额查询失败，请稍后重试或检查渠道密钥。'}
         </TooltipContent>
       </Tooltip>
     )
@@ -359,12 +359,15 @@ function renderPlatformKeyBalance(row: PlatformKey) {
           查询失败 (N/A)
         </TooltipTrigger>
         <TooltipContent className='max-w-64 text-[12.5px]'>
-          {row.balance_message || '实时余额查询失败，请稍后重试或检查渠道密钥。'}
+          {row.balance_message ||
+            '实时余额查询失败，请稍后重试或检查渠道密钥。'}
         </TooltipContent>
       </Tooltip>
     )
   }
-  return <span className='font-semibold tabular-nums'>{money(row.balance)}</span>
+  return (
+    <span className='font-semibold tabular-nums'>{money(row.balance)}</span>
+  )
 }
 
 export function LiteAdmin() {
@@ -480,7 +483,6 @@ function AdminPanel() {
   const [userSortOrder, setUserSortOrder] = useState<UserSortOrder>('')
   const [identityForm, setIdentityForm] = useState({
     phone: '',
-    authing_id: '',
     wechat_unionid: '',
   })
   const [identitySaving, setIdentitySaving] = useState(false)
@@ -624,7 +626,9 @@ function AdminPanel() {
     if (trimmedRatio !== '') {
       const value = Number(trimmedRatio)
       if (!Number.isFinite(value) || value < 0 || value > 100) {
-        setKeyFormError('成本系数必须是 0 ~ 100 之间的有效数字（0 表示免费渠道）')
+        setKeyFormError(
+          '成本系数必须是 0 ~ 100 之间的有效数字（0 表示免费渠道）'
+        )
         return
       }
       parsedCostRatio = value
@@ -716,7 +720,6 @@ function AdminPanel() {
     setIdentityMessage('')
     setIdentityForm({
       phone: nextDetail?.phone ?? '',
-      authing_id: nextDetail?.authing_id ?? '',
       wechat_unionid: nextDetail?.wechat_unionid ?? '',
     })
     return nextDetail
@@ -725,7 +728,6 @@ function AdminPanel() {
   const identityChanged = Boolean(
     detail &&
     (identityForm.phone.trim() !== (detail.phone ?? '') ||
-      identityForm.authing_id.trim() !== (detail.authing_id ?? '') ||
       identityForm.wechat_unionid.trim() !== (detail.wechat_unionid ?? ''))
   )
 
@@ -748,7 +750,6 @@ function AdminPanel() {
         display_name: string
         group: string
         phone?: string
-        authing_id?: string
         wechat_unionid?: string
       } = {
         id: detail.id,
@@ -758,9 +759,6 @@ function AdminPanel() {
       }
       if (identityForm.phone.trim() !== (detail.phone ?? '')) {
         payload.phone = identityForm.phone.trim()
-      }
-      if (identityForm.authing_id.trim() !== (detail.authing_id ?? '')) {
-        payload.authing_id = identityForm.authing_id.trim()
       }
       if (
         identityForm.wechat_unionid.trim() !== (detail.wechat_unionid ?? '')
@@ -1128,7 +1126,8 @@ function AdminPanel() {
                                 aria-hidden='true'
                               />
                               <span>
-                                {recon.unsupported_channel_count} 个渠道不支持自动查余（N/A）：
+                                {recon.unsupported_channel_count}{' '}
+                                个渠道不支持自动查余（N/A）：
                                 {unsupportedChannels
                                   .map((ch) => ch.channel_name)
                                   .join('、') || '见平台 Key 表'}
@@ -1175,7 +1174,8 @@ function AdminPanel() {
                             tooltip={
                               <>
                                 <div>
-                                  公式：支持查余渠道实时余额 −（支持查余渠道到账面值 − 对应面值消耗）
+                                  公式：支持查余渠道实时余额
+                                  −（支持查余渠道到账面值 − 对应面值消耗）
                                 </div>
                                 {unsupportedChannels.length > 0 ? (
                                   <div className='text-amber-300'>
@@ -1225,7 +1225,8 @@ function AdminPanel() {
                             tooltip={
                               <div className='space-y-0.5 tabular-nums'>
                                 <div>
-                                  线上充值：{money(cashFlow?.user_topup_cny ?? 0)}
+                                  线上充值：
+                                  {money(cashFlow?.user_topup_cny ?? 0)}
                                 </div>
                                 <div>
                                   卡密实付：
@@ -1322,10 +1323,14 @@ function AdminPanel() {
                             tooltip={
                               <div className='space-y-1'>
                                 <div>
-                                  公式一：已确认现金营收 − 业务上游成本 − 系统/内部成本
+                                  公式一：已确认现金营收 − 业务上游成本 −
+                                  系统/内部成本
                                 </div>
                                 <div>
-                                  公式二：经营毛利（{money(pnl?.gross_profit_cny ?? 0)}）− 用户赠金消耗（{money(businessGiftUsed)}）− 系统/内部成本（{money(internalTotalCost)}）
+                                  公式二：经营毛利（
+                                  {money(pnl?.gross_profit_cny ?? 0)}）−
+                                  用户赠金消耗（{money(businessGiftUsed)}）−
+                                  系统/内部成本（{money(internalTotalCost)}）
                                 </div>
                                 <div>
                                   说明：未消耗、已过期或已回收的赠金不会产生上游成本，不扣减净利润。
@@ -1340,10 +1345,12 @@ function AdminPanel() {
                             tooltip={
                               <div className='space-y-1'>
                                 <div>
-                                  计算方式：未消耗赠金余额 ÷ max(默认分组倍率, 1.0)
+                                  计算方式：未消耗赠金余额 ÷ max(默认分组倍率,
+                                  1.0)
                                 </div>
                                 <div>
-                                  仅为最大潜在风险敞口提示，不计入当期损益；若赠金过期未用，实际成本为 ¥0。
+                                  仅为最大潜在风险敞口提示，不计入当期损益；若赠金过期未用，实际成本为
+                                  ¥0。
                                 </div>
                               </div>
                             }
@@ -1363,7 +1370,7 @@ function AdminPanel() {
                 <div className='flex flex-wrap items-center justify-between gap-3 border-b border-[#E6E9F0] bg-[#F5F6F9]/80 px-5 py-4 dark:border-white/10 dark:bg-[#1B1E25]/80'>
                   <Input
                     className='h-9 max-w-md border-[#DCE1EA] bg-white text-[13px] shadow-2xs dark:border-white/15 dark:bg-[#232732]'
-                    placeholder='按用户名、手机号、Authing ID 或 UnionID 筛选…'
+                    placeholder='按用户名、手机号或 UnionID 筛选…'
                     value={userFilter}
                     onChange={(event) => setUserFilter(event.target.value)}
                   />
@@ -1484,9 +1491,7 @@ function AdminPanel() {
                                 </button>
                               </TableCell>
                               <TableCell className='text-left text-[13px]'>
-                                {row.phone ||
-                                row.authing_id ||
-                                row.wechat_unionid ? (
+                                {row.phone || row.wechat_unionid ? (
                                   <div className='space-y-0.5'>
                                     {row.phone ? (
                                       <div
@@ -1494,14 +1499,6 @@ function AdminPanel() {
                                         title={row.phone}
                                       >
                                         {row.phone}
-                                      </div>
-                                    ) : null}
-                                    {row.authing_id ? (
-                                      <div
-                                        className='truncate text-[#526075] dark:text-[#94A3B8]'
-                                        title={row.authing_id}
-                                      >
-                                        Authing: {row.authing_id}
                                       </div>
                                     ) : null}
                                     {row.wechat_unionid ? (
@@ -1696,7 +1693,8 @@ function AdminPanel() {
                     }}
                   />
                   <p className='text-[12px] text-[#64748B]'>
-                    实际采购成本 = 上游面值成本 × 成本系数（例如 8 折填 0.8，免费额度填 0）。
+                    实际采购成本 = 上游面值成本 × 成本系数（例如 8 折填
+                    0.8，免费额度填 0）。
                   </p>
                 </div>
                 {keyFormError ? (
@@ -1733,9 +1731,8 @@ function AdminPanel() {
                           ['显示名', detail.display_name || '—'],
                           ['邮箱', detail.email || '—'],
                           ['手机号', detail.phone || '—'],
-                          ['Authing ID', detail.authing_id || '—'],
                           ['微信 UnionID', detail.wechat_unionid || '—'],
-                          ['微信 OpenID', detail.wechat_id || '—'],
+                          ['微信 OpenID', detail.wechat_openid || '—'],
                           ['注册方式', detail.register_type],
                           ['角色', detail.role >= 100 ? '管理员' : '普通用户'],
                           ['状态', detail.status === 1 ? '正常' : '已禁用'],
@@ -1811,38 +1808,6 @@ function AdminPanel() {
                                 setIdentityForm({
                                   ...identityForm,
                                   phone: event.target.value,
-                                })
-                              }
-                            />
-                          </div>
-                          <div className='space-y-1.5'>
-                            <div className='flex items-center justify-between text-[13px]'>
-                              <span className='font-medium text-[#475569] dark:text-[#94A3B8]'>
-                                Authing ID
-                              </span>
-                              {detail.authing_id ? (
-                                <button
-                                  type='button'
-                                  className='text-destructive font-medium hover:underline'
-                                  onClick={() =>
-                                    setClearBindingTarget({
-                                      type: 'authing',
-                                      label: 'Authing',
-                                    })
-                                  }
-                                >
-                                  解绑
-                                </button>
-                              ) : null}
-                            </div>
-                            <Input
-                              className='h-9 border-[#DCE1EA] bg-white text-[13px] dark:border-white/15 dark:bg-[#232732]'
-                              placeholder='Authing sub（留空可清空）'
-                              value={identityForm.authing_id}
-                              onChange={(event) =>
-                                setIdentityForm({
-                                  ...identityForm,
-                                  authing_id: event.target.value,
                                 })
                               }
                             />

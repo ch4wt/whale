@@ -201,7 +201,6 @@ export type UserRow = {
   role: number
   status: number
   phone?: string
-  authing_id?: string
   wechat_unionid?: string
   request_count: number
   api_call_count?: number

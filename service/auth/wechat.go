@@ -20,12 +20,22 @@ type weChatProvider struct {
 }
 
 func NewWeChatProvider() (AuthorizationCodeProvider, error) {
-	redirect, err := url.Parse(os.Getenv("AUTH_WECHAT_REDIRECT_URI"))
-	appID, secret := os.Getenv("AUTH_WECHAT_APP_ID"), os.Getenv("AUTH_WECHAT_APP_SECRET")
+	redirect, err := url.Parse(os.Getenv("WECHAT_OPEN_REDIRECT_URI"))
+	appID, secret := os.Getenv("WECHAT_OPEN_APP_ID"), os.Getenv("WECHAT_OPEN_APP_SECRET")
 	if err != nil || redirect.Scheme != "https" || redirect.Hostname() == "" || redirect.User != nil || redirect.RawQuery != "" || redirect.Fragment != "" || !ValidExternalID(appID, 64) || secret == "" {
 		return nil, ErrInvalid
 	}
 	return &weChatProvider{appID, secret, redirect}, nil
+}
+
+// WeChatEnabledForHost keeps the browser-bound flow on the configured login
+// origin. A dashboard on another hostname must not start an unusable flow.
+func WeChatEnabledForHost(host string) bool {
+	if common.Authentication().WeChat != "enabled" {
+		return false
+	}
+	provider, err := NewWeChatProvider()
+	return err == nil && provider.Origin() == "https://"+host
 }
 
 func (p *weChatProvider) Origin() string { return "https://" + p.redirect.Host }

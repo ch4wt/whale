@@ -21,17 +21,25 @@ import { it, expect } from 'vitest'
 
 import { OAuthProviders } from '../oauth-providers'
 
-it('offers hosted sign-in only when enabled and respects the consent gate', () => {
+it('offers native WeChat sign-in only when enabled and respects the consent gate', () => {
   const { rerender } = render(
-    <OAuthProviders status={{ authing_enabled: false }} />
+    <OAuthProviders status={{ wechat_login: false }} onWeChatLogin={() => {}} />
   )
   expect(screen.queryByRole('button')).not.toBeInTheDocument()
-  rerender(<OAuthProviders status={{ authing_enabled: true }} disabled />)
+  rerender(
+    <OAuthProviders
+      status={{ wechat_login: true }}
+      onWeChatLogin={() => {}}
+      disabled
+    />
+  )
   expect(
-    screen.getByRole('button', { name: 'WeChat QR code or SMS code' })
+    screen.getByRole('button', { name: 'Continue with WeChat' })
   ).toBeDisabled()
-  rerender(<OAuthProviders status={{ authing_enabled: true }} />)
+  rerender(
+    <OAuthProviders status={{ wechat_login: true }} onWeChatLogin={() => {}} />
+  )
   expect(
-    screen.getByRole('button', { name: 'WeChat QR code or SMS code' })
+    screen.getByRole('button', { name: 'Continue with WeChat' })
   ).toBeEnabled()
 })

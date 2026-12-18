@@ -235,18 +235,7 @@ const Root = () => {
     setAuth(value)
   }
 
-  if (mustBind && auth)
-    return (
-      <PhoneBinding
-        auth={auth}
-        onDone={(user) => {
-          const current = loadAuth()
-          if (!current || current.user?.id !== user.id || current.sessionId !== auth.sessionId) return
-          setAuth(updateAuthUser(user))
-          setBlocked(false)
-        }}
-      />
-    )
+  if (mustBind && auth) return <PhoneBinding auth={auth} />
 
   if (isShareHashRoute(route)) {
     return <SharePreviewPage hash={route} />

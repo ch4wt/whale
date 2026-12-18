@@ -13,56 +13,48 @@ import (
 // Run after AutoMigrate. Conflicts stop startup without merging identities or
 // renumbering existing owners. Empty legacy identifiers remain unclaimed.
 func MigrateUserIdentities(db *gorm.DB) error {
-	var conflicts int64
-	if err := db.Raw("SELECT COUNT(*) FROM (SELECT LOWER(TRIM(email)) FROM users WHERE TRIM(email) <> '' GROUP BY LOWER(TRIM(email)) HAVING COUNT(*) > 1) duplicates").Scan(&conflicts).Error; err != nil {
-		return err
-	}
-	if conflicts > 0 {
-		return errors.New("duplicate normalized user emails, resolve before migration")
-	}
-	changed := "email <> LOWER(TRIM(email))"
-	if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
-		changed = "CAST(email AS BINARY) <> CAST(LOWER(TRIM(email)) AS BINARY)"
-	}
-	if err := db.Exec("UPDATE users SET email=LOWER(TRIM(email)) WHERE email IS NOT NULL AND " + changed).Error; err != nil {
-		return err
-	}
-	if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
-		// MySQL 5.7 lacks filtered and expression indexes. Generated keys preserve blank strings for old clients.
-		for _, k := range []struct{ key, expr string }{
-			{"email", "NULLIF(email,'')"}, {"username", "LOWER(username)"}, {"wechat_id", "NULLIF(wechat_id,'')"}, {"wechat_unionid", "NULLIF(wechat_unionid,'')"},
-		} {
-			name := "whale_" + k.key + "_key"
-			if !db.Migrator().HasColumn(&User{}, name) {
-				if err := db.Exec("ALTER TABLE users ADD COLUMN " + name + " VARCHAR(191) GENERATED ALWAYS AS (" + k.expr + ") VIRTUAL").Error; err != nil {
-					return err
-				}
-			}
-			if !db.Migrator().HasIndex(&User{}, "ux_"+name) {
-				if err := db.Exec("CREATE UNIQUE INDEX ux_" + name + " ON users (" + name + ")").Error; err != nil {
-					return err
-				}
-			}
-		}
-		var next int64
-		if err := db.Raw("SELECT COALESCE(AUTO_INCREMENT,1) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='users'").Scan(&next).Error; err != nil {
-			return err
-		}
-		if next < 100001 {
-			return db.Exec("ALTER TABLE users AUTO_INCREMENT=100001").Error
-		}
-		return nil
-	}
 	return db.Transaction(func(tx *gorm.DB) error {
-		for _, stmt := range []string{
-			"CREATE UNIQUE INDEX IF NOT EXISTS ux_whale_email ON users(email) WHERE email IS NOT NULL AND email <> ''",
-			"CREATE UNIQUE INDEX IF NOT EXISTS ux_whale_username ON users(LOWER(username))",
-			"CREATE UNIQUE INDEX IF NOT EXISTS ux_whale_wechat_id ON users(wechat_id) WHERE wechat_id IS NOT NULL AND wechat_id <> ''",
-			"CREATE UNIQUE INDEX IF NOT EXISTS ux_whale_wechat_unionid ON users(wechat_unionid) WHERE wechat_unionid IS NOT NULL AND wechat_unionid <> ''",
-		} {
-			if err := tx.Exec(stmt).Error; err != nil {
+		// Normalize before adding unique indexes. NULL leaves unbound seed users unclaimed.
+		for _, column := range []string{"email", "phone", "wechat_unionid", "wechat_openid"} {
+			if err := tx.Model(&User{}).Where("TRIM("+column+") = ?", "").UpdateColumn(column, nil).Error; err != nil {
 				return err
 			}
+		}
+		if err := tx.Exec("UPDATE users SET email=LOWER(TRIM(email)) WHERE email IS NOT NULL").Error; err != nil {
+			return err
+		}
+		for _, column := range []string{"email", "phone", "wechat_unionid"} {
+			name := "ux_local_" + column
+			if !tx.Migrator().HasIndex(&User{}, name) {
+				if err := tx.Exec("CREATE UNIQUE INDEX " + name + " ON users (" + column + ")").Error; err != nil {
+					return err
+				}
+			}
+		}
+		if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
+			if !tx.Migrator().HasColumn(&User{}, "whale_username_key") {
+				if err := tx.Exec("ALTER TABLE users ADD COLUMN whale_username_key VARCHAR(191) GENERATED ALWAYS AS (LOWER(username)) VIRTUAL").Error; err != nil {
+					return err
+				}
+			}
+			if !tx.Migrator().HasIndex(&User{}, "ux_whale_username_key") {
+				if err := tx.Exec("CREATE UNIQUE INDEX ux_whale_username_key ON users (whale_username_key)").Error; err != nil {
+					return err
+				}
+			}
+		} else if err := tx.Exec("CREATE UNIQUE INDEX IF NOT EXISTS ux_whale_username ON users(LOWER(username))").Error; err != nil {
+			return err
+		}
+
+		if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
+			var next int64
+			if err := tx.Raw("SELECT COALESCE(AUTO_INCREMENT,1) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='users'").Scan(&next).Error; err != nil {
+				return err
+			}
+			if next < 100001 {
+				return tx.Exec("ALTER TABLE users AUTO_INCREMENT=100001").Error
+			}
+			return nil
 		}
 		if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
 			return tx.Exec(`DO $$

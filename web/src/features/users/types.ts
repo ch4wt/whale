@@ -40,9 +40,8 @@ export const userSchema = z.object({
   github_id: z.string().optional(),
   oidc_id: z.string().optional(),
   phone: z.string().optional(),
-  authing_id: z.string().optional(),
   wechat_unionid: z.string().optional(),
-  wechat_id: z.string().optional(),
+  wechat_openid: z.string().optional(),
   telegram_id: z.string().optional(),
   email: z.string().optional(),
   quota: z.number(),
@@ -125,7 +124,6 @@ export interface UserFormData {
   display_name: string
   password?: string
   phone?: string
-  authing_id?: string
   wechat_unionid?: string
   role?: number // Only used when creating user
   quota?: number // Only used when updating user

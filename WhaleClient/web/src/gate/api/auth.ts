@@ -1,8 +1,8 @@
+import { authorizeWeChat } from './wechat.js'
 /**
- * 密码登录使用服务端会话。Authing 与公众号登录保留设备授权流程。
+ * 密码登录使用服务端会话。微信扫码使用服务端会话。
  */
 import { translate } from '../../demo/i18n/index.js'
-import { authorizeAuthing } from './authing.js'
 import { ensureApiKey, forgetApiKey } from './chat.js'
 import {
   ApiError,
@@ -33,8 +33,16 @@ const PAT_LIFETIME_SECONDS = 90 * 24 * 3600
 
 export type AuthUser = {
   email?: string
+  phone?: string
+  wechat_openid?: string
+  has_password?: boolean
+  initial_wechat_email_binding?: boolean
   username_next_change_at?: string | null
-  compliance?: { email_verified: boolean; phone_verified: boolean; requires_phone_binding: boolean }
+  compliance?: {
+    email_verified: boolean
+    phone_verified: boolean
+    requires_phone_binding: boolean
+  }
   id?: number
   username?: string
   display_name?: string
@@ -65,6 +73,10 @@ const pickAuthUser = (raw: AuthUser | null | undefined): AuthUser | undefined =>
   if (!raw) return undefined
   const user: AuthUser = {}
   if (raw.compliance) user.compliance = raw.compliance
+  if (typeof raw.has_password === 'boolean') user.has_password = raw.has_password
+  if (typeof raw.initial_wechat_email_binding === 'boolean')
+    user.initial_wechat_email_binding = raw.initial_wechat_email_binding
+  if (typeof raw.wechat_openid === 'string') user.wechat_openid = raw.wechat_openid
   if (typeof raw.id === 'number' && Number.isFinite(raw.id) && raw.id > 0) user.id = raw.id
   if (typeof raw.username === 'string' && raw.username.trim()) user.username = raw.username.trim()
   if (typeof raw.display_name === 'string' && raw.display_name.trim()) {
@@ -123,7 +135,9 @@ type EncryptionKey = { enabled: boolean; kid?: string; public_key?: string }
 
 /** 服务端开启密码加密时用 RSA-OAEP 加密；否则明文，靠 HTTPS 保护 */
 const encryptPassword = async (server: string, password: string): Promise<Record<string, string>> => {
-  const key = await request<EncryptionKey>(server, '/api/user/login/encryption-key', { method: 'GET' })
+  const key = await request<EncryptionKey>(server, '/api/user/login/encryption-key', {
+    method: 'GET',
+  })
   if (!key?.enabled || !key.kid || !key.public_key) {
     return { password }
   }
@@ -134,7 +148,10 @@ const encryptPassword = async (server: string, password: string): Promise<Record
     'encrypt',
   ])
   const cipher = await crypto.subtle.encrypt({ name: 'RSA-OAEP' }, cryptoKey, new TextEncoder().encode(password))
-  return { password_encrypted: btoa(String.fromCharCode(...new Uint8Array(cipher))), encryption_key_id: key.kid }
+  return {
+    password_encrypted: btoa(String.fromCharCode(...new Uint8Array(cipher))),
+    encryption_key_id: key.kid,
+  }
 }
 
 type LoginResponse = {
@@ -256,7 +273,7 @@ export const requestRawWithAuth = async (auth: StoredAuth, path: string, init: R
 
 /** 拿到临时会话、还没换成长期令牌时的中间状态 */
 export type PendingSession = { server: string; sessionToken: string; user?: AuthUser }
-type AuthMode = 'wechat-oauth' | 'password' | 'wechat' | 'authing'
+type AuthMode = 'wechat-oauth' | 'password' | 'wechat'
 
 /**
  * 登录的下一步：
@@ -316,12 +333,7 @@ export const submitLoginCode = async (
   return afterLogin(server, result, authMode)
 }
 
-export const authingLogin = async (rawServer: string): Promise<LoginStep> => {
-  const server = normalizeServer(rawServer)
-  return afterLogin(server, await authorizeAuthing<LoginResponse>(server), 'authing')
-}
-
-export type StepUpMethod = '2fa' | 'wechat' | 'authing'
+export type StepUpMethod = '2fa' | 'wechat'
 
 export const submitStepUpCode = async (
   pending: PendingSession,
@@ -341,7 +353,13 @@ const afterLogin = async (server: string, result: LoginResponse, authMode: AuthM
   const user = pickAuthUser(result.user)
   if (authMode === 'password' || authMode === 'wechat-oauth' || user?.compliance?.requires_phone_binding) {
     const session = sessionFromResponse(server, result)
-    const auth: StoredAuth = { server, token: '', expiresAt: session.expiresAt, sessionId: session.sid, user }
+    const auth: StoredAuth = {
+      server,
+      token: '',
+      expiresAt: session.expiresAt,
+      sessionId: session.sid,
+      user,
+    }
     resetAccountCaches()
     browserSession = session
     saveAuth(auth)
@@ -352,20 +370,20 @@ const afterLogin = async (server: string, result: LoginResponse, authMode: AuthM
 
 /**
  * 用临时会话（15 分钟）换长期令牌（PAT）。创建 PAT 需要一次安全验证：
- * 根据服务端提供的方法，使用 2FA、Authing 或公众号验证码验证。
+ * 根据服务端提供的方法，使用 2FA 或公众号验证码验证。
  * 没有可用验证方法时，用临时会话直接取 API Key，只能聊天。
  */
 const exchangeSession = async (pending: PendingSession): Promise<LoginStep> => {
   const requirements = await request<{
     methods: { method: string; available: boolean }[]
     oauth_providers?: { slug: string }[]
-  }>(pending.server, '/api/verify/methods?scope=access_token.generate', { method: 'GET', bearer: pending.sessionToken })
+  }>(pending.server, '/api/verify/methods?scope=access_token.generate', {
+    method: 'GET',
+    bearer: pending.sessionToken,
+  })
   const available = new Set((requirements.methods ?? []).filter((m) => m.available).map((m) => m.method))
   if (available.has('2fa')) {
     return { kind: 'stepUpCode', pending, method: '2fa' }
-  }
-  if (available.has('oauth') && requirements.oauth_providers?.some((p) => p.slug === 'authing')) {
-    return { kind: 'stepUpCode', pending, method: 'authing' }
   }
   // 纯微信账号（没有密码、2FA、Passkey）用新的公众号验证码授权
   if (available.has('wechat')) {
@@ -403,24 +421,21 @@ const createAccessToken = async (
   const expiresAt = Math.floor(Date.now() / 1000) + PAT_LIFETIME_SECONDS
   const context = { scopes, expires_at: expiresAt }
 
-  const proof =
-    verification.method === 'authing'
-      ? await authorizeAuthing<{ proof_token: string }>(server, {
-          bearer: sessionToken,
-          scope: 'access_token.generate',
-          context,
-        })
-      : await request<{ proof_token: string }>(server, '/api/verify', {
-          method: 'POST',
-          bearer: sessionToken,
-          json: { scope: 'access_token.generate', context, ...verification },
-        })
+  const proof = await request<{ proof_token: string }>(server, '/api/verify', {
+    method: 'POST',
+    bearer: sessionToken,
+    json: { scope: 'access_token.generate', context, ...verification },
+  })
 
   const created = await request<{ token: string; item?: { scopes?: string[] } }>(server, '/api/user/access_tokens', {
     method: 'POST',
     bearer: sessionToken,
     headers: { 'X-Security-Proof': proof.proof_token },
-    json: { name: `小虎鲸 Web · ${navigator.platform || 'browser'}`, scopes, expires_at: expiresAt },
+    json: {
+      name: `小虎鲸 Web · ${navigator.platform || 'browser'}`,
+      scopes,
+      expires_at: expiresAt,
+    },
   })
 
   const user = await resolvePendingUser(pending)
@@ -517,8 +532,7 @@ export const fetchSelf = (auth: StoredAuth): Promise<AuthUser | undefined> => {
 }
 
 export type ServerStatus = {
-  authing_enabled: boolean
-  authing_admin_password_only: boolean
+  sms_enabled?: boolean
   email_register_enabled: boolean
   captcha_enabled: boolean
   wechat_mode: 'disabled' | 'coming_soon' | 'enabled'
@@ -565,12 +579,8 @@ export const registerAccount = async (
   return afterLogin(server, result, 'password')
 }
 
-export const wechatOAuth = async (server: string, direct: boolean) =>
-  afterLogin(
-    server,
-    await authorizeAuthing<LoginResponse>(server, undefined, true),
-    direct ? 'wechat-oauth' : 'authing'
-  )
+export const wechatOAuth = async (server: string, _direct = true) =>
+  afterLogin(server, await authorizeWeChat<LoginResponse>(server), 'wechat-oauth')
 
 export const updateUsername = (auth: StoredAuth, username: string) =>
   requestWithAuth<AuthUser>(auth, '/api/user/username', { method: 'PATCH', json: { username } })
@@ -632,3 +642,45 @@ export const readAvatar = (): string | null => {
 export const saveAvatar = (dataUrl: string): void => {
   localStorage.setItem(AVATAR_KEY, dataUrl)
 }
+
+export const verifyAccountOperation = async (
+  auth: StoredAuth,
+  scope: string,
+  context: unknown,
+  password: string,
+  code: string
+): Promise<string> => {
+  const requirements = await requestWithAuth<{ methods: { method: string; available: boolean }[] }>(
+    auth,
+    '/api/verify/methods?' + new URLSearchParams({ scope })
+  )
+  const methods = new Set(requirements.methods.filter((item) => item.available).map((item) => item.method))
+  if (methods.has('oauth') && auth.user?.wechat_openid) {
+    const bearer = auth.sessionId ? await authBearer(auth) : auth.token
+    return (await authorizeWeChat<{ proof_token: string }>(auth.server, { bearer, scope, context })).proof_token
+  }
+  const input = methods.has('2fa')
+    ? { method: '2fa', code }
+    : { method: 'password', ...(await encryptPassword(auth.server, password)) }
+  const proof = await requestWithAuth<{ proof_token: string }>(auth, '/api/verify', {
+    method: 'POST',
+    json: { scope, context, ...input },
+  })
+  return proof.proof_token
+}
+
+export const bindWeChat = async (auth: StoredAuth, proof: string): Promise<void> => {
+  const bearer = auth.sessionId ? await authBearer(auth) : auth.token
+  await authorizeWeChat(auth.server, { bearer, proof })
+}
+
+export const smsLogin = async (server: string, phone: string, code: string, terms: boolean): Promise<LoginStep> =>
+  afterLogin(
+    server,
+    await request<LoginResponse>(server, '/api/auth/sms-login', {
+      method: 'POST',
+      credentials: 'same-origin',
+      json: { phone, sms_code: code, scene: 'login', agreed_terms: terms },
+    }),
+    'password'
+  )

@@ -52,12 +52,6 @@ func GenerateOAuthCode(c *gin.Context) {
 	request.Provider = strings.TrimSpace(request.Provider)
 	request.Intent = strings.TrimSpace(request.Intent)
 	request.Aff = strings.TrimSpace(request.Aff)
-	// A custom OAuth provider may already own this slug on installations
-	// where the dedicated integration is disabled.
-	if request.Provider == "authing" && auth.Enabled() {
-		startAuthingFlow(c, request)
-		return
-	}
 	if oauth.GetProvider(request.Provider) == nil ||
 		(request.Intent != model.AuthFlowIntentLogin && request.Intent != model.AuthFlowIntentBind && request.Intent != model.AuthFlowIntentVerify) ||
 		len(request.Aff) > 32 ||
@@ -152,7 +146,7 @@ func GenerateOAuthCode(c *gin.Context) {
 func HandleOAuth(c *gin.Context) {
 	providerName := c.Param("provider")
 	provider := oauth.GetProvider(providerName)
-	if provider == nil || (providerName == "authing" && auth.Enabled()) {
+	if provider == nil {
 		writeAccountStatusError(c, http.StatusBadRequest, "Unknown OAuth provider")
 		return
 	}
@@ -562,12 +556,12 @@ func findOrCreateOAuthUser(c *gin.Context, provider oauth.Provider, oauthUser *o
 			// Set the provider user ID on the user model and update
 			provider.SetProviderUserID(user, oauthUser.ProviderUserID)
 			if err := tx.Model(user).Updates(map[string]any{
-				"github_id":   user.GitHubId,
-				"discord_id":  user.DiscordId,
-				"oidc_id":     user.OidcId,
-				"linux_do_id": user.LinuxDOId,
-				"wechat_id":   user.WeChatId,
-				"telegram_id": user.TelegramId,
+				"github_id":     user.GitHubId,
+				"discord_id":    user.DiscordId,
+				"oidc_id":       user.OidcId,
+				"linux_do_id":   user.LinuxDOId,
+				"wechat_openid": user.WeChatId,
+				"telegram_id":   user.TelegramId,
 			}).Error; err != nil {
 				return err
 			}

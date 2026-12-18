@@ -107,12 +107,11 @@ const user = {
   id: 7,
   username: 'bound-user',
   phone: '+8613800138000',
-  authing_id: 'auth-sub-7',
   wechat_unionid: 'wx-union-7',
   email: 'user@example.com',
   github_id: 'github-user',
   discord_id: 'discord-user',
-  wechat_id: 'wechat-user',
+  wechat_openid: 'wechat-user',
   oidc_id: 'oidc-user',
   telegram_id: 'telegram-user',
   linux_do_id: 'linuxdo-user',
@@ -180,7 +179,6 @@ describe('UserBindingDialog built-in bindings', () => {
             data: {
               success: true,
               data: {
-                authing_enabled: true,
                 github_oauth: true,
                 discord_oauth: true,
                 wechat_login: true,
@@ -219,7 +217,6 @@ describe('UserBindingDialog built-in bindings', () => {
 
     const expectedBindings = [
       ['Phone', 'phone'],
-      ['Authing', 'authing'],
       ['WeChat UnionID', 'wechat_unionid'],
       ['Email', 'email'],
       ['GitHub', 'github'],

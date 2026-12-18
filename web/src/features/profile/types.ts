@@ -35,8 +35,8 @@ export interface ApiResponse<T = unknown> {
  * User profile data
  */
 export interface UserProfile {
-  authing_bound?: boolean
   has_password?: boolean
+  initial_wechat_email_binding?: boolean
   permissions?: UserPermissions
   /** User ID */
   id: number
@@ -75,7 +75,7 @@ export interface UserProfile {
   /** User settings (JSON string) */
   setting?: string
   /** WeChat ID (OAuth) */
-  wechat_id?: string
+  wechat_openid?: string
   /** GitHub ID (OAuth) */
   github_id?: string
   /** Discord ID (OAuth) */

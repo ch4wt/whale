@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
-  authingLogin,
   wechatOAuth,
+  smsLogin,
   type Captcha,
   fetchStatus,
   login,
@@ -24,7 +24,7 @@ const LAST_SERVER = 'whaleclient:server'
 /** 默认服务器；用户改过就以本地保存的为准 */
 const DEFAULT_SERVER = ''
 
-type Mode = 'reset' | 'login' | 'register' | 'wechat'
+type Mode = 'reset' | 'login' | 'register' | 'wechat' | 'sms'
 
 /** 登录流程里还要再输一次验证码的那一步 */
 type CodeStep = Exclude<LoginStep, { kind: 'done' }>
@@ -35,13 +35,11 @@ type Notice = { tone: 'info' | 'success'; text: string }
 
 /** 创建长期令牌前的再次验证：2FA 要等验证器刷新，微信要在公众号重新获取 */
 const STEP_UP_NOTICE: Record<StepUpMethod, string> = {
-  authing: '',
   '2fa': '为了授权此设备，请等验证器刷新后输入新的验证码',
   wechat: '为了授权此设备，请在公众号再回复一次「验证码」，输入新收到的验证码',
 }
 
 const STEP_UP_LABEL: Record<StepUpMethod, string> = {
-  authing: '',
   '2fa': '授权此设备：两步验证码',
   wechat: '授权此设备：微信验证码',
 }
@@ -91,6 +89,7 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
   const pendingImage = useRef(false)
   const [qr, setQr] = useState('')
   const [email, setEmail] = useState('')
+  const [phone, setPhone] = useState('')
   const [code, setCode] = useState('')
   const [step, setStep] = useState<CodeStep | null>(null)
   /** 与具体输入框无关的错误（网络、限流、权限等），显示在按钮上方 */
@@ -103,7 +102,8 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
   /** 换 key 让验证框重新挂载，拿一个新 token */
   const [turnstileKey, setTurnstileKey] = useState(0)
 
-  const emailFlow = mode === 'register' || mode === 'reset'
+  const smsFlow = mode === 'sms'
+  const emailFlow = mode === 'register' || mode === 'reset' || smsFlow
   const showCaptcha = status?.captcha_enabled && ((emailFlow && !remaining) || (mode === 'login' && required))
   const proof = { captcha_id: captcha?.captcha_id ?? '', captcha_code: answer }
   const refreshImage = async () => {
@@ -130,14 +130,21 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
   const send = async () => {
     if (submittingRef.current || remaining) return
     clearMessages()
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) return setError(t('whaleInvalid'))
+    if (smsFlow ? !/^\+?[0-9]{8,15}$/.test(phone.trim()) : !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()))
+      return setError(t('whaleInvalid'))
     if (showCaptcha && (!captcha || answer.length !== 4)) return setError(t('whaleImageHint'))
     submittingRef.current = true
     setSending(true)
     try {
-      await request(api, '/api/auth/email-code', {
+      await request(api, smsFlow ? '/api/auth/sms-code' : '/api/auth/email-code', {
         method: 'POST',
-        json: { email: email.trim(), scene: mode === 'reset' ? 'reset_password' : 'register', ...proof },
+        json: smsFlow
+          ? { phone: phone.trim(), scene: 'login', ...proof }
+          : {
+              email: email.trim(),
+              scene: mode === 'reset' ? 'reset_password' : 'register',
+              ...proof,
+            },
       })
       setCaptcha(undefined)
       setAnswer('')
@@ -177,13 +184,11 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
     }
   }, [server, retry])
 
-  const showPassword =
-    status && (!status.authing_admin_password_only || new URLSearchParams(location.search).get('admin') === '1')
-  const authingProof = step?.kind === 'stepUpCode' && step.method === 'authing'
+  const showPassword = Boolean(status)
   const canRegister = !!status?.email_register_enabled
   // 与主站一致：开关和 site key 都有才算开启。微信登录、两步验证接口不校验 Turnstile
   const turnstileSiteKey = status?.turnstile_check ? (status.turnstile_site_key ?? '') : ''
-  const showTurnstile = Boolean(turnstileSiteKey) && !step && mode !== 'wechat' && mode !== 'reset'
+  const showTurnstile = Boolean(turnstileSiteKey) && !step && mode !== 'wechat' && mode !== 'reset' && !smsFlow
 
   const resetTurnstile = () => {
     setTurnstileToken('')
@@ -199,7 +204,7 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
     setStep(next)
     setCode('')
     if (next.kind === 'stepUpCode') {
-      const text = next.method === 'authing' ? t('authingVerify') : STEP_UP_NOTICE[next.method]
+      const text = STEP_UP_NOTICE[next.method]
       setNotice({ tone: 'info', text })
     } else {
       setNotice(null)
@@ -232,27 +237,28 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
     submittingRef.current = true
     setBusy(true)
     clearMessages()
-    let completed = false
     try {
       localStorage.setItem(LAST_SERVER, server.trim())
 
       if (step?.kind === 'loginCode') {
         const next = await submitLoginCode(server, step.flowToken, code.trim(), step.authMode)
         advance(next)
-        completed = next.kind === 'done'
         return
       }
       if (step?.kind === 'stepUpCode') {
         onDone(await submitStepUpCode(step.pending, step.method, code.trim()))
-        completed = true
         return
       }
 
+      if (mode === 'sms') {
+        if (!status.sms_enabled) throw new Error(t('whaleAuthUnavailable'))
+        advance(await smsLogin(api, phone.trim(), code.trim(), agreed))
+        return
+      }
       if (mode === 'wechat') {
         if (!code.trim()) throw new InputError('code', '请输入微信验证码')
         const next = await wechatLogin(server, code.trim())
         advance(next)
-        completed = next.kind === 'done'
         return
       }
 
@@ -261,7 +267,7 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
       if (emailFlow) {
         if (!email.trim()) throw new Error(t('whaleInvalid'))
         if (!/^\d{6}$/.test(code)) throw new Error(t('whaleCodeHint'))
-        if (Array.from(password).length < 8 || !/[\p{L}]/u.test(password) || !/[\p{Nd}]/u.test(password))
+        if (Array.from(password).length < 8 || Array.from(password).length > 128)
           throw new Error(t('whalePasswordRule'))
       }
       if (mode === 'reset') {
@@ -285,13 +291,18 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
         mode === 'register'
           ? await registerAccount(
               api,
-              { email: email.trim(), email_code: code, password, invite_code: invite.trim(), agreed_terms: agreed },
+              {
+                email: email.trim(),
+                email_code: code,
+                password,
+                invite_code: invite.trim(),
+                agreed_terms: agreed,
+              },
               turnstile
             )
           : await login(api, username.trim(), password, turnstile, showCaptcha ? proof : undefined)
       setPassword('')
       advance(next)
-      completed = next.kind === 'done'
     } catch (e) {
       if (e instanceof ApiError && e.key === 'CAPTCHA_REQUIRED') {
         setRequired(true)
@@ -306,10 +317,8 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
       if (field) setFieldError({ field, message })
       else setError(message)
     } finally {
-      if (!completed) {
-        submittingRef.current = false
-        setBusy(false)
-      }
+      submittingRef.current = false
+      setBusy(false)
     }
   }
 
@@ -318,6 +327,7 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
     register: t('whaleSubmit'),
     reset: t('whaleReset'),
     wechat: t('whaleWeChat'),
+    sms: t('smsLogin'),
   }[mode]
   const imageField = showCaptcha && (
     <div className='field'>
@@ -372,40 +382,9 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
             </Button>
           </>
         )}
-        {status?.authing_enabled && !step && mode !== 'reset' && (
-          <>
-            <button
-              type='button'
-              className='primary'
-              disabled={busy}
-              onClick={async () => {
-                if (submittingRef.current) return
-                submittingRef.current = true
-                clearMessages()
-                setBusy(true)
-                let completed = false
-                try {
-                  const next = await authingLogin(server)
-                  advance(next)
-                  completed = next.kind === 'done'
-                } catch (err) {
-                  setError((err as Error).message)
-                } finally {
-                  if (!completed) {
-                    submittingRef.current = false
-                    setBusy(false)
-                  }
-                }
-              }}
-            >
-              {t('authingLogin')}
-            </button>
-            {showPassword && <p className='wechat-hint'>{t('authingExisting')}</p>}
-          </>
-        )}
         {!step &&
           showPassword &&
-          (mode === 'reset' || mode === 'wechat' ? (
+          (mode === 'reset' || mode === 'wechat' || smsFlow ? (
             <button className='link-button' type='button' onClick={() => switchMode('login')}>
               ← {t('whaleBack')}
             </button>
@@ -432,8 +411,7 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
             </div>
           ))}
 
-        {!authingProof &&
-          (showPassword || step) &&
+        {(showPassword || step) &&
           (step ? (
             <label className='field'>
               <span>{step.kind === 'stepUpCode' ? STEP_UP_LABEL[step.method] : '两步验证码'}</span>
@@ -471,15 +449,16 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
               {emailFlow ? (
                 <>
                   <label className='field'>
-                    <span>{t('whaleEmail')}</span>
+                    <span>{smsFlow ? t('bindingPhone') : t('whaleEmail')}</span>
                     <input
-                      autoComplete='email'
-                      inputMode='email'
+                      autoComplete={smsFlow ? 'tel' : 'email'}
+                      inputMode={smsFlow ? 'tel' : 'email'}
                       autoCapitalize='off'
-                      placeholder={t('whaleEmailHint')}
-                      value={email}
+                      placeholder={smsFlow ? t('bindingPhone') : t('whaleEmailHint')}
+                      value={smsFlow ? phone : email}
                       onChange={(e) => {
-                        setEmail(e.target.value)
+                        if (smsFlow) setPhone(e.target.value)
+                        else setEmail(e.target.value)
                         clearFieldError('email')
                       }}
                     />
@@ -524,43 +503,45 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
                   />
                 </label>
               )}
-              <div className='field'>
-                <label htmlFor='auth-password'>{mode === 'reset' ? t('whaleNew') : t('whalePassword')}</label>
-                <div className='auth-row password-row'>
-                  <input
-                    id='auth-password'
-                    type={visible ? 'text' : 'password'}
-                    autoComplete={emailFlow ? 'new-password' : 'current-password'}
-                    placeholder={emailFlow ? t('whalePasswordRule') : t('whalePasswordHint')}
-                    value={password}
-                    onChange={(e) => {
-                      setPassword(e.target.value)
-                      clearFieldError('password')
-                    }}
-                  />
-                  <button
-                    type='button'
-                    aria-label={visible ? t('whaleHide') : t('whaleShow')}
-                    aria-pressed={visible}
-                    onClick={() => setVisible(!visible)}
-                  >
-                    <svg
-                      width='20'
-                      height='20'
-                      viewBox='0 0 24 24'
-                      stroke='currentColor'
-                      fill='none'
-                      strokeWidth='1.7'
-                      aria-hidden
+              {!smsFlow && (
+                <div className='field'>
+                  <label htmlFor='auth-password'>{mode === 'reset' ? t('whaleNew') : t('whalePassword')}</label>
+                  <div className='auth-row password-row'>
+                    <input
+                      id='auth-password'
+                      type={visible ? 'text' : 'password'}
+                      autoComplete={emailFlow ? 'new-password' : 'current-password'}
+                      placeholder={emailFlow ? t('whalePasswordRule') : t('whalePasswordHint')}
+                      value={password}
+                      onChange={(e) => {
+                        setPassword(e.target.value)
+                        clearFieldError('password')
+                      }}
+                    />
+                    <button
+                      type='button'
+                      aria-label={visible ? t('whaleHide') : t('whaleShow')}
+                      aria-pressed={visible}
+                      onClick={() => setVisible(!visible)}
                     >
-                      <path d='M2 12Q12 -3 22 12Q12 27 2 12Z' />
-                      <circle cx='12' cy='12' r='3' />
-                      {visible && <path d='M3 3L21 21' />}
-                    </svg>
-                  </button>
+                      <svg
+                        width='20'
+                        height='20'
+                        viewBox='0 0 24 24'
+                        stroke='currentColor'
+                        fill='none'
+                        strokeWidth='1.7'
+                        aria-hidden
+                      >
+                        <path d='M2 12Q12 -3 22 12Q12 27 2 12Z' />
+                        <circle cx='12' cy='12' r='3' />
+                        {visible && <path d='M3 3L21 21' />}
+                      </svg>
+                    </button>
+                  </div>
+                  <FieldHint field='password' error={fieldError} />
                 </div>
-                <FieldHint field='password' error={fieldError} />
-              </div>
+              )}
               {mode === 'login' && (
                 <>
                   {imageField}
@@ -609,6 +590,21 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
             </>
           ))}
 
+        {smsFlow && (
+          <div className='auth-terms'>
+            <label>
+              <input type='checkbox' checked={agreed} onChange={(event) => setAgreed(event.target.checked)} />
+              {t('whaleAgree')}
+            </label>
+            <button type='button' onClick={() => openLegal('user-agreement')}>
+              {t('whaleTerms')}
+            </button>
+            <button type='button' onClick={() => openLegal('privacy-policy')}>
+              {t('whalePrivacy')}
+            </button>
+            {legal && <p>{legal}</p>}
+          </div>
+        )}
         {showPassword && showTurnstile ? (
           <Turnstile
             key={turnstileKey}
@@ -645,6 +641,11 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
             返回
           </button>
         ) : null}
+        {!step && status?.sms_enabled && !smsFlow && (
+          <Button variant='outlined' disabled={busy || sending} onClick={() => switchMode('sms')}>
+            {t('smsLogin')}
+          </Button>
+        )}
         {!step && status && mode !== 'reset' && mode !== 'wechat' && status.wechat_mode !== 'disabled' && (
           <>
             <div className='auth-divider'>{t('whaleOther')}</div>

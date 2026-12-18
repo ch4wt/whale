@@ -16,8 +16,7 @@ var (
 	ErrRegistration = errors.New("registration disabled")
 )
 
-// ResolveLogin only provisions accounts with a verified phone. Existing users
-// must complete local MFA before a new credential becomes usable.
+// ResolveLogin provisions verified local identities; enrolled MFA remains required.
 func ResolveLogin(v VerifiedIdentity) (*model.User, error) {
 	var user *model.User
 	var created bool
@@ -42,6 +41,9 @@ func Bind(v VerifiedIdentity, session model.AuthSessionIdentity) (*model.User, e
 		user, _, err = resolve(tx, v, &session, session.UserID, session.UserAuthVersion)
 		return err
 	})
+	if err == nil {
+		err = model.PublishUserAuthCache(user.Id)
+	}
 	return user, err
 }
 
@@ -54,7 +56,7 @@ func SyncLoginWithTx(tx *gorm.DB, v VerifiedIdentity, id int, version int64) err
 }
 
 func resolve(tx *gorm.DB, v VerifiedIdentity, session *model.AuthSessionIdentity, id int, version int64) (*model.User, bool, error) {
-	if v.Provider == "" || (v.Provider == "authing" && v.AuthingSub == "") || len(v.AuthingSub) > 128 || len(v.WeChatUnionID) > 64 || len(v.WeChatOpenID) > 64 {
+	if (v.Provider != "wechat" && v.Provider != "sms") || len(v.WeChatUnionID) > 64 || len(v.WeChatOpenID) > 64 {
 		return nil, false, ErrInvalid
 	}
 	if v.Phone != "" {
@@ -65,7 +67,7 @@ func resolve(tx *gorm.DB, v VerifiedIdentity, session *model.AuthSessionIdentity
 		v.Phone = normalizedPhone
 	}
 	fields := []struct{ column, value string }{
-		{"authing_id", v.AuthingSub}, {"wechat_unionid", v.WeChatUnionID}, {"wechat_id", v.WeChatOpenID}, {"phone", v.Phone},
+		{"wechat_unionid", v.WeChatUnionID}, {"wechat_openid", v.WeChatOpenID}, {"phone", v.Phone},
 	}
 	var keys []string
 	for _, f := range fields {
@@ -119,18 +121,19 @@ func resolve(tx *gorm.DB, v VerifiedIdentity, session *model.AuthSessionIdentity
 		if !common.RegisterEnabled {
 			return nil, false, ErrRegistration
 		}
-		if v.Phone == "" {
-			return nil, false, ErrPhone
+		if v.Phone == "" && v.WeChatOpenID == "" {
+			return nil, false, ErrInvalid
 		}
 		username := "u_" + strings.ToLower(rand.Text()[:18])
 		now := time.Now().UTC()
-		owner = &model.User{PhoneVerifiedAt: &now, AuthProvider: v.Provider,
+		owner = &model.User{AuthProvider: v.Provider,
 			Username: username, DisplayName: username, Password: rand.Text() + rand.Text(),
 			Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AuthVersion: 1,
-			Phone: &v.Phone, WeChatId: v.WeChatOpenID,
+			WeChatId: v.WeChatOpenID,
 		}
-		if v.AuthingSub != "" {
-			owner.AuthingId = &v.AuthingSub
+		if v.Phone != "" {
+			owner.Phone = &v.Phone
+			owner.PhoneVerifiedAt = &now
 		}
 		if v.WeChatUnionID != "" {
 			owner.WeChatUnionId = &v.WeChatUnionID
@@ -143,8 +146,8 @@ func resolve(tx *gorm.DB, v VerifiedIdentity, session *model.AuthSessionIdentity
 	// A case-insensitive database collation must never turn an opaque subject
 	// into a match. Compare the actual values before accepting any owner.
 	stored := map[string]*string{
-		"authing_id": owner.AuthingId, "wechat_unionid": owner.WeChatUnionId,
-		"wechat_id": &owner.WeChatId, "phone": owner.Phone,
+		"wechat_unionid": owner.WeChatUnionId,
+		"wechat_openid":  &owner.WeChatId, "phone": owner.Phone,
 	}
 	changes := map[string]any{}
 	if v.Phone != "" && owner.PhoneVerifiedAt == nil {
@@ -163,12 +166,15 @@ func resolve(tx *gorm.DB, v VerifiedIdentity, session *model.AuthSessionIdentity
 			return nil, false, ErrConflict
 		}
 	}
-	if v.Provider == "authing" && v.Phone == "" && owner.Phone == nil {
-		return nil, false, ErrPhone
-	}
-	if id != 0 && len(changes) > 0 {
-		if err := tx.Model(&model.User{}).Where("id = ?", id).Updates(changes).Error; err != nil {
+	if (id != 0 || session != nil) && len(changes) > 0 {
+		if err := tx.Model(&model.User{}).Where("id = ?", owner.Id).Updates(changes).Error; err != nil {
 			return nil, false, err
+		}
+
+		if session != nil {
+			if _, err := model.IncrementUserAuthVersionWithTx(tx, owner.Id); err != nil {
+				return nil, false, err
+			}
 		}
 	}
 	return owner, false, nil

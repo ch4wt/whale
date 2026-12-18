@@ -197,7 +197,6 @@ export function UsersTable() {
         row.original.display_name,
         row.original.email,
         row.original.phone,
-        row.original.authing_id,
         row.original.wechat_unionid,
       ]
       return fields.some((field) =>

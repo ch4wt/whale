@@ -186,17 +186,23 @@ func lockEmailBindingWithTx(tx *gorm.DB, identity AuthSessionIdentity, token str
 }
 
 func validateEmailBindingAccountWithTx(tx *gorm.DB, identity AuthSessionIdentity, state *EmailBindingState) error {
-	if state.Authorization == nil || state.Authorization.ProofID <= 0 || state.Authorization.AuthSessionIdentity != identity ||
-		state.Authorization.Scope != "account.binding.bind" || state.Authorization.ContextHash == "" ||
-		state.Email == "" || state.Email != NormalizeEmail(state.Email) || state.NewCodeHash == "" {
+	if state.Email == "" || state.Email != NormalizeEmail(state.Email) || state.NewCodeHash == "" {
+		return ErrAuthFlowInvalid
+	}
+	if state.Authorization != nil && (state.Authorization.ProofID <= 0 || state.Authorization.AuthSessionIdentity != identity || state.Authorization.Scope != "account.binding.bind" || state.Authorization.ContextHash == "") {
 		return ErrAuthFlowInvalid
 	}
 	if err := ValidateAuthSessionWithTx(tx, identity); err != nil {
 		return err
 	}
 	var user User
-	if err := tx.Select("email").First(&user, identity.UserID).Error; err != nil {
+	if err := tx.Select("email", "password", "wechat_openid", "phone").First(&user, identity.UserID).Error; err != nil {
 		return err
+	}
+	if state.Authorization == nil {
+		if _, token := ParseAccessTokenSessionID(identity.SessionID); token || user.Email != "" || user.HasLocalPassword() || user.WeChatId == "" || user.Phone != nil {
+			return ErrAuthFlowInvalid
+		}
 	}
 	if NormalizeEmail(user.Email) != state.CurrentEmail || state.CurrentEmail == state.Email {
 		return ErrAccountBindingChanged

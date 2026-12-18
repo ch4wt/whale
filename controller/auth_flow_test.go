@@ -5,14 +5,12 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -31,7 +29,6 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/pquerna/otp/totp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -358,7 +355,7 @@ func TestSecurityLoginAllPrimaryTransportsRequireAdditionalVerification(t *testi
 				state, code := telegram.authorization(t, "login", service.AuthIdentity{}, "", telegramIdentityClaims(42))
 				response = telegramOAuthCallback(state, code, service.AuthIdentity{})
 			case "wechat":
-				require.NoError(t, model.DB.Model(user).Update("wechat_id", "bound-wechat").Error)
+				require.NoError(t, model.DB.Model(user).Update("wechat_openid", "bound-wechat").Error)
 				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					assert.Equal(t, "wechat-code", r.URL.Query().Get("code"))
 					_, _ = w.Write([]byte(`{"success":true,"data":"bound-wechat"}`))
@@ -1175,7 +1172,11 @@ func TestOAuthRegistrationPersistsInviter(t *testing.T) {
 	}
 }
 
-func TestAuthingIdentityAndAccounting(t *testing.T) {
+func TestDirectIdentityAndAccounting(t *testing.T) {
+	t.Setenv("ENABLE_WECHAT_LOGIN", "true")
+	t.Setenv("WECHAT_OPEN_APP_ID", "fixture")
+	t.Setenv("WECHAT_OPEN_APP_SECRET", "fixture-secret")
+	t.Setenv("WECHAT_OPEN_REDIRECT_URI", "https://chat.example.com/wechat-callback.html")
 	_, other := setupSecurityEnrollmentTest(t)
 	// Initialize dialect-specific column quoting for the real TokenAuth path.
 	t.Setenv("LOG_SQL_DSN", "")
@@ -1191,11 +1192,8 @@ func TestAuthingIdentityAndAccounting(t *testing.T) {
 	t.Cleanup(func() {
 		common.QuotaForNewUser, common.RegisterEnabled, common.BatchUpdateEnabled, constant.CountToken, common.MemoryCacheEnabled = quota, registration, batch, count, cache
 	})
-	t.Setenv("AUTHING_ENABLED", "true")
-	wechat := auth.VerifiedIdentity{Provider: "authing", AuthingSub: "sub-1", WeChatOpenID: "wx-open", WeChatUnionID: "wx-union", Phone: "13800138000"}
-	sms := auth.VerifiedIdentity{Provider: "authing", AuthingSub: "sub-1", Phone: "+8613800138000"}
-	_, err := auth.ResolveLogin(auth.VerifiedIdentity{Provider: "authing", AuthingSub: "unlinked", WeChatOpenID: "other-open"})
-	require.ErrorIs(t, err, auth.ErrPhone)
+	wechat := auth.VerifiedIdentity{Provider: "wechat", WeChatOpenID: "wx-open", WeChatUnionID: "wx-union", Phone: "13800138000"}
+	sms := auth.VerifiedIdentity{Provider: "sms", Phone: "+8613800138000"}
 	const attempts = 16
 	var results [attempts]*model.User
 	var failures [attempts]error
@@ -1219,28 +1217,23 @@ func TestAuthingIdentityAndAccounting(t *testing.T) {
 	var grants int64
 	require.NoError(t, model.LOG_DB.Model(&model.Log{}).Where("user_id = ? AND type = ?", user.Id, model.LogTypeSystem).Count(&grants).Error)
 	assert.EqualValues(t, 1, grants)
-	dashboard, err := service.CreateLoginSessionAtAuthVersion(user.Id, user.AuthVersion, "oauth:authing", "127.0.0.1", "test")
+	dashboard, err := service.CreateLoginSessionAtAuthVersion(user.Id, user.AuthVersion, "oauth:wechat", "127.0.0.1", "test")
 	require.NoError(t, err)
 	ref, err := service.ParseAccessToken(dashboard.AccessToken)
 	require.NoError(t, err)
 	requirements, err := service.GetVerificationRequirements(ref, service.VerificationScopeAccessTokenGenerate)
 	require.NoError(t, err)
 	require.Len(t, requirements.OAuthProviders, 1)
-	assert.Equal(t, "authing", requirements.OAuthProviders[0].Slug)
+	assert.Equal(t, "wechat", requirements.OAuthProviders[0].Slug)
 	assert.NotContains(t, requirements.Methods, service.VerificationMethodOption{Method: "password", Available: true})
 
 	_, err = auth.Bind(sms, other)
 	assert.ErrorIs(t, err, auth.ErrConflict)
-	for _, claim := range []auth.VerifiedIdentity{
-		{Provider: "authing", AuthingSub: "sub-2", Phone: sms.Phone},
-		{Provider: "authing", AuthingSub: "sub-2", WeChatUnionID: wechat.WeChatUnionID},
-		{Provider: "authing", AuthingSub: "sub-2", WeChatOpenID: wechat.WeChatOpenID},
-		{Provider: "authing", AuthingSub: "SUB-1", Phone: sms.Phone},
-	} {
-		_, err = auth.ResolveLogin(claim)
-		assert.ErrorIs(t, err, auth.ErrConflict)
-	}
-	token := &model.Token{UserId: user.Id, Key: "authingtesttoken", Status: common.TokenStatusEnabled, ExpiredTime: -1, RemainQuota: 100000}
+	// Conflicting identifiers cannot join two different owners.
+	_, err = auth.ResolveLogin(auth.VerifiedIdentity{Provider: "wechat", Phone: sms.Phone, WeChatOpenID: "other-open", WeChatUnionID: "other-union"})
+	// An existing identity cannot be replaced by a different opaque identifier.
+	require.ErrorIs(t, err, auth.ErrConflict)
+	token := &model.Token{UserId: user.Id, Key: "directtesttoken", Status: common.TokenStatusEnabled, ExpiredTime: -1, RemainQuota: 100000}
 	require.NoError(t, token.Insert())
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -1249,7 +1242,7 @@ func TestAuthingIdentityAndAccounting(t *testing.T) {
 	defer upstream.Close()
 	service.InitHttpClient()
 	ratio_setting.InitRatioSettings()
-	channel := &model.Channel{Name: "authing-test", Key: "local-fixture", Type: constant.ChannelTypeOpenAI, Group: "default", Status: common.ChannelStatusEnabled, Models: "gpt-4o", BaseURL: &upstream.URL}
+	channel := &model.Channel{Name: "direct-test", Key: "local-fixture", Type: constant.ChannelTypeOpenAI, Group: "default", Status: common.ChannelStatusEnabled, Models: "gpt-4o", BaseURL: &upstream.URL}
 	require.NoError(t, model.DB.Create(channel).Error)
 	router := gin.New()
 	router.POST("/v1/chat/completions", middleware.TokenAuth(), func(c *gin.Context) {
@@ -1263,7 +1256,6 @@ func TestAuthingIdentityAndAccounting(t *testing.T) {
 	resp := httptest.NewRecorder()
 	router.ServeHTTP(resp, req)
 	require.Equal(t, 200, resp.Code, resp.Body.String())
-	t.Setenv("AUTHING_ENABLED", "false")
 	for _, native := range []auth.VerifiedIdentity{{Provider: "sms", Phone: sms.Phone}, {Provider: "wechat", WeChatUnionID: wechat.WeChatUnionID}, {Provider: "wechat", WeChatOpenID: wechat.WeChatOpenID}} {
 		stored, err := auth.ResolveLogin(native)
 		require.NoError(t, err)
@@ -1271,7 +1263,6 @@ func TestAuthingIdentityAndAccounting(t *testing.T) {
 		assert.Equal(t, sms.Phone, *stored.Phone)
 		assert.Equal(t, wechat.WeChatUnionID, *stored.WeChatUnionId)
 		assert.Equal(t, wechat.WeChatOpenID, stored.WeChatId)
-		assert.Equal(t, wechat.AuthingSub, *stored.AuthingId)
 		// CNY ledger: (8 prompt + 2 completion * 4) * 1.25 * 7.3
 		assert.Equal(t, 99854, stored.Quota)
 		assert.Equal(t, 146, stored.UsedQuota)
@@ -1284,184 +1275,10 @@ func TestAuthingIdentityAndAccounting(t *testing.T) {
 	assert.ErrorIs(t, err, model.ErrUserSessionInactive)
 }
 
-func TestAuthingCodeFlow(t *testing.T) {
-	local, session := setupSecurityEnrollmentTest(t)
-	require.NoError(t, model.DB.AutoMigrate(&model.IdentityLock{}))
-	require.NoError(t, model.LOG_DB.AutoMigrate(&model.Log{}))
-	t.Setenv("AUTHING_ENABLED", "true")
-	t.Setenv("AUTHING_APP_ID", "test-client")
-	t.Setenv("AUTHING_APP_SECRET", "private-test-secret")
-	t.Setenv("AUTHING_REDIRECT_URI", "https://console.example.com/oauth/authing")
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	require.NoError(t, err)
-	var codes sync.Map
-	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/oidc/token":
-			client, secret, ok := r.BasicAuth()
-			code := r.FormValue("code")
-			params, exists := codes.Load(code)
-			challenge := sha256.Sum256([]byte(r.FormValue("code_verifier")))
-			if !ok || client != "test-client" || secret != "private-test-secret" || !exists || params.(url.Values).Get("code_challenge") != base64.RawURLEncoding.EncodeToString(challenge[:]) {
-				w.WriteHeader(400)
-				return
-			}
-			now := time.Now().Unix()
-			claims := jwt.MapClaims{"sub": "subject", "iss": "https://" + r.Host + "/oidc", "aud": client, "iat": now, "exp": now + 300, "auth_time": now, "nonce": params.(url.Values).Get("nonce")}
-			switch code {
-			case "nonce":
-				claims["nonce"] = "wrong"
-			case "issuer":
-				claims["iss"] = "https://other.example"
-			case "audience":
-				claims["aud"] = "other"
-			case "expired":
-				claims["exp"] = now - 10
-			case "stale":
-				claims["auth_time"] = now - 3600
-			}
-			token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
-			token.Header["kid"] = "key1"
-			raw, err := token.SignedString(key)
-			assert.NoError(t, err)
-			if code == "signature" {
-				raw += "bad"
-			}
-			fmt.Fprintf(w, `{"access_token":%q,"token_type":"Bearer","expires_in":300,"id_token":%q}`, code, raw)
-		case "/oidc/.well-known/jwks.json":
-			fmt.Fprintf(w, `{"keys":[{"kty":"RSA","kid":"key1","alg":"RS256","use":"sig","n":"%s","e":"AQAB"}]}`, base64.RawURLEncoding.EncodeToString(key.N.Bytes()))
-		case "/oidc/me":
-			sub := "subject"
-			if r.Header.Get("Authorization") == "Bearer mismatch" {
-				sub = "someone-else"
-			}
-			fmt.Fprintf(w, `{"sub":%q,"phone_number":"13800138000","phone_number_verified":%t,"openid":"verified-open","unionid":"verified-union"}`, sub, r.Header.Get("Authorization") != "Bearer unverified")
-		default:
-			w.WriteHeader(404)
-		}
-	}))
-	defer upstream.Close()
-	previous := http.DefaultTransport
-	http.DefaultTransport = upstream.Client().Transport
-	defer func() { http.DefaultTransport = previous }()
-	t.Setenv("AUTHING_HOST", upstream.URL)
-	const origin = "https://console.example.com"
-	config := securityEnrollmentRequest("GET", "/api/auth/authing/config", "", "", service.AuthIdentity{}, AuthingConfig)
-	assert.NotContains(t, config.Body.String(), "private-test-secret")
-	type transaction struct {
-		State  string `json:"flow_token"`
-		Secret string `json:"browser_secret"`
-		URL    string `json:"authorization_url"`
-	}
-	start := func(intent, code, proof string, identity service.AuthIdentity) transaction {
-		body := `{"provider":"authing","intent":"` + intent + `"}`
-		if intent == "verify" {
-			body = `{"provider":"authing","intent":"verify","scope":"account.binding.bind","context":{"provider":"authing"}}`
-		}
-		response := securityEnrollmentRequest("POST", "/api/oauth/state", body, proof, identity, func(c *gin.Context) {
-			c.Request.Header.Set("Origin", origin)
-			GenerateOAuthCode(c)
-		})
-		var result struct {
-			Success bool
-			Data    transaction
-		}
-		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
-		require.True(t, result.Success, response.Body.String())
-		u, err := url.Parse(result.Data.URL)
-		require.NoError(t, err)
-		assert.Equal(t, "S256", u.Query().Get("code_challenge_method"))
-		assert.NotContains(t, result.Data.URL, result.Data.Secret)
-		assert.NotContains(t, result.Data.URL, "private-test-secret")
-		codes.Store(code, u.Query())
-		return result.Data
-	}
-	callback := func(flow transaction, intent, code string, identity service.AuthIdentity) *httptest.ResponseRecorder {
-		return securityEnrollmentRequest("POST", "/api/auth/authing/callback", fmt.Sprintf(`{"state":%q,"code":%q,"phone":"13900139000","role":100}`, flow.State, code), "", identity, func(c *gin.Context) {
-			c.Request.Header.Set("Origin", origin)
-			c.Request.Header.Set("X-Authing-Flow", flow.Secret)
-			AuthingCallback(intent)(c)
-		})
-	}
-	for _, reason := range []string{"state", "browser", "replay-expired", "code", "nonce", "issuer", "audience", "expired", "signature", "stale", "mismatch", "unverified"} {
-		flow := start("login", reason, "", service.AuthIdentity{})
-		code := reason
-		switch reason {
-		case "state":
-			flow.State += "x"
-		case "browser":
-			flow.Secret = ""
-		case "code":
-			code = "changed"
-		case "replay-expired":
-			require.NoError(t, model.DB.Model(&model.AuthFlow{}).Where("purpose = ?", "authing").Update("expires_at", time.Now().Add(-time.Minute)).Error)
-		}
-		result := callback(flow, "login", code, service.AuthIdentity{})
-		assert.Contains(t, result.Body.String(), `"success":false`, reason)
-	}
-	missing := securityEnrollmentRequest("POST", "/api/auth/authing/start", `{"intent":"bind"}`, "", session, func(c *gin.Context) {
-		c.Request.Header.Set("Origin", origin)
-		StartAuthing(c)
-	})
-	assert.Contains(t, missing.Body.String(), `"success":false`)
-	proof := issueSecurityEnrollmentProof(t, session, authingBindOperation, service.VerificationMethodPassword)
-	bind := start("bind", "bind", proof, session)
-	assert.Equal(t, http.StatusForbidden, callback(bind, "login", "bind", session).Code)
-	require.Contains(t, callback(bind, "bind", "bind", session).Body.String(), `"success":true`)
-	stored, err := model.GetUserById(local.Id, false)
-	require.NoError(t, err)
-	require.NotNil(t, stored.Phone)
-	assert.Equal(t, "+8613800138000", *stored.Phone)
-	assert.Equal(t, common.RoleCommonUser, stored.Role)
-	login := start("login", "valid", "", service.AuthIdentity{})
-	var results [12]*httptest.ResponseRecorder
-	var wg sync.WaitGroup
-	for i := range results {
-		wg.Go(func() { results[i] = callback(login, "login", "valid", service.AuthIdentity{}) })
-	}
-	wg.Wait()
-	var tokens []string
-	for _, response := range results {
-		if response.Code == http.StatusForbidden {
-			continue
-		}
-		var result struct {
-			Success bool
-			Data    struct {
-				AccessToken string `json:"access_token"`
-			}
-		}
-		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
-		require.True(t, result.Success, response.Body.String())
-		tokens = append(tokens, result.Data.AccessToken)
-	}
-	require.Len(t, tokens, 1)
-	identity, err := service.ParseAccessToken(tokens[0])
-	require.NoError(t, err)
-	assert.Equal(t, local.Id, identity.UserID)
-	_, _, err = service.ValidateLoginSession(identity)
-	require.NoError(t, err)
-	require.NoError(t, model.DB.Model(local).Update("password", "").Error)
-	verification := start("verify", "step-up", "", identity)
-	response := callback(verification, "verify", "step-up", identity)
-	require.Contains(t, response.Body.String(), `"proof_token"`)
-	require.Equal(t, http.StatusForbidden, callback(verification, "verify", "step-up", identity).Code)
-	_, err = model.BumpUserAuthVersion(local.Id)
-	require.NoError(t, err)
-	_, _, err = service.ValidateLoginSession(identity)
-	assert.Error(t, err)
-	require.NoError(t, model.DB.Model(local).Update("status", common.UserStatusDisabled).Error)
-	blocked := start("login", "blocked", "", service.AuthIdentity{})
-	assert.Contains(t, callback(blocked, "login", "blocked", service.AuthIdentity{}).Body.String(), `"success":false`)
-}
-
-func TestAuthingLocalFactorAndAdminFallback(t *testing.T) {
+func TestWeChatEnrolledMFA(t *testing.T) {
 	user, _ := setupSecurityEnrollmentTest(t)
 	require.NoError(t, model.DB.AutoMigrate(&model.IdentityLock{}))
 	require.NoError(t, model.LOG_DB.AutoMigrate(&model.Log{}))
-	t.Setenv("AUTHING_ENABLED", "true")
-	t.Setenv("AUTHING_ADMIN_PASSWORD_ONLY", "true")
 	passwordEnabled := common.PasswordLoginEnabled
 	common.PasswordLoginEnabled = true
 	t.Cleanup(func() { common.PasswordLoginEnabled = passwordEnabled })
@@ -1469,14 +1286,14 @@ func TestAuthingLocalFactorAndAdminFallback(t *testing.T) {
 	login := func() *httptest.ResponseRecorder {
 		return securityEnrollmentRequest("POST", "/api/user/login?admin=1", credentials, "", service.AuthIdentity{}, Login)
 	}
-	assert.Contains(t, login().Body.String(), `"success":false`)
-	require.NoError(t, model.DB.Model(user).Updates(map[string]any{"role": common.RoleAdminUser, "wechat_id": "existing"}).Error)
+	assert.Contains(t, login().Body.String(), `"access_token"`)
+	require.NoError(t, model.DB.Model(user).Updates(map[string]any{"role": common.RoleAdminUser, "wechat_openid": "existing"}).Error)
 	require.NoError(t, model.PublishUserAuthCache(user.Id))
 	assert.Contains(t, login().Body.String(), `"access_token"`)
 	factor := &model.TwoFA{UserId: user.Id, Secret: "JBSWY3DPEHPK3PXP", IsEnabled: true}
 	require.NoError(t, model.DB.Create(factor).Error)
 	assert.Contains(t, login().Body.String(), `"require_verification":true`)
-	v := auth.VerifiedIdentity{Provider: "authing", AuthingSub: "new-sub", Phone: "13800138000", WeChatOpenID: "existing", WeChatUnionID: "new-union"}
+	v := auth.VerifiedIdentity{Provider: "wechat", Phone: "13800138000", WeChatOpenID: "existing", WeChatUnionID: "new-union"}
 	existing, err := auth.ResolveLogin(v)
 	require.NoError(t, err)
 	challenge, err := service.StartIdentityVerification(existing, v)
@@ -1484,7 +1301,6 @@ func TestAuthingLocalFactorAndAdminFallback(t *testing.T) {
 	require.NotNil(t, challenge)
 	before, err := model.GetUserById(user.Id, false)
 	require.NoError(t, err)
-	assert.Nil(t, before.AuthingId)
 	assert.Nil(t, before.Phone)
 	code, err := totp.GenerateCode(factor.Secret, time.Now())
 	require.NoError(t, err)
@@ -1493,8 +1309,6 @@ func TestAuthingLocalFactorAndAdminFallback(t *testing.T) {
 	assert.NotEmpty(t, bundle.AccessToken)
 	after, err := model.GetUserById(user.Id, false)
 	require.NoError(t, err)
-	require.NotNil(t, after.AuthingId)
-	assert.Equal(t, v.AuthingSub, *after.AuthingId)
 	assert.Equal(t, v.WeChatUnionID, *after.WeChatUnionId)
 	assert.Equal(t, "+8613800138000", *after.Phone)
 }

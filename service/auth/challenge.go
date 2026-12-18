@@ -142,11 +142,15 @@ func ReserveDelivery(ctx context.Context, channel, address, ip string) error {
 	return nil
 }
 
-func DeliverCode(ctx context.Context, scene, address string, send func(string) error) error {
+func DeliverCode(ctx context.Context, channel, scene, address string, send func(string) error) error {
+	base, _, _ := strings.Cut(scene, ":")
+	if (channel != "email" && channel != "sms") || (base != "register" && base != "login" && base != "reset_password" && base != "bind") {
+		return ErrInvalid
+	}
 	if common.RDB == nil {
 		return ErrUnavailable
 	}
-	key := "auth:code:" + scene + ":" + digest(scene, address)
+	key := "auth:code:" + channel + ":" + scene + ":" + digest(channel+":"+scene, address)
 	code := RandomString("0123456789", 6)
 	value := rand.Text()
 	hash := value + ":" + digest(key+value, code)
@@ -167,11 +171,11 @@ func DeliverCode(ctx context.Context, scene, address string, send func(string) e
 
 // Compare the proof in Go. Redis checks the random issuance identifier again
 // before consuming, so concurrent checks cannot redeem or invalidate a newer code.
-func ConsumeCode(ctx context.Context, scene, address, answer string) bool {
+func ConsumeCode(ctx context.Context, channel, scene, address, answer string) bool {
 	if common.RDB == nil {
 		return false
 	}
-	key := "auth:code:" + scene + ":" + digest(scene, address)
+	key := "auth:code:" + channel + ":" + scene + ":" + digest(channel+":"+scene, address)
 	stored, err := common.RDB.HGet(ctx, key, "hash").Result()
 	salt, hash, ok := strings.Cut(stored, ":")
 	if err != nil || !ok {

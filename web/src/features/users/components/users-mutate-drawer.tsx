@@ -121,7 +121,6 @@ export function UsersMutateDrawer({
   const loadedPermissions = useRef<AdminPermissionMatrix | undefined>(undefined)
   const loadedIdentities = useRef({
     phone: '',
-    authing_id: '',
     wechat_unionid: '',
   })
 
@@ -156,7 +155,6 @@ export function UsersMutateDrawer({
             loadedPermissions.current = result.data.admin_permissions
             loadedIdentities.current = {
               phone: result.data.phone || '',
-              authing_id: result.data.authing_id || '',
               wechat_unionid: result.data.wechat_unionid || '',
             }
             form.reset(transformUserToFormDefaults(result.data))
@@ -215,9 +213,6 @@ export function UsersMutateDrawer({
         if (payload.phone === loadedIdentities.current.phone) {
           delete payload.phone
         }
-        if (payload.authing_id === loadedIdentities.current.authing_id) {
-          delete payload.authing_id
-        }
         if (
           payload.wechat_unionid === loadedIdentities.current.wechat_unionid
         ) {
@@ -225,9 +220,7 @@ export function UsersMutateDrawer({
         }
       }
       const identityChanged =
-        payload.phone !== undefined ||
-        payload.authing_id !== undefined ||
-        payload.wechat_unionid !== undefined
+        payload.phone !== undefined || payload.wechat_unionid !== undefined
       // Resetting a password, rewriting admin permissions, changing external
       // identities, or creating an administrator changes who can sign in or what
       // they may do.
@@ -294,7 +287,6 @@ export function UsersMutateDrawer({
         loadedPermissions.current = result.data.admin_permissions
         loadedIdentities.current = {
           phone: result.data.phone || '',
-          authing_id: result.data.authing_id || '',
           wechat_unionid: result.data.wechat_unionid || '',
         }
         form.reset(transformUserToFormDefaults(result.data))
@@ -582,7 +574,7 @@ export function UsersMutateDrawer({
                   </SideDrawerSection>
                 )}
 
-              {/* Identity & Authing Bindings (Editable for Admins) */}
+              {/* Identity Bindings (Editable for Admins) */}
               {isUpdate && (
                 <SideDrawerSection>
                   <h3 className='text-sm font-medium'>
@@ -590,7 +582,7 @@ export function UsersMutateDrawer({
                   </h3>
                   <p className='text-muted-foreground text-xs'>
                     {t(
-                      'Phone, Authing ID and WeChat UnionID used for unified identity login. Changing these requires security verification.'
+                      'Phone and WeChat UnionID used for unified identity login. Changing these requires security verification.'
                     )}
                   </p>
 
@@ -605,25 +597,6 @@ export function UsersMutateDrawer({
                             {...field}
                             placeholder={t(
                               'e.g. +8613800138000 (leave empty to clear)'
-                            )}
-                          />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-
-                  <FormField
-                    control={form.control}
-                    name='authing_id'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>{t('Authing ID')}</FormLabel>
-                        <FormControl>
-                          <Input
-                            {...field}
-                            placeholder={t(
-                              'Authing sub ID (leave empty to clear)'
                             )}
                           />
                         </FormControl>

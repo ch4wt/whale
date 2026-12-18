@@ -53,7 +53,6 @@ type IdentityFieldPatch struct {
 
 type UserIdentityPatch struct {
 	Phone         IdentityFieldPatch
-	AuthingId     IdentityFieldPatch
 	WeChatUnionId IdentityFieldPatch
 }
 
@@ -68,7 +67,6 @@ func ApplyIdentityPatchWithTx(tx *gorm.DB, userID int, patch UserIdentityPatch) 
 		patch  IdentityFieldPatch
 	}{
 		{column: "phone", patch: patch.Phone},
-		{column: "authing_id", patch: patch.AuthingId},
 		{column: "wechat_unionid", patch: patch.WeChatUnionId},
 	}
 
@@ -91,7 +89,6 @@ func ApplyIdentityPatchWithTx(tx *gorm.DB, userID int, patch UserIdentityPatch) 
 
 	existing := map[string]*string{
 		"phone":          current.Phone,
-		"authing_id":     current.AuthingId,
 		"wechat_unionid": current.WeChatUnionId,
 	}
 

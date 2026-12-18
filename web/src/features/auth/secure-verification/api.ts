@@ -26,7 +26,7 @@ import {
 } from '@/lib/secure-verification'
 import type { AuthBundle } from '@/stores/auth-store'
 
-import { createOAuthAuthorization, finishAuthing } from '../api'
+import { createOAuthAuthorization } from '../api'
 import { openOAuthPopup } from '../lib/oauth-popup'
 import { encryptPassword } from '../lib/password-encryption'
 import {
@@ -334,24 +334,23 @@ async function verifyOAuth(
   try {
     const callback = exchange.callback
     const proof = await authResult<SecurityProof>(
-      provider === 'authing' && callback.state.startsWith('authing.')
-        ? finishAuthing<{ success: boolean; data?: SecurityProof }>(
-            'verify',
-            callback,
-            exchange.signal
-          )
-        : api.get(`/api/oauth/${provider}`, {
-            ...authRequestOptions,
-            singleUseAuthorization: true,
-            disableDuplicate: true,
-            signal: exchange.signal,
-            params: {
-              state: callback.state,
-              code: callback.code,
-              error: callback.error,
-              error_description: callback.errorDescription,
-            },
-          })
+      api.get(
+        provider === 'wechat'
+          ? '/api/auth/wechat/callback'
+          : `/api/oauth/${provider}`,
+        {
+          ...authRequestOptions,
+          singleUseAuthorization: true,
+          disableDuplicate: true,
+          signal: exchange.signal,
+          params: {
+            state: callback.state,
+            code: callback.code,
+            error: callback.error,
+            error_description: callback.errorDescription,
+          },
+        }
+      )
     )
     exchange.signal.throwIfAborted()
     exchange.finish({ success: true })

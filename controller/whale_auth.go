@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
@@ -16,7 +15,13 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func Capabilities(c *gin.Context) { common.ApiSuccess(c, common.Authentication()) }
+func Capabilities(c *gin.Context) {
+	capabilities := common.Authentication()
+	if !auth.WeChatEnabledForHost(c.Request.Host) {
+		capabilities.WeChat = "coming_soon"
+	}
+	common.ApiSuccess(c, capabilities)
+}
 
 func featureDisabled(c *gin.Context) {
 	common.ApiErrorStatus(c, 501, common.NewMessage("This verification method is currently unavailable."), gin.H{"code": "FEATURE_DISABLED"})
@@ -76,11 +81,11 @@ func EmailCode(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	if req.Scene == "bind_email" {
+	if req.Scene == "bind" || req.Scene == "bind_email" {
 		startEmailBinding(c, emailBindRequest{Email: req.Email, captchaInput: req.captchaInput})
 		return
 	}
-	if req.Scene != "register" && req.Scene != "reset_password" {
+	if req.Scene != "register" && req.Scene != "reset_password" && req.Scene != "login" {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
@@ -104,7 +109,7 @@ func resetScene(u *model.User) string {
 }
 
 func sendEmailCode(c *gin.Context, scene, email string) {
-	subject := "小虎鲸注册验证码"
+
 	if scene == "register" {
 		if _, err := service.ValidateAccountEmail(email); err != nil {
 			writeSecurityOperationError(c, err)
@@ -119,17 +124,16 @@ func sendEmailCode(c *gin.Context, scene, email string) {
 			common.ApiErrorT(c, "Email address is already in use")
 			return
 		}
-	} else {
+	} else if scene == "reset_password" {
 		user, err := model.GetUniqueUserByEmail(email)
-		if err != nil || user.Status != common.UserStatusEnabled || !user.HasLocalPassword() {
-			common.ApiSuccess(c, nil)
-			return
+		if err != nil || user.Status != common.UserStatusEnabled {
+			scene = "reset_password:unknown"
+		} else {
+			scene = resetScene(user)
 		}
-		scene = resetScene(user)
-		subject = "小虎鲸密码重置验证码"
 	}
-	err := auth.DeliverCode(c.Request.Context(), scene, email, func(code string) error {
-		return common.SendEmail(subject, email, fmt.Sprintf("<p>您好！</p><p>您的%s为 <strong>%s</strong>，10 分钟内有效，仅可使用一次。</p><p>请勿向他人透露。如非本人操作，请忽略此邮件。</p>", subject, code))
+	err := auth.DeliverCode(c.Request.Context(), "email", scene, email, func(code string) error {
+		return (auth.DirectMailEmail{}).Send(c.Request.Context(), email, scene, code)
 	})
 	if err != nil {
 		authUnavailable(c)
@@ -139,7 +143,7 @@ func sendEmailCode(c *gin.Context, scene, email string) {
 }
 
 func validWhalePassword(p string) bool {
-	return common.ValidateNewAccountPassword(p) == nil && strings.IndexFunc(p, unicode.IsLetter) >= 0 && strings.IndexFunc(p, unicode.IsDigit) >= 0
+	return common.ValidateNewAccountPassword(p) == nil
 }
 
 func ResetEmailPassword(c *gin.Context) {
@@ -149,13 +153,13 @@ func ResetEmailPassword(c *gin.Context) {
 		Password string `json:"new_password"`
 	}
 	if common.DecodeJson(c.Request.Body, &req) != nil || !validWhalePassword(req.Password) {
-		common.ApiErrorT(c, "Use 8–128 characters including letters and numbers")
+		common.ApiErrorT(c, "Password must contain between 8 and 128 characters.")
 		return
 	}
 	email := model.NormalizeEmail(req.Email)
 	u, err := model.GetUniqueUserByEmail(email)
 	// Only a CAPTCHA-protected send can issue a reset proof. Do not redeem the same CAPTCHA twice.
-	if err != nil || !auth.ConsumeCode(c.Request.Context(), resetScene(u), email, req.Code) {
+	if err != nil || !auth.ConsumeCode(c.Request.Context(), "email", resetScene(u), email, req.Code) {
 		common.ApiErrorT(c, "Verification code is incorrect or has expired")
 		return
 	}
@@ -163,7 +167,6 @@ func ResetEmailPassword(c *gin.Context) {
 		authUnavailable(c)
 		return
 	}
-	common.DeleteKey(email, common.PasswordResetPurpose)
 	c.Set("role", u.Role)
 	recordUserSecurityAudit(c, u.Id, "user.password_reset", map[string]any{"success": true})
 	_ = service.NotifyAccountSecurityChange(service.AccountMailLanguage(c, u.Id), email, i18n.MsgSecurityEventPasswordUpdated)
@@ -172,7 +175,7 @@ func ResetEmailPassword(c *gin.Context) {
 
 func compliance(u *model.User) gin.H {
 	verified := u.PhoneVerifiedAt != nil
-	return gin.H{"email_verified": true, "phone_verified": verified, "requires_phone_binding": common.Authentication().ForcePhone && !verified}
+	return gin.H{"email_verified": u.Email != "", "phone_verified": verified, "requires_phone_binding": common.Authentication().ForcePhone && !verified}
 }
 
 func authenticatePassword(c *gin.Context, identifier, password string, proof captchaInput) {
@@ -203,7 +206,7 @@ func authenticatePassword(c *gin.Context, identifier, password string, proof cap
 		// Match the default Argon2id work factor for unknown accounts.
 		common.ValidatePasswordAndHash(password, "$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
 	}
-	if !valid || (auth.AdminPasswordOnly() && user.Role < common.RoleAdminUser) {
+	if !valid {
 		common.SysLog(common.LogText("Password login failed for user %d from %s", user.Id, c.ClientIP()))
 		needed, storeErr = auth.LoginFailures(ctx, key, c.ClientIP(), "fail")
 		if storeErr != nil {
@@ -227,4 +230,28 @@ func authenticatePassword(c *gin.Context, identifier, password string, proof cap
 	}
 	c.Set("login_method", "password")
 	setupLogin(&user, nil, c)
+}
+
+// EmailCodeLogin is a primary login factor; enrolled MFA is still applied.
+func EmailCodeLogin(c *gin.Context) {
+	var req struct {
+		Email string `json:"email"`
+		Code  string `json:"email_code"`
+	}
+	if common.DecodeJson(c.Request.Body, &req) != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	email := model.NormalizeEmail(req.Email)
+	if !auth.ConsumeCode(c.Request.Context(), "email", "login", email, req.Code) {
+		common.ApiErrorT(c, "Verification code is incorrect or has expired")
+		return
+	}
+	user, err := model.GetUniqueUserByEmail(email)
+	if err != nil || user.Status != common.UserStatusEnabled {
+		common.ApiErrorT(c, "Username or password is incorrect, or user has been banned")
+		return
+	}
+	c.Set("login_method", "email_code")
+	setupLogin(user, nil, c)
 }

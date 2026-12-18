@@ -35,7 +35,6 @@ type ProviderMeta = {
 }
 
 const providerDictionary: Record<string, ProviderMeta> = {
-  authing: { label: 'Authing', Icon: Shield },
   github: {
     label: 'GitHub',
     Icon: (props: { className?: string }) => (

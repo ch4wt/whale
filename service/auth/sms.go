@@ -1,50 +1,62 @@
 package auth
 
 import (
-	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha1"
+	"encoding/base64"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 )
 
-// SMSProvider only delivers server-generated codes. The adapter never
-// determines the local account, verification result or code lifetime.
 type SMSProvider interface {
 	Send(context.Context, string, string) error
 }
 
-// SMSGateway delegates provider-specific signing and template selection to
-// the operator's Authing or Aliyun gateway. No client can choose its target.
-type SMSGateway struct{}
+// AliyunSMS uses the official SendSms RPC API. No external gateway is required.
+type AliyunSMS struct{}
 
-func (SMSGateway) Send(ctx context.Context, phone, code string) error {
-	provider := common.GetEnvOrDefaultString("AUTH_SMS_PROVIDER", "aliyun")
-	endpoint, err := url.Parse(os.Getenv("AUTH_SMS_GATEWAY_URL"))
-	token := os.Getenv("AUTH_SMS_GATEWAY_TOKEN")
-	if err != nil || endpoint.Scheme != "https" || endpoint.Hostname() == "" || endpoint.User != nil || token == "" || (provider != "authing" && provider != "aliyun") {
+func (AliyunSMS) Send(ctx context.Context, phone, code string) error {
+	id, secret := os.Getenv("ALIYUN_SMS_ACCESS_KEY_ID"), os.Getenv("ALIYUN_SMS_ACCESS_KEY_SECRET")
+	sign, template := os.Getenv("ALIYUN_SMS_SIGN_NAME"), os.Getenv("ALIYUN_SMS_TEMPLATE_CODE")
+	if !common.Authentication().SMS || id == "" || secret == "" || sign == "" || template == "" {
 		return ErrUnavailable
 	}
-	payload, err := common.Marshal(map[string]string{"provider": provider, "phone": phone, "code": code})
+	params, err := common.Marshal(map[string]string{"code": code})
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), bytes.NewReader(payload))
+	values := url.Values{
+		"Action": {"SendSms"}, "Version": {"2017-05-25"}, "Format": {"JSON"},
+		"AccessKeyId": {id}, "SignatureMethod": {"HMAC-SHA1"}, "SignatureVersion": {"1.0"},
+		"SignatureNonce": {RandomString("abcdefghijklmnopqrstuvwxyz0123456789", 32)},
+		"Timestamp":      {time.Now().UTC().Format("2006-01-02T15:04:05Z")},
+		"RegionId":       {common.GetEnvOrDefaultString("ALIYUN_SMS_REGION_ID", "cn-hangzhou")},
+		"PhoneNumbers":   {strings.TrimPrefix(phone, "+86")}, "SignName": {sign}, "TemplateCode": {template}, "TemplateParam": {string(params)},
+	}
+	canonical := strings.ReplaceAll(values.Encode(), "+", "%20")
+	canonical = strings.ReplaceAll(url.QueryEscape(canonical), "+", "%20")
+	mac := hmac.New(sha1.New, []byte(secret+"&"))
+	mac.Write([]byte("GET&%2F&" + canonical))
+	values.Set("Signature", base64.StdEncoding.EncodeToString(mac.Sum(nil)))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://dysmsapi.aliyuncs.com/?"+values.Encode(), nil)
 	if err != nil {
 		return ErrUnavailable
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", "application/json")
 	client := http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	res, err := client.Do(req)
+	response, err := client.Do(req)
 	if err != nil {
 		return ErrUnavailable
 	}
-	defer res.Body.Close()
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
+	defer response.Body.Close()
+	var result struct{ Code string }
+	if response.StatusCode != http.StatusOK || common.DecodeJson(io.LimitReader(response.Body, 65536), &result) != nil || result.Code != "OK" {
 		return ErrUnavailable
 	}
 	return nil

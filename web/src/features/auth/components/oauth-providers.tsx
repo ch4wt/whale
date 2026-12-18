@@ -66,28 +66,21 @@ export function OAuthProviders({
     handleDiscordLogin,
     handleOIDCLogin,
     handleLinuxDOLogin,
-    handleAuthingLogin,
     handleTelegramLogin,
+    handleWeChatLogin,
     handleCustomOAuthLogin,
   } = useOAuthLogin(status, redirectTo)
 
   const providerButtons: ProviderButton[] = []
 
-  if (status?.authing_enabled) {
-    providerButtons.push({
-      key: 'authing',
-      label: t('WeChat QR code or SMS code'),
-      icon: <IconWeChat aria-hidden='true' className='h-4 w-4' />,
-      onClick: handleAuthingLogin,
-    })
-  }
-
-  if (status?.wechat_login && onWeChatLogin) {
+  if (status?.wechat_login && (status.wechat_direct || onWeChatLogin)) {
     providerButtons.push({
       key: 'wechat',
       label: t('Continue with WeChat'),
-      onClick: onWeChatLogin,
-      icon: <IconWeChat className='h-4 w-4' />,
+      onClick: status.wechat_direct
+        ? handleWeChatLogin
+        : () => onWeChatLogin?.(),
+      icon: <IconWeChat aria-hidden='true' className='h-4 w-4' />,
       disabled: isWeChatLoading,
     })
   }
@@ -167,13 +160,6 @@ export function OAuthProviders({
         </div>
       </div>
 
-      {status?.authing_enabled && !status.authing_admin_password_only && (
-        <p className='text-muted-foreground text-sm'>
-          {t(
-            'Already have a local account? Sign in as usual and link Authing in Security to keep your balance and chats.'
-          )}
-        </p>
-      )}
       <div className='flex flex-col gap-2'>
         {providerButtons.map(
           ({ key, label, onClick, icon, disabled: extraDisabled }) => (

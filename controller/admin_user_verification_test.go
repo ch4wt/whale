@@ -401,10 +401,10 @@ func TestAdminUserIdentityManagement(t *testing.T) {
 		assert.Equal(t, http.StatusForbidden, noProofResp.Code)
 		assert.Equal(t, "SECURITY_PROOF_REQUIRED", noProofResult.Code)
 
-		// Valid proof normalizes mainland phone and sets authing_id + wechat_unionid.
+		// Valid proof normalizes mainland phone and sets phone + wechat_unionid.
 		op := service.VerificationOperation{Scope: service.VerificationScopeAdminUserUpdate, Context: []byte(fmt.Sprintf(`{"user_id":%d}`, target.Id))}
 		proof := issueSecurityEnrollmentProof(t, identity, op, service.VerificationMethodPassword)
-		updateResp := adminUserRequest(http.MethodPut, "/api/user/", fmt.Sprintf(`{"id":%d,"username":"managed-user","group":"default","phone":"13800138000","authing_id":"auth-sub-1","wechat_unionid":"wx-union-1"}`, target.Id), proof, identity, common.RoleAdminUser, nil, UpdateUser)
+		updateResp := adminUserRequest(http.MethodPut, "/api/user/", fmt.Sprintf(`{"id":%d,"username":"managed-user","group":"default","phone":"13800138000","wechat_unionid":"wx-union-1"}`, target.Id), proof, identity, common.RoleAdminUser, nil, UpdateUser)
 		var updateResult securityEnrollmentResponse
 		require.NoError(t, common.Unmarshal(updateResp.Body.Bytes(), &updateResult))
 		require.True(t, updateResult.Success, updateResp.Body.String())
@@ -412,10 +412,8 @@ func TestAdminUserIdentityManagement(t *testing.T) {
 		stored, err := model.GetUserById(target.Id, false)
 		require.NoError(t, err)
 		require.NotNil(t, stored.Phone)
-		require.NotNil(t, stored.AuthingId)
 		require.NotNil(t, stored.WeChatUnionId)
 		assert.Equal(t, "+8613800138000", *stored.Phone)
-		assert.Equal(t, "auth-sub-1", *stored.AuthingId)
 		assert.Equal(t, "wx-union-1", *stored.WeChatUnionId)
 		assert.Equal(t, int64(2), stored.AuthVersion)
 
@@ -425,14 +423,12 @@ func TestAdminUserIdentityManagement(t *testing.T) {
 			Success bool `json:"success"`
 			Data    struct {
 				Phone         string `json:"phone"`
-				AuthingId     string `json:"authing_id"`
 				WeChatUnionId string `json:"wechat_unionid"`
 			} `json:"data"`
 		}
 		require.NoError(t, common.Unmarshal(getResp.Body.Bytes(), &getBody))
 		require.True(t, getBody.Success)
 		assert.Equal(t, "+8613800138000", getBody.Data.Phone)
-		assert.Equal(t, "auth-sub-1", getBody.Data.AuthingId)
 		assert.Equal(t, "wx-union-1", getBody.Data.WeChatUnionId)
 
 		// Lite admin overview and detail endpoints expose the same identity fields.
@@ -441,7 +437,6 @@ func TestAdminUserIdentityManagement(t *testing.T) {
 			Success bool `json:"success"`
 			Data    struct {
 				Phone         string `json:"phone"`
-				AuthingId     string `json:"authing_id"`
 				WeChatUnionId string `json:"wechat_unionid"`
 				RegisterType  string `json:"register_type"`
 			} `json:"data"`
@@ -449,9 +444,8 @@ func TestAdminUserIdentityManagement(t *testing.T) {
 		require.NoError(t, common.Unmarshal(detailResp.Body.Bytes(), &detailBody))
 		require.True(t, detailBody.Success)
 		assert.Equal(t, "+8613800138000", detailBody.Data.Phone)
-		assert.Equal(t, "auth-sub-1", detailBody.Data.AuthingId)
 		assert.Equal(t, "wx-union-1", detailBody.Data.WeChatUnionId)
-		assert.Equal(t, "Authing", detailBody.Data.RegisterType)
+		assert.Equal(t, "手机号", detailBody.Data.RegisterType)
 
 		overviewResp := adminUserRequest(http.MethodGet, "/api/user/funds/overview", "", "", identity, common.RoleRootUser, nil, GetFundsOverview)
 		var overviewBody struct {
@@ -460,7 +454,6 @@ func TestAdminUserIdentityManagement(t *testing.T) {
 				Users []struct {
 					Id            int    `json:"id"`
 					Phone         string `json:"phone"`
-					AuthingId     string `json:"authing_id"`
 					WeChatUnionId string `json:"wechat_unionid"`
 				} `json:"users"`
 			} `json:"data"`
@@ -472,13 +465,12 @@ func TestAdminUserIdentityManagement(t *testing.T) {
 			if u.Id == target.Id {
 				matchedLite = true
 				assert.Equal(t, "+8613800138000", u.Phone)
-				assert.Equal(t, "auth-sub-1", u.AuthingId)
 				assert.Equal(t, "wx-union-1", u.WeChatUnionId)
 			}
 		}
 		assert.True(t, matchedLite)
 
-		for _, kw := range []string{"13800138000", "auth-sub-1", "wx-union-1"} {
+		for _, kw := range []string{"13800138000", "wx-union-1"} {
 			searchResp := adminUserRequest(http.MethodGet, "/api/user/search?keyword="+kw, "", "", identity, common.RoleRootUser, nil, SearchUsers)
 			var searchBody struct {
 				Success bool `json:"success"`
@@ -486,7 +478,6 @@ func TestAdminUserIdentityManagement(t *testing.T) {
 					Items []struct {
 						Id            int    `json:"id"`
 						Phone         string `json:"phone"`
-						AuthingId     string `json:"authing_id"`
 						WeChatUnionId string `json:"wechat_unionid"`
 					} `json:"items"`
 				} `json:"data"`
@@ -507,7 +498,7 @@ func TestAdminUserIdentityManagement(t *testing.T) {
 		assert.False(t, conflictResult.Success)
 
 		// Clearing bindings via AdminClearUserBinding stores NULL and allows multiple unbound users.
-		for _, bindingType := range []string{"phone", "authing", "wechat_unionid"} {
+		for _, bindingType := range []string{"phone", "wechat_unionid"} {
 			clearOp := service.VerificationOperation{Scope: service.VerificationScopeAdminUserBindingClear, Context: []byte(fmt.Sprintf(`{"user_id":%d,"binding_type":%q}`, target.Id, bindingType))}
 			clearProof := issueSecurityEnrollmentProof(t, identity, clearOp, service.VerificationMethodPassword)
 			clearResp := adminUserRequest(http.MethodDelete, "/api/user/:id/bindings/:binding_type", "", clearProof, identity, common.RoleRootUser, gin.Params{{Key: "id", Value: fmt.Sprint(target.Id)}, {Key: "binding_type", Value: bindingType}}, AdminClearUserBinding)
@@ -518,7 +509,6 @@ func TestAdminUserIdentityManagement(t *testing.T) {
 		cleared, err := model.GetUserById(target.Id, false)
 		require.NoError(t, err)
 		assert.Nil(t, cleared.Phone)
-		assert.Nil(t, cleared.AuthingId)
 		assert.Nil(t, cleared.WeChatUnionId)
 	})
 }

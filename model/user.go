@@ -88,7 +88,7 @@ type User struct {
 	Avatar               string                     `json:"avatar" gorm:"type:varchar(255);default:''"`
 	Role                 int                        `json:"role" gorm:"type:int;default:1"`   // admin, common
 	Status               int                        `json:"status" gorm:"type:int;default:1"` // enabled, disabled
-	Email                string                     `json:"email" gorm:"index" validate:"max=50"`
+	Email                string                     `json:"email" gorm:"type:varchar(50);index;serializer:nullableCredential" validate:"max=50"`
 	GitHubId             string                     `json:"github_id" gorm:"column:github_id;index"`
 	DiscordId            string                     `json:"discord_id" gorm:"column:discord_id;index"`
 	OidcId               string                     `json:"oidc_id" gorm:"column:oidc_id;index"`
@@ -96,10 +96,9 @@ type User struct {
 	UsernameChangeCount  int                        `json:"-" gorm:"not null;default:0"`
 	PhoneVerifiedAt      *time.Time                 `json:"-"`
 	AuthProvider         string                     `json:"-" gorm:"type:varchar(32);not null;default:local_email"`
-	Phone                *string                    `json:"-" gorm:"type:varchar(32);uniqueIndex"`
+	Phone                *string                    `json:"-" gorm:"type:varchar(32);index"`
 	WeChatUnionId        *string                    `json:"-" gorm:"column:wechat_unionid;type:varchar(64);index"`
-	AuthingId            *string                    `json:"-" gorm:"column:authing_id;type:varchar(128);uniqueIndex"`
-	WeChatId             string                     `json:"wechat_id" gorm:"column:wechat_id;index"`
+	WeChatId             string                     `json:"wechat_openid" gorm:"column:wechat_openid;type:varchar(64);index;serializer:nullableCredential"`
 	TelegramId           string                     `json:"telegram_id" gorm:"column:telegram_id;index"`
 	VerificationCode     string                     `json:"verification_code" gorm:"-:all"`                         // this field is only for Email verification, don't save it to database!
 	AccessToken          *string                    `json:"-" gorm:"type:char(32);column:access_token;uniqueIndex"` // Deprecated: 旧版面板访问令牌，仅在升级后的过渡期内使用；删除 users.access_token 列时一并移除。
@@ -220,11 +219,11 @@ func UpdateUserSetting(userId int, setting dto.UserSetting) error {
 // userBindColumns 允许通过 UpdateUserBindColumn 更新的第三方账号绑定列白名单。
 // 列名只可能来自代码内部的 provider 实现，白名单是防御纵深，不依赖调用方自律。
 var userBindColumns = map[string]bool{
-	"github_id":   true,
-	"discord_id":  true,
-	"oidc_id":     true,
-	"linux_do_id": true,
-	"wechat_id":   true,
+	"github_id":     true,
+	"discord_id":    true,
+	"oidc_id":       true,
+	"linux_do_id":   true,
+	"wechat_openid": true,
 }
 
 // UpdateUserBindColumn 第三方账号绑定字段的专用更新。
@@ -475,9 +474,9 @@ func SearchUsers(keyword string, group string, role *int, status *int, startIdx 
 	query := tx.Unscoped().Model(&User{})
 
 	// 构建搜索条件
-	likeCondition := "username LIKE ? OR email LIKE ? OR display_name LIKE ? OR phone LIKE ? OR authing_id LIKE ? OR wechat_unionid LIKE ?"
+	likeCondition := "username LIKE ? OR email LIKE ? OR display_name LIKE ? OR phone LIKE ? OR wechat_unionid LIKE ?"
 	likePattern := "%" + keyword + "%"
-	likeArgs := []any{likePattern, likePattern, likePattern, likePattern, likePattern, likePattern}
+	likeArgs := []any{likePattern, likePattern, likePattern, likePattern, likePattern}
 
 	// 尝试将关键字转换为整数ID
 	keywordInt, err := strconv.Atoi(keyword)
@@ -551,11 +550,11 @@ func GetSelfUserById(id int) (*User, error) {
 	}
 	err := DB.Model(&User{}).Select([]string{
 		"id", "username", "display_name", "avatar", "role", "status", "email",
-		"github_id", "discord_id", "oidc_id", "wechat_id", "telegram_id",
+		"github_id", "discord_id", "oidc_id", "wechat_openid", "telegram_id",
 		"group", "quota", "paid_quota", "gift_quota", "used_quota", "request_count", "aff_code", "aff_count",
 		"aff_quota", "aff_history", "inviter_id", "linux_do_id", "setting",
 		"stripe_customer", "auth_version",
-		"authing_id", "phone_verified_at", "username_updated_at", "username_change_count", hasPasswordSQL,
+		"phone", "wechat_unionid", "phone_verified_at", "username_updated_at", "username_change_count", hasPasswordSQL,
 	}).First(&profile, "id = ?", id).Error
 	profile.User.HasPassword = profile.HasPassword
 	return &profile.User, err
@@ -794,7 +793,7 @@ func (user *User) InsertWithTx(tx *gorm.DB, inviterId int) error {
 		user.Quota = common.QuotaForNewUser
 		user.PaidQuota = 0
 		user.GiftQuota = common.QuotaForNewUser
-		if user.AuthingId != nil || user.Phone != nil {
+		if user.AuthProvider == "wechat" || user.Phone != nil {
 			user.Password = provisionedPasswordPrefix + user.Password
 			user.AffCode = rand.Text()[:16]
 		} else {
@@ -992,12 +991,11 @@ func (user *User) ClearBinding(bindingType string) error {
 		"github":         "github_id",
 		"discord":        "discord_id",
 		"oidc":           "oidc_id",
-		"wechat":         "wechat_id",
+		"wechat":         "wechat_openid",
 		"wechat_unionid": "wechat_unionid",
 		"telegram":       "telegram_id",
 		"linuxdo":        "linux_do_id",
 		"phone":          "phone",
-		"authing":        "authing_id",
 	}
 
 	column, ok := bindingColumnMap[bindingType]
@@ -1006,17 +1004,55 @@ func (user *User) ClearBinding(bindingType string) error {
 	}
 
 	nullableColumns := map[string]bool{
+		"email":          true,
+		"wechat_openid":  true,
 		"phone":          true,
-		"authing_id":     true,
 		"wechat_unionid": true,
 	}
 
 	if err := DB.Transaction(func(tx *gorm.DB) error {
+		var current User
+		if err := lockForUpdate(tx).First(&current, user.Id).Error; err != nil {
+			return err
+		}
+		// Check the authoritative row under the same lock as the update. Two
+		// concurrent unbind requests cannot each rely on the other's factor.
+		if column == "email" {
+			current.Email = ""
+		}
+		if column == "phone" {
+			current.Phone = nil
+		}
+		if column == "wechat_openid" || column == "wechat_unionid" {
+			current.WeChatId = ""
+			current.WeChatUnionId = nil
+		}
+		hasLocalLogin := current.HasLocalPassword() && common.PasswordLoginEnabled || current.Email != "" ||
+			current.Phone != nil && common.Authentication().SMS ||
+			current.WeChatId != "" && (common.Authentication().WeChat == "enabled" || common.WeChatAuthEnabled)
+		if !hasLocalLogin && current.GitHubId == "" && current.DiscordId == "" && current.OidcId == "" && current.TelegramId == "" && current.LinuxDOId == "" {
+			state, err := getUserVerificationState(tx, user.Id, false)
+			if err != nil {
+				return err
+			}
+			var linked int64
+			if err := tx.Model(&UserOAuthBinding{}).Where("user_id = ?", user.Id).Count(&linked).Error; err != nil {
+				return err
+			}
+			if !state.HasPasskey && linked == 0 {
+				return common.NewMessage("Cannot unlink the last sign-in method")
+			}
+		}
+
 		var clearVal any = ""
 		if nullableColumns[column] {
 			clearVal = nil
 		}
 		updates := map[string]any{column: clearVal}
+		if column == "wechat_openid" || column == "wechat_unionid" {
+			updates["wechat_openid"] = nil
+			updates["wechat_unionid"] = nil
+		}
 		if column == "phone" {
 			updates["phone_verified_at"] = nil
 		}
@@ -1276,7 +1312,7 @@ func GetUniqueUserByEmail(email string) (*User, error) {
 }
 
 func IsWeChatIdAlreadyTaken(wechatId string) bool {
-	return DB.Unscoped().Where("wechat_id = ?", wechatId).Find(&User{}).RowsAffected == 1
+	return DB.Unscoped().Where("wechat_openid = ?", wechatId).Find(&User{}).RowsAffected == 1
 }
 
 func IsGitHubIdAlreadyTaken(githubId string) bool {

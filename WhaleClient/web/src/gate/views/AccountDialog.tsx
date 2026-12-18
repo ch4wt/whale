@@ -1,3 +1,4 @@
+import { AccountBindings } from './AccountBindings.js'
 import { useEffect, useState } from 'react'
 
 import {
@@ -13,7 +14,6 @@ import {
 } from '../api/auth.js'
 import { useIsMobile, useMobileViewport } from '../../demo/app/viewport.js'
 import { useTranslate } from '../../demo/i18n/index.js'
-import { request } from '../api/http.js'
 import { readSession, rememberUser } from '../session.js'
 import { AvatarViewer } from './AvatarViewer.js'
 
@@ -29,7 +29,6 @@ export const AccountDialog = ({
 }) => {
   const frame = useMobileViewport(useIsMobile())
   const t = useTranslate()
-  const [securityUrl, setSecurityUrl] = useState('')
   const [auth] = useState(loadAuth)
   const [profile, setProfile] = useState<AuthUser | null>(initialProfile)
   const [nameDraft, setNameDraft] = useState('')
@@ -42,19 +41,6 @@ export const AccountDialog = ({
   const [viewing, setViewing] = useState(false)
 
   const session = readSession()
-
-  useEffect(() => {
-    if (!auth) return
-    let alive = true
-    request<{ securityUrl?: string }>(auth.server, '/api/auth/authing/config')
-      .then((config) => {
-        if (alive && config.securityUrl?.startsWith('https://')) setSecurityUrl(config.securityUrl)
-      })
-      .catch(() => undefined)
-    return () => {
-      alive = false
-    }
-  }, [auth])
 
   useEffect(() => {
     if (!auth || initialProfile) return
@@ -212,14 +198,7 @@ export const AccountDialog = ({
             </button>
           </div>
         </div>
-
-        {securityUrl && (
-          <div className='acc-field'>
-            <a href={securityUrl} target='_blank' rel='noopener noreferrer'>
-              {t('authingLink')}
-            </a>
-          </div>
-        )}
+        {auth && !auth.keyOnly && <AccountBindings auth={auth} profile={profile} onUpdate={setProfile} />}
         {error ? <div className='acc-error'>{error}</div> : null}
         {message ? <div className='acc-ok'>{message}</div> : null}
       </div>

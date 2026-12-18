@@ -40,7 +40,7 @@ func WeChatAuth(c *gin.Context) {
 			return
 		}
 	} else {
-		if common.RegisterEnabled && !auth.Enabled() {
+		if common.RegisterEnabled {
 			user.Username = auth.RandomUsername()
 			user.AuthProvider = "wechat"
 			user.DisplayName = "WeChat User"
@@ -82,10 +82,6 @@ func WeChatBind(c *gin.Context) {
 		common.ApiErrorT(c, "{{provider}} login and registration has not been enabled by administrator", providerParams("WeChat"))
 		return
 	}
-	if auth.Enabled() {
-		common.ApiErrorT(c, "OAuth failed")
-		return
-	}
 	var req wechatBindRequest
 	if err := common.DecodeJson(c.Request.Body, &req); err != nil {
 		common.ApiErrorT(c, "Invalid request")
@@ -111,7 +107,7 @@ func WeChatBind(c *gin.Context) {
 	}
 	// 只更新绑定列，避免完整用户快照覆盖并发的封禁、降权或分组变更。
 	if err := model.DB.Transaction(func(tx *gorm.DB) error {
-		return model.UpdateUserBindColumnForSessionWithTx(tx, identity, "wechat_id", wechatId)
+		return model.UpdateUserBindColumnForSessionWithTx(tx, identity, "wechat_openid", wechatId)
 	}); err != nil {
 		writeSecurityOperationError(c, err)
 		return

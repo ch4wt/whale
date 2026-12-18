@@ -1,3 +1,4 @@
+import { zodResolver } from '@hookform/resolvers/zod'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -16,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { zodResolver } from '@hookform/resolvers/zod'
+import { useNavigate } from '@tanstack/react-router'
 import { ArrowRight, Loader2 } from 'lucide-react'
 import { useState } from 'react'
 import { useForm } from 'react-hook-form'
@@ -55,6 +56,7 @@ export function ForgotPasswordForm({
   ...props
 }: React.HTMLAttributes<HTMLFormElement>) {
   const { t } = useTranslation()
+  const navigate = useNavigate()
   const { status } = useStatus()
   const captcha = useImageCode(status?.captcha_enabled === true)
   const [isLoading, setIsLoading] = useState(false)
@@ -89,8 +91,8 @@ export function ForgotPasswordForm({
         captcha.proof
       )
       if (res?.success) {
-        form.reset()
         startCountdown()
+        void navigate({ to: '/reset', search: { email: data.email } })
         toast.success(t('Reset email sent, please check your inbox'))
       } else {
         handleServerError(
