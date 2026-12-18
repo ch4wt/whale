@@ -105,7 +105,10 @@ services:
         soft: 16384
         hard: 16384
     logging: *logging
-    networks: [edge, state]
+    networks:
+      edge:
+        ipv4_address: 172.29.64.3
+      state: {}
 
   postgres:
     profiles: [local-state]
