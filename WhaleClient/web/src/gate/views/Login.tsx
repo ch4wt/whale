@@ -87,6 +87,7 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
   const [remaining, setRemaining] = useState(0)
   const [legal, setLegal] = useState('')
   const [retry, setRetry] = useState(0)
+  const [loadError, setLoadError] = useState<'whaleAuthMissing' | 'whaleAuthUnavailable'>()
   const pendingImage = useRef(false)
   const [qr, setQr] = useState('')
   const [email, setEmail] = useState('')
@@ -160,15 +161,24 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
   }
   useEffect(() => {
     let alive = true
-    fetchStatus(server)
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 10000)
+    fetchStatus(server, controller.signal)
       .then((value) => alive && setStatus(value))
-      .catch((err: Error) => alive && setError(err.message))
+      .catch((err: unknown) => {
+        if (alive)
+          setLoadError(err instanceof ApiError && err.status === 404 ? 'whaleAuthMissing' : 'whaleAuthUnavailable')
+      })
+      .finally(() => clearTimeout(timeout))
     return () => {
       alive = false
+      clearTimeout(timeout)
+      controller.abort()
     }
   }, [server, retry])
 
-  const showPassword = !status?.authing_admin_password_only || new URLSearchParams(location.search).get('admin') === '1'
+  const showPassword =
+    status && (!status.authing_admin_password_only || new URLSearchParams(location.search).get('admin') === '1')
   const authingProof = step?.kind === 'stepUpCode' && step.method === 'authing'
   const canRegister = !!status?.email_register_enabled
   // 与主站一致：开关和 site key 都有才算开启。微信登录、两步验证接口不校验 Turnstile
@@ -218,7 +228,7 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
   }
 
   const submit = async () => {
-    if (submittingRef.current) return
+    if (!status || submittingRef.current) return
     submittingRef.current = true
     setBusy(true)
     clearMessages()
@@ -347,15 +357,20 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
           <img className='brand-logo' src='brand-avatar.png' alt='' />
           <div className='brand-name'>小虎鲸</div>
         </div>
-        {!status && error && (
-          <Button
-            onClick={() => {
-              setError('')
-              setRetry(retry + 1)
-            }}
-          >
-            {t('whaleRetry')}
-          </Button>
+        {!status && !loadError && <Alert tone='info'>{t('whaleAuthLoading')}</Alert>}
+        {loadError && (
+          <>
+            <Alert tone='error'>{t(loadError)}</Alert>
+            <Button
+              block
+              onClick={() => {
+                setLoadError(undefined)
+                setRetry(retry + 1)
+              }}
+            >
+              {t('whaleRetry')}
+            </Button>
+          </>
         )}
         {status?.authing_enabled && !step && mode !== 'reset' && (
           <>

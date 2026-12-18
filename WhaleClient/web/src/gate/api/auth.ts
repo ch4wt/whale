@@ -530,8 +530,20 @@ export type ServerStatus = {
 export type CaptchaProof = { captcha_id: string; captcha_code: string }
 export type Captcha = { captcha_id: string; image: string }
 
-export const fetchStatus = (rawServer: string) =>
-  request<ServerStatus>(normalizeServer(rawServer), '/api/auth/capabilities')
+export const fetchStatus = async (rawServer: string, signal: AbortSignal): Promise<ServerStatus> => {
+  const status = await request<ServerStatus>(normalizeServer(rawServer), '/api/auth/capabilities', {
+    cache: 'no-store',
+    signal,
+  })
+  if (
+    typeof status?.email_register_enabled !== 'boolean' ||
+    typeof status.captcha_enabled !== 'boolean' ||
+    !['disabled', 'coming_soon', 'enabled'].includes(status.wechat_mode)
+  ) {
+    throw new ApiError(translate('whaleAuthUnavailable'))
+  }
+  return status
+}
 
 export const registerAccount = async (
   rawServer: string,

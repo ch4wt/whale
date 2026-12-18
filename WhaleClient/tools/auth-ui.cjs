@@ -70,9 +70,30 @@ const fs = require('node:fs')
         }
         return route.fulfill({ json: { success: true, data } })
       })
-      await page.goto('https://test.invalid/?aff=buddy#usage')
       const button = (text) => page.getByRole('button', { name: text, exact: true })
+      // A stale gateway may return a JSON 404 or the SPA shell in place of capabilities.
+      const failures = [
+        { status: 404, json: { error: { message: 'Invalid URL (GET /api/auth/capabilities)' } } },
+        { status: 200, contentType: 'text/html', body: '<html>proxy detail</html>' },
+        { status: 200, json: { success: true, data: {} } },
+      ]
+      await page.route('**/api/auth/capabilities', (route) => route.fulfill(failures.shift()), {
+        times: failures.length,
+      })
+      await page.goto('https://test.invalid/?aff=buddy#usage')
+      for (const remaining of [2, 1, 0]) {
+        const alert = page.getByRole('alert')
+        await alert.waitFor()
+        assert.match(await alert.innerText(), /登录服务/)
+        assert.doesNotMatch(await alert.innerText(), /HTTP|Invalid URL|proxy detail/)
+        assert.equal(await page.locator('input').count(), 0)
+        assert.equal(failures.length, remaining)
+        assert.deepEqual(calls, {})
+        await button('重试').click()
+      }
       await button('注册').waitFor()
+      assert.equal(await page.getByRole('alert').count(), 0)
+      assert.ok(await page.locator('button.primary').isEnabled())
       await button('微信登录').click()
       await page.getByText(/即将开放/).waitFor()
       await page.getByPlaceholder('请输入邮箱或用户名').fill('whale')
