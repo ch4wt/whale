@@ -28,6 +28,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/system_setting"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/pquerna/otp/totp"
 	"github.com/stretchr/testify/assert"
@@ -247,16 +248,17 @@ func TestSecurityAccountDeletionConcurrentRequestsHaveOneWinner(t *testing.T) {
 type securityMailbox struct {
 	mutex sync.Mutex
 	mail  map[string][]string
+	cache *miniredis.Miniredis
 }
 
 // Use a real local SMTP boundary so delivery, failure and code handling are
 // exercised without exporting test-only mail hooks from production packages.
 func newSecurityMailbox(t *testing.T) *securityMailbox {
-	setupAuthCodeStore(t)
+	cache := setupAuthCodeStore(t)
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	mailbox := &securityMailbox{mail: map[string][]string{}}
+	mailbox := &securityMailbox{mail: map[string][]string{}, cache: cache}
 	previousServer, previousPort := common.SMTPServer, common.SMTPPort
 	previousAccount, previousFrom, previousToken := common.SMTPAccount, common.SMTPFrom, common.SMTPToken
 	previousSSL, previousTLS := common.SMTPSSLEnabled, common.SMTPStartTLSEnabled
@@ -668,6 +670,7 @@ func TestSecurityAccountEmailResendAndAttemptLimit(t *testing.T) {
 	payload, err := common.Marshal(state)
 	require.NoError(t, err)
 	require.NoError(t, model.DB.Model(stored).Update("payload", string(payload)).Error)
+	mailbox.cache.SetTime(time.Now().Add(2 * time.Minute))
 	replacement, err := service.ResendAccountEmailBinding(identity, flow.FlowToken, "")
 	require.NoError(t, err)
 	assert.Equal(t, flow.ExpiresAt, replacement.ExpiresAt)

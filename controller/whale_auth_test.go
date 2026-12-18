@@ -369,6 +369,82 @@ func TestWhaleCodeLimits(t *testing.T) {
 	assert.ErrorIs(t, auth.ReserveDelivery(ctx, "email", "other", "newip"), auth.ErrLimited)
 }
 
+func TestAccountEmailDeliveryLimits(t *testing.T) {
+	cache := setupAuthCodeStore(t)
+	ctx := t.Context()
+	now := time.Now()
+	cache.SetTime(now)
+	require.NoError(t, auth.ReserveAccountEmailDelivery(ctx, 1, "target@example.com"))
+
+	limitErr := auth.ReserveAccountEmailDelivery(ctx, 1, "target@example.com")
+	var limit *auth.DeliveryLimitError
+	require.ErrorIs(t, limitErr, auth.ErrLimited)
+	require.ErrorAs(t, limitErr, &limit)
+	assert.False(t, limit.Daily)
+	assert.Positive(t, limit.RetryAfter)
+	assert.LessOrEqual(t, limit.RetryAfter, time.Minute)
+
+	require.NoError(t, auth.ReserveAccountEmailDelivery(ctx, 1, "other@example.com"), "the target address has its own budget")
+	require.NoError(t, auth.ReserveAccountEmailDelivery(ctx, 2, "target@example.com"), "another account has its own budget")
+
+	cache.SetTime(now.Add(61 * time.Second))
+	require.NoError(t, auth.ReserveAccountEmailDelivery(ctx, 1, "target@example.com"))
+	cache.SetTime(now.Add(122 * time.Second))
+	require.NoError(t, auth.ReserveAccountEmailDelivery(ctx, 1, "target@example.com"))
+	cache.SetTime(now.Add(183 * time.Second))
+	limitErr = auth.ReserveAccountEmailDelivery(ctx, 1, "target@example.com")
+	require.ErrorIs(t, limitErr, auth.ErrLimited)
+	require.ErrorAs(t, limitErr, &limit)
+	assert.True(t, limit.Daily)
+	assert.Positive(t, limit.RetryAfter)
+
+	cache.SetTime(now.Add(24 * time.Hour))
+	require.NoError(t, auth.ReserveAccountEmailDelivery(ctx, 1, "target@example.com"), "the oldest send leaves the sliding day")
+}
+
+func TestAccountEmailDeliveryLimitResponses(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cases := []struct {
+		name       string
+		err        error
+		code       string
+		retryAfter int
+	}{
+		{
+			name:       "cooldown",
+			err:        &auth.DeliveryLimitError{RetryAfter: 45 * time.Second},
+			code:       "EMAIL_CODE_RATE_LIMITED",
+			retryAfter: 45,
+		},
+		{
+			name: "daily",
+			err:  &auth.DeliveryLimitError{RetryAfter: 24 * time.Hour, Daily: true},
+			code: "EMAIL_CODE_DAILY_LIMIT",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(recorder)
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+
+			writeSecurityOperationError(ctx, tc.err)
+
+			require.Equal(t, http.StatusTooManyRequests, recorder.Code)
+			if tc.retryAfter > 0 {
+				assert.Equal(t, strconv.Itoa(tc.retryAfter), recorder.Header().Get("Retry-After"))
+			}
+			var body struct {
+				Code       string `json:"code"`
+				RetryAfter int    `json:"retry_after"`
+			}
+			require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &body))
+			assert.Equal(t, tc.code, body.Code)
+			assert.Equal(t, tc.retryAfter, body.RetryAfter)
+		})
+	}
+}
+
 func TestLocalCredentialSchemaInitialization(t *testing.T) {
 	seed, _ := setupSecurityEnrollmentTest(t)
 	db := model.DB

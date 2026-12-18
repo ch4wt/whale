@@ -1,310 +1,261 @@
-import { AccountBindings } from '../../../gate/views/AccountBindings.js'
-import clsx from 'clsx'
-import { useEffect, useRef, useState } from 'react'
-import {
-  type AuthUser,
-  changePassword,
-  fetchSelf,
-  loadAuth,
-  readAvatar,
-  saveAvatar,
-  updateAuthUser,
-  updateUsername,
-  uploadAvatar,
-} from '../../../gate/api/auth.js'
-import { readSession, rememberUser, signOut } from '../../../gate/session.js'
-import { AvatarViewer } from '../../../gate/views/AvatarViewer.js'
-import { useTranslate } from '../../i18n/index.js'
-import { Button } from '../base/Button.js'
-import { showToast } from '../base/toastState.js'
-import { closeSettings } from './settingsDialogState.js'
-import styles from './Settings.module.css'
+import { useCallback, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import { type AuthUser, fetchSelf, loadAuth, updateAuthUser } from "../../../gate/api/auth.js";
+import { readSession } from "../../../gate/session.js";
+import { usePreventPageScroll, useMobileViewport } from "../../app/viewport.js";
+import { useTranslate } from "../../i18n/index.js";
+import { Button } from "../base/Button.js";
+import { IconButton } from "../base/IconButton.js";
+import { IconChevronRightOutline14, IconCloseOutline16 } from "../base/icons.js";
+import { AccountEmailDialog } from "./AccountEmailDialog.js";
+import { AccountLogoutDialog } from "./AccountLogoutDialog.js";
+import { AccountPasswordDialog } from "./AccountPasswordDialog.js";
+import { AccountUsernameDialog } from "./AccountUsernameDialog.js";
+import { AccountWeChatDialog } from "./AccountWeChatDialog.js";
+import { closeSettings } from "./settingsDialogState.js";
+import styles from "./AccountPanel.module.css";
 
-/**
- * 系统设置 -> 账号管理面板（参考 DeepSeek 设置页样式）：
- * 包含头像、用户名、修改密码与退出登录。
- */
-export const AccountPanel = () => {
-  const t = useTranslate()
-  const [auth] = useState(loadAuth)
-  const session = readSession()
-  const fileInputRef = useRef<HTMLInputElement>(null)
+type AccountDialog =
+  | "username"
+  | "emailBind"
+  | "emailChange"
+  | "wechat"
+  | "password"
+  | "logout"
+  | null;
 
-  const [profile, setProfile] = useState<AuthUser | null>(null)
-  const [avatar, setAvatar] = useState<string | null>(() => readAvatar())
-  const [viewingAvatar, setViewingAvatar] = useState(false)
+type Props = {
+  variant?: "desktop" | "mobile";
+  onBack?: () => void;
+  onClose?: () => void;
+};
 
-  const [editingName, setEditingName] = useState(false)
-  const [nameDraft, setNameDraft] = useState('')
-  const [editingPwd, setEditingPwd] = useState(false)
-  const [pwdCurrent, setPwdCurrent] = useState('')
-  const [pwdNext, setPwdNext] = useState('')
+export const AccountPanel = (props: Props) => {
+  const t = useTranslate();
+  const mobile = props.variant === "mobile";
+  const frame = useMobileViewport(mobile);
+  usePreventPageScroll(mobile);
+  const [auth] = useState(loadAuth);
+  const [profile, setProfile] = useState<AuthUser | null>(() => auth?.user ?? null);
+  const [profileError, setProfileError] = useState(false);
+  const [dialog, setDialog] = useState<AccountDialog>(null);
 
-  const [busy, setBusy] = useState<'' | 'avatar' | 'name' | 'pwd'>('')
-  const [error, setError] = useState('')
+  const applyProfile = useCallback((user: AuthUser) => {
+    setProfile(user);
+    updateAuthUser(user);
+    window.dispatchEvent(new Event("whaleclient:user"));
+  }, []);
 
   useEffect(() => {
-    if (!auth) return
-    let alive = true
+    if (!auth || auth.keyOnly) return;
+    let alive = true;
     fetchSelf(auth)
       .then((value) => {
-        if (!alive) return
-        setProfile(value ?? null)
-        saveAvatar(value?.avatar ?? '')
-        setAvatar(readAvatar())
-        window.dispatchEvent(new Event('whaleclient:avatar'))
+        if (!alive || !value) return;
+        applyProfile(value);
       })
-      .catch(() => undefined)
+      .catch(() => {
+        if (alive) setProfileError(true);
+      });
     return () => {
-      alive = false
-    }
-  }, [auth])
+      alive = false;
+    };
+  }, [auth, applyProfile]);
 
-  const nextRename = profile?.username_next_change_at ? new Date(profile.username_next_change_at) : null
-  const renameHint =
-    nextRename && nextRename.getTime() > Date.now()
-      ? t('whaleNext', { date: nextRename.toLocaleString() })
-      : t('whaleRule')
-  const displayName = profile?.username || auth?.user?.username || session?.username || '-'
-  const canEditProfile = Boolean(auth && !auth.keyOnly)
+  const session = readSession();
+  const displayName = profile?.username || auth?.user?.username || session?.username || "-";
+  const email = profile?.email || auth?.user?.email || "";
+  const wechatBound = Boolean(profile?.wechat_openid || auth?.user?.wechat_openid);
+  const hasPassword = Boolean(profile?.has_password ?? auth?.user?.has_password);
+  const canEdit = Boolean(auth && !auth.keyOnly);
+  const closeMobile = props.onClose ?? closeSettings;
+  const backMobile = props.onBack ?? closeSettings;
 
-  const onPickAvatar = async (file?: File | null) => {
-    if (!file || !auth || auth.keyOnly) return
-    setBusy('avatar')
-    setError('')
-    try {
-      const url = await uploadAvatar(auth, file)
-      saveAvatar(url)
-      setAvatar(readAvatar())
-      window.dispatchEvent(new Event('whaleclient:avatar'))
-      showToast({ key: 'accountAvatarUploaded' })
-    } catch (err) {
-      setError((err as Error).message)
-    } finally {
-      setBusy('')
-    }
-  }
+  const rows = [
+    {
+      key: "username",
+      label: t("accountUsernameLabel"),
+      value: displayName,
+      action: t("accountModifyAction"),
+      onClick: () => setDialog("username"),
+    },
+    {
+      key: "email",
+      label: t("accountSecurityEmail"),
+      value: email || t("accountEmailUnbound"),
+      action: email ? t("accountEdit") : t("accountBindAction"),
+      onClick: () => setDialog(email ? "emailChange" : "emailBind"),
+    },
+    {
+      key: "wechat",
+      label: t("accountWeChatLabel"),
+      value: wechatBound ? t("bindingBound") : t("bindingNone"),
+      action: wechatBound ? t("accountUnbindAction") : t("accountBindAction"),
+      onClick: () => setDialog("wechat"),
+    },
+    {
+      key: "password",
+      label: t("accountPasswordLabel"),
+      value: hasPassword ? t("accountPasswordSet") : t("accountPasswordUnset"),
+      action: hasPassword ? t("accountModifyAction") : t("accountSetAction"),
+      onClick: () => setDialog("password"),
+    },
+  ];
 
-  const onSaveName = async () => {
-    const nextName = nameDraft.trim()
-    if (!auth || auth.keyOnly || !nextName) return
-    setBusy('name')
-    setError('')
-    try {
-      const updated = await updateUsername(auth, nextName)
-      rememberUser(nextName)
-      updateAuthUser(updated)
-      setProfile(updated)
-      window.dispatchEvent(new Event('whaleclient:user'))
-      setNameDraft('')
-      setEditingName(false)
-      showToast({ key: 'accountUsernameUpdated' })
-    } catch (err) {
-      setError((err as Error).message)
-    } finally {
-      setBusy('')
-    }
-  }
+  const notice = (
+    <>
+      {auth?.keyOnly ? <p className={styles.notice}>{t("accountKeyOnlyNotice")}</p> : null}
+      {profileError ? <p className={styles.notice}>{t("accountProfileLoadFailed")}</p> : null}
+    </>
+  );
 
-  const onSavePwd = async () => {
-    if (!auth || auth.keyOnly || !pwdCurrent || !pwdNext) return
-    setBusy('pwd')
-    setError('')
-    try {
-      await changePassword(auth, pwdCurrent, pwdNext)
-      setPwdCurrent('')
-      setPwdNext('')
-      setEditingPwd(false)
-      showToast({ key: 'accountPasswordUpdated' })
-    } catch (err) {
-      setError((err as Error).message)
-    } finally {
-      setBusy('')
-    }
+  const dialogs =
+    auth && !auth.keyOnly ? (
+      <>
+        {dialog === "username" ? (
+          <AccountUsernameDialog
+            auth={auth}
+            profile={profile}
+            displayName={displayName}
+            onUpdated={applyProfile}
+            onClose={() => setDialog(null)}
+          />
+        ) : null}
+        {dialog === "emailBind" ? (
+          <AccountEmailDialog
+            auth={auth}
+            profile={profile}
+            mode="bind"
+            onUpdated={applyProfile}
+            onClose={() => setDialog(null)}
+          />
+        ) : null}
+        {dialog === "emailChange" ? (
+          <AccountEmailDialog
+            auth={auth}
+            profile={profile}
+            mode="change"
+            onUpdated={applyProfile}
+            onClose={() => setDialog(null)}
+          />
+        ) : null}
+        {dialog === "wechat" ? (
+          <AccountWeChatDialog
+            auth={auth}
+            profile={profile}
+            bound={wechatBound}
+            onUpdated={applyProfile}
+            onClose={() => setDialog(null)}
+          />
+        ) : null}
+        {dialog === "password" ? (
+          <AccountPasswordDialog
+            auth={auth}
+            profile={profile}
+            onUpdated={applyProfile}
+            onClose={() => setDialog(null)}
+          />
+        ) : null}
+        {dialog === "logout" ? <AccountLogoutDialog onClose={() => setDialog(null)} /> : null}
+      </>
+    ) : null;
+
+  if (mobile) {
+    if (typeof document === "undefined") return null;
+    return createPortal(
+      <div ref={frame} className={styles.mobilePage}>
+        <header className={styles.mobileHeader}>
+          <IconButton
+            size="xl"
+            className={styles.mobileHeaderButton}
+            icon={
+              <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path
+                  d="M12.5 4.5 7 10l5.5 5.5"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            }
+            aria-label={t("accountMobileBack")}
+            onClick={backMobile}
+          />
+          <h1 className={styles.mobileTitle}>{t("settingDialogAsideAccountOptionLabel")}</h1>
+          <IconButton
+            size="xl"
+            className={styles.mobileHeaderButton}
+            icon={<IconCloseOutline16 />}
+            aria-label={t("close")}
+            onClick={closeMobile}
+          />
+        </header>
+        <div className={styles.mobileContent}>
+          {notice}
+          <div className={styles.mobileCard}>
+            {rows.map((row) => (
+              <button
+                key={row.key}
+                type="button"
+                className={styles.mobileRow}
+                disabled={!canEdit}
+                onClick={row.onClick}
+              >
+                <span className={styles.mobileRowLabel}>{row.label}</span>
+                <span className={styles.mobileRowRight}>
+                  <span className={styles.mobileRowValue}>{row.value}</span>
+                  {canEdit ? <span className={styles.mobileRowAction}>{row.action}</span> : null}
+                  {canEdit ? (
+                    <span className={styles.mobileChevron} aria-hidden="true">
+                      <IconChevronRightOutline14 />
+                    </span>
+                  ) : null}
+                </span>
+              </button>
+            ))}
+          </div>
+          <div className={styles.mobileLogoutCard}>
+            <button
+              type="button"
+              className={styles.mobileLogoutButton}
+              onClick={() => setDialog("logout")}
+            >
+              {t("accountSignOutLabel")}
+            </button>
+          </div>
+          {dialogs}
+        </div>
+      </div>,
+      document.body,
+    );
   }
 
   return (
-    <>
-      {auth?.keyOnly ? <div className={clsx(styles.cell, styles.description)}>{t('accountKeyOnlyNotice')}</div> : null}
-
-      <div className={clsx(styles.cell, styles.row)}>
-        <div className={styles.text}>
-          <div className={styles.label}>{t('accountAvatarLabel')}</div>
-        </div>
-        <div className={styles.accountValueGroup}>
-          <button
-            type='button'
-            className={styles.accountAvatarBtn}
-            disabled={!avatar}
-            aria-label={t('accountAvatarLabel')}
-            onClick={() => avatar && setViewingAvatar(true)}
-          >
-            {avatar ? (
-              <img className={styles.avatarPreview} src={avatar} alt='' />
-            ) : (
-              <span className={styles.accountAvatarFallback}>{displayName.slice(0, 1).toUpperCase()}</span>
-            )}
-          </button>
-          {auth && !auth.keyOnly && <AccountBindings auth={auth} profile={profile} onUpdate={setProfile} />}
-          {canEditProfile ? (
-            <>
-              <button
-                type='button'
-                className={styles.inlineLinkButton}
-                disabled={busy === 'avatar'}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                {t('accountAvatarChange')}
-              </button>
-              <input
-                ref={fileInputRef}
-                type='file'
-                accept='image/*'
-                className={styles.fileInput}
-                onChange={(event) => {
-                  const file = event.target.files?.[0]
-                  event.target.value = ''
-                  void onPickAvatar(file)
-                }}
-              />
-            </>
-          ) : null}
-        </div>
-      </div>
-
-      <div className={styles.cell}>
-        <div className={styles.row}>
-          <div className={styles.text}>
-            <div className={styles.label}>{t('accountUsernameLabel')}</div>
-            <small>{profile?.email || '—'}</small>
-          </div>
-          {!editingName ? (
-            <div className={styles.accountValueGroup}>
-              <span className={styles.accountValueText}>{displayName}</span>
-              {canEditProfile ? (
-                <button
-                  type='button'
-                  className={styles.inlineLinkButton}
-                  onClick={() => {
-                    setNameDraft(displayName === '-' ? '' : displayName)
-                    setError('')
-                    setEditingName(true)
-                  }}
-                >
-                  {t('whaleRename')}
+    <div className={styles.panel}>
+      {notice}
+      <div className={styles.list}>
+        {rows.map((row) => (
+          <div key={row.key} className={styles.row}>
+            <span className={styles.label}>{row.label}</span>
+            <span className={styles.valueGroup}>
+              <span className={styles.value}>{row.value}</span>
+              {canEdit ? (
+                <button type="button" className={styles.action} onClick={row.onClick}>
+                  {row.action}
                 </button>
               ) : null}
-            </div>
-          ) : null}
-        </div>
-        {editingName && <small>{renameHint}</small>}
-        {editingName ? (
-          <div className={styles.accountExpandForm}>
-            <input
-              className={styles.accountInput}
-              value={nameDraft}
-              name='new-username'
-              autoComplete='off'
-              placeholder={t('accountUsernamePlaceholder')}
-              onChange={(event) => setNameDraft(event.target.value)}
-            />
-            <Button variant='outlined' size='m' disabled={busy === 'name'} onClick={() => setEditingName(false)}>
-              {t('accountCancel')}
-            </Button>
-            <Button
-              variant='primary'
-              size='m'
-              disabled={busy === 'name' || !nameDraft.trim()}
-              onClick={() => void onSaveName()}
-            >
-              {t('accountSave')}
-            </Button>
+            </span>
           </div>
-        ) : null}
-      </div>
-
-      {canEditProfile ? (
-        <div className={styles.cell}>
-          <div className={styles.row}>
-            <div className={styles.text}>
-              <div className={styles.label}>{t('accountPasswordLabel')}</div>
-            </div>
-            {!editingPwd ? (
-              <Button
-                variant='outlined'
-                size='m'
-                className={styles.cellButton}
-                onClick={() => {
-                  setError('')
-                  setEditingPwd(true)
-                }}
-              >
-                {t('accountPasswordChange')}
-              </Button>
-            ) : null}
-          </div>
-          {editingPwd ? (
-            <div className={styles.accountExpandForm}>
-              <input
-                type='password'
-                className={styles.accountInput}
-                value={pwdCurrent}
-                autoComplete='current-password'
-                placeholder={t('accountPasswordCurrentPlaceholder')}
-                onChange={(event) => setPwdCurrent(event.target.value)}
-              />
-              <input
-                type='password'
-                className={styles.accountInput}
-                value={pwdNext}
-                autoComplete='new-password'
-                placeholder={t('accountPasswordNewPlaceholder')}
-                onChange={(event) => setPwdNext(event.target.value)}
-              />
-              <Button
-                variant='outlined'
-                size='m'
-                disabled={busy === 'pwd'}
-                onClick={() => {
-                  setPwdCurrent('')
-                  setPwdNext('')
-                  setEditingPwd(false)
-                }}
-              >
-                {t('accountCancel')}
-              </Button>
-              <Button
-                variant='primary'
-                size='m'
-                disabled={busy === 'pwd' || !pwdCurrent || !pwdNext}
-                onClick={() => void onSavePwd()}
-              >
-                {t('accountSave')}
-              </Button>
-            </div>
-          ) : null}
+        ))}
+        <div className={styles.row}>
+          <span className={styles.label}>{t("accountSignOutLabel")}</span>
+          <Button variant="dangerOutlined" size="m" onClick={() => setDialog("logout")}>
+            {t("accountSignOutLabel")}
+          </Button>
         </div>
-      ) : null}
-
-      <div className={clsx(styles.cell, styles.row)}>
-        <div className={styles.text}>
-          <div className={styles.label}>{t('accountSignOutLabel')}</div>
-        </div>
-        <Button
-          variant='dangerOutlined'
-          size='m'
-          className={styles.cellButton}
-          onClick={() => {
-            closeSettings()
-            signOut()
-          }}
-        >
-          {t('accountSignOutButton')}
-        </Button>
       </div>
-
-      {error ? <div className={styles.accountError}>{error}</div> : null}
-      {viewingAvatar && avatar ? <AvatarViewer src={avatar} onClose={() => setViewingAvatar(false)} /> : null}
-    </>
-  )
-}
+      {dialogs}
+    </div>
+  );
+};

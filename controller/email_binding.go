@@ -12,7 +12,6 @@ import (
 )
 
 type emailBindRequest struct {
-	captchaInput
 	Email     string `json:"email"`
 	FlowToken string `json:"flow_token"`
 	NewCode   string `json:"new_code"`
@@ -41,9 +40,6 @@ func startEmailBinding(c *gin.Context, request emailBindRequest) {
 	email, err := service.ValidateAccountEmail(request.Email)
 	if err != nil {
 		writeSecurityOperationError(c, err)
-		return
-	}
-	if !reserveEmail(c, email, request.captchaInput) {
 		return
 	}
 	context, err := common.Marshal(service.AccountBindingContext{Provider: "email", Email: email})
@@ -80,14 +76,6 @@ func EmailBindResend(c *gin.Context) {
 	var request emailBindRequest
 	if err := common.DecodeJson(c.Request.Body, &request); err != nil || request.FlowToken == "" {
 		writeSecurityOperationError(c, model.ErrAuthFlowInvalid)
-		return
-	}
-	_, state, err := model.GetEmailBinding(identity, request.FlowToken)
-	if err != nil {
-		writeSecurityOperationError(c, err)
-		return
-	}
-	if !reserveEmail(c, state.Email, request.captchaInput) {
 		return
 	}
 	data, err := service.ResendAccountEmailBinding(identity, request.FlowToken, service.AccountMailLanguage(c, identity.UserID))

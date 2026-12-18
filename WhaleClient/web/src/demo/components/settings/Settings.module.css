@@ -1,6 +1,6 @@
 .dialog {
   --modal-header-gap: 7px;
-  width: 760px;
+  width: 800px;
   height: 500px;
   max-height: calc(100vh - 32px);
   padding: 19px 24px 22px;
@@ -18,7 +18,7 @@
   flex-direction: column;
   flex-shrink: 0;
   gap: 4px;
-  width: 172px;
+  width: 180px;
   margin: 6px 12px 0 -12px;
   padding-top: 4px;
 }

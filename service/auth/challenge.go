@@ -15,6 +15,7 @@ import (
 	"image/draw"
 	"image/png"
 	"math/big"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,6 +28,23 @@ import (
 
 var ErrUnavailable = errors.New("authentication store unavailable")
 var ErrLimited = errors.New("too many verification requests")
+
+// DeliveryLimitError describes a cooldown that the caller may show to the user.
+type DeliveryLimitError struct {
+	RetryAfter time.Duration
+	Daily      bool
+}
+
+func (e *DeliveryLimitError) Error() string {
+	if e.Daily {
+		return "daily verification code limit reached"
+	}
+	return "verification code cooldown"
+}
+
+func (e *DeliveryLimitError) Is(target error) bool {
+	return target == ErrLimited
+}
 
 func RandomUsername() string {
 	return "whale_" + RandomString("abcdefghjkmnpqrstuvwxyz23456789", 8)
@@ -140,6 +158,49 @@ func ReserveDelivery(ctx context.Context, channel, address, ip string) error {
 		return ErrLimited
 	}
 	return nil
+}
+
+// ReserveAccountEmailDelivery limits one account and one target address to a
+// single send per minute and three sends per sliding day. Binding and changing
+// the email share the same key, so neither path can bypass the other's budget.
+const reserveAccountEmail = `
+local t=redis.call('TIME')
+local now=t[1]*1000+math.floor(t[2]/1000)
+local k=KEYS[1]
+local recent=redis.call('ZCOUNT',k,now-59999,now)
+if recent>=1 then
+ local latest=redis.call('ZREVRANGE',k,0,0,'WITHSCORES')
+ local retry=tonumber(latest[2])+60000-now
+ if retry<1 then retry=1 end
+ return {0,1,retry}
+end
+redis.call('ZREMRANGEBYSCORE',k,'-inf',now-86400000)
+if redis.call('ZCARD',k)>=3 then
+ local oldest=redis.call('ZRANGE',k,0,0,'WITHSCORES')
+ local retry=tonumber(oldest[2])+86400000-now
+ if retry<1 then retry=1 end
+ return {0,2,retry}
+end
+redis.call('ZADD',k,now,ARGV[1])
+redis.call('PEXPIRE',k,86400000)
+return {1,0,0}`
+
+func ReserveAccountEmailDelivery(ctx context.Context, userID int, email string) error {
+	if common.RDB == nil {
+		return ErrUnavailable
+	}
+	key := "auth:send:email:user:" + strconv.Itoa(userID) + ":" + digest("email-account", email+":"+strconv.Itoa(userID))
+	values, err := common.RDB.Eval(ctx, reserveAccountEmail, []string{key}, rand.Text()).Int64Slice()
+	if err != nil {
+		return ErrUnavailable
+	}
+	if len(values) != 3 {
+		return ErrUnavailable
+	}
+	if values[0] == 1 {
+		return nil
+	}
+	return &DeliveryLimitError{RetryAfter: time.Duration(values[2]) * time.Millisecond, Daily: values[1] == 2}
 }
 
 func DeliverCode(ctx context.Context, channel, scene, address string, send func(string) error) error {

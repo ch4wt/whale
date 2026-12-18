@@ -82,7 +82,7 @@ func EmailCode(c *gin.Context) {
 		return
 	}
 	if req.Scene == "bind" || req.Scene == "bind_email" {
-		startEmailBinding(c, emailBindRequest{Email: req.Email, captchaInput: req.captchaInput})
+		startEmailBinding(c, emailBindRequest{Email: req.Email})
 		return
 	}
 	if req.Scene != "register" && req.Scene != "reset_password" && req.Scene != "login" {

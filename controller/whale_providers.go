@@ -301,6 +301,10 @@ func UnbindLocalIdentity(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	if provider == "email" {
+		writeSecurityOperationError(c, service.ErrEmailUnbindNotAllowed)
+		return
+	}
 	if provider == "phone" && !common.Authentication().SMS {
 		featureDisabled(c)
 		return

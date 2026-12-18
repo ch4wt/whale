@@ -19,6 +19,7 @@ var (
 	ErrAccountEmailInvalid    = errors.New("Please enter a valid email address")
 	ErrAccountEmailRestricted = errors.New("This email address is not allowed by the administrator's email policy.")
 	ErrEmailBindingDelivery   = errors.New("Verification email could not be sent. Start email verification again.")
+	ErrEmailUnbindNotAllowed  = errors.New("The security email cannot be unbound. Change it to another address instead.")
 )
 
 type EmailBindingData struct {
@@ -70,7 +71,17 @@ func StartEmailBinding(identity AuthIdentity, authorization *model.AuthFlowAutho
 	if err != nil {
 		return nil, err
 	}
-	state := model.EmailBindingState{Authorization: authorization, CurrentEmail: model.NormalizeEmail(user.Email), Email: email, ResendAt: time.Now().Add(model.EmailBindingResendDelay).Unix()}
+	currentEmail := model.NormalizeEmail(user.Email)
+	if currentEmail == email {
+		return nil, model.ErrAccountBindingChanged
+	}
+	if err := model.EnsureEmailAvailable(email, identity.UserID); err != nil {
+		return nil, err
+	}
+	if err := auth.ReserveAccountEmailDelivery(stdcontext.Background(), identity.UserID, email); err != nil {
+		return nil, err
+	}
+	state := model.EmailBindingState{Authorization: authorization, CurrentEmail: currentEmail, Email: email, ResendAt: time.Now().Add(model.EmailBindingResendDelay).Unix()}
 	requireOld := state.CurrentEmail != "" && authorization != nil && authorization.Method != VerificationMethodTwoFA && authorization.Method != VerificationMethodPasskey
 	codes, err := generateEmailBindingCodes(identity, state.CurrentEmail, state.Email, requireOld)
 	if err != nil {
@@ -110,6 +121,9 @@ func ResendAccountEmailBinding(identity AuthIdentity, token string, lang string)
 	}
 	if state.FailedAttempts >= model.EmailBindingMaxAttempts {
 		return nil, model.ErrEmailBindingLocked
+	}
+	if err := auth.ReserveAccountEmailDelivery(stdcontext.Background(), identity.UserID, state.Email); err != nil {
+		return nil, err
 	}
 	codes, err := generateEmailBindingCodes(identity, state.CurrentEmail, state.Email, state.OldCodeHash != "")
 	if err != nil {

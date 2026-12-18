@@ -2,8 +2,10 @@ package controller
 
 import (
 	"errors"
+	"math"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -12,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/oauth"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/auth"
 	passkeysvc "github.com/QuantumNous/new-api/service/passkey"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
@@ -38,6 +41,26 @@ func writeSecurityOperationError(c *gin.Context, err error) {
 	status := http.StatusOK
 	var code, message string
 	var protocolError *protocol.Error
+	var deliveryLimit *auth.DeliveryLimitError
+	if errors.As(err, &deliveryLimit) {
+		seconds := int(math.Ceil(deliveryLimit.RetryAfter.Seconds()))
+		if seconds < 1 {
+			seconds = 1
+		}
+		if deliveryLimit.Daily {
+			c.Set("security_error_code", "EMAIL_CODE_DAILY_LIMIT")
+			common.ApiErrorStatus(c, http.StatusTooManyRequests,
+				common.NewMessage("Daily email verification limit reached (3 per day). Please try again tomorrow."),
+				gin.H{"code": "EMAIL_CODE_DAILY_LIMIT"})
+			return
+		}
+		c.Header("Retry-After", strconv.Itoa(seconds))
+		c.Set("security_error_code", "EMAIL_CODE_RATE_LIMITED")
+		common.ApiErrorStatus(c, http.StatusTooManyRequests,
+			common.NewMessage("Please wait {{seconds}} seconds before requesting another verification code.", map[string]any{"seconds": seconds}),
+			gin.H{"code": "EMAIL_CODE_RATE_LIMITED", "retry_after": seconds})
+		return
+	}
 	switch {
 	case errors.Is(err, passkeysvc.ErrRPIDUnavailable):
 		code, message = "PASSKEY_RP_ID_UNAVAILABLE", "This Passkey domain is not available on this website. Use its original website or another verification method."
@@ -49,6 +72,9 @@ func writeSecurityOperationError(c *gin.Context, err error) {
 		code, message = "EMAIL_ALREADY_TAKEN", "This email address is already in use."
 	case errors.Is(err, service.ErrEmailBindingDelivery):
 		code, message = "EMAIL_BINDING_DELIVERY_FAILED", err.Error()
+	case errors.Is(err, service.ErrEmailUnbindNotAllowed):
+		status = http.StatusBadRequest
+		code, message = "EMAIL_UNBIND_NOT_ALLOWED", err.Error()
 	case errors.Is(err, model.ErrEmailBindingCodeInvalid):
 		code, message = "EMAIL_BINDING_CODE_INVALID", err.Error()
 	case errors.Is(err, model.ErrEmailBindingLocked):
