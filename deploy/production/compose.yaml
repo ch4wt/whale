@@ -12,6 +12,9 @@ services:
       context: ../..
       dockerfile: deploy/production/chat.Dockerfile
     restart: unless-stopped
+    depends_on:
+      new-api:
+        condition: service_healthy
     security_opt: ['no-new-privileges:true']
     ports:
       - '0.0.0.0:80:80'
@@ -39,6 +42,13 @@ services:
       context: ../..
       dockerfile: ${NEW_API_DOCKERFILE:-Dockerfile}
     restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+        required: false
+      redis:
+        condition: service_healthy
+        required: false
     security_opt: ['no-new-privileges:true']
     cap_drop: [ALL]
     environment:

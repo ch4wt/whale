@@ -44,7 +44,7 @@ func TestWhaleAuthentication(t *testing.T) {
 	require.NoError(t, model.LOG_DB.AutoMigrate(&model.Log{}))
 	require.NoError(t, db.Model(inviter).Update("aff_code", "buddy").Error)
 	for range 2 {
-		require.NoError(t, model.MigrateUserIdentities(db))
+		require.NoError(t, model.InitializeUserIdentitySchema(db))
 	}
 	configureEmailDelivery(t, map[string]string{"EmailProvider": "resend", "ResendApiKey": "test-key", "ResendFrom": "Whale <hello@example.org>"})
 	var codes []string
@@ -377,7 +377,7 @@ func TestLocalCredentialSchemaInitialization(t *testing.T) {
 	require.NoError(t, db.Create(second).Error)
 	for range 2 {
 		require.NoError(t, db.AutoMigrate(&model.User{}))
-		require.NoError(t, model.MigrateUserIdentities(db))
+		require.NoError(t, model.InitializeUserIdentitySchema(db))
 	}
 	var unbound int64
 	require.NoError(t, db.Raw("SELECT COUNT(*) FROM users WHERE email IS NULL AND phone IS NULL AND wechat_unionid IS NULL AND wechat_openid IS NULL").Scan(&unbound).Error)

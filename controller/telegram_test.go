@@ -203,8 +203,7 @@ func TestTelegramOAuthPreservesExistingAccountAndBinding(t *testing.T) {
 	fixture := setupTelegramOAuthTest(t)
 	const telegramID = "1234567890123456"
 	require.NoError(t, model.DB.Model(fixture.user).Update("telegram_id", telegramID).Error)
-	require.NoError(t, model.InitializeExternalIdentityClaims())
-	require.NoError(t, model.InitializeExternalIdentityClaims())
+	require.NoError(t, model.ClaimExternalIdentityWithTx(model.DB, model.ExternalIdentityProviderTelegram, telegramID, fixture.user.Id))
 	state, code := fixture.authorization(t, "login", service.AuthIdentity{}, "", telegramIdentityClaims(json.Number(telegramID)))
 	response := telegramOAuthCallback(state, code, service.AuthIdentity{})
 	var body securityEnrollmentResponse
@@ -342,11 +341,11 @@ func TestTelegramOAuthBindingRejectsChangedAccountsAndDuplicateOwnership(t *test
 				require.NoError(t, model.DB.Delete(fixture.user).Error)
 			case "already bound":
 				require.NoError(t, model.DB.Model(fixture.user).Update("telegram_id", "99").Error)
-				require.NoError(t, model.InitializeExternalIdentityClaims())
+				require.NoError(t, model.ClaimExternalIdentityWithTx(model.DB, model.ExternalIdentityProviderTelegram, "99", fixture.user.Id))
 			case "owned by another user":
 				owner := &model.User{Username: "owner", AffCode: "owner", Status: common.UserStatusEnabled, AuthVersion: 1, TelegramId: "42"}
 				require.NoError(t, model.DB.Create(owner).Error)
-				require.NoError(t, model.InitializeExternalIdentityClaims())
+				require.NoError(t, model.ClaimExternalIdentityWithTx(model.DB, model.ExternalIdentityProviderTelegram, "42", owner.Id))
 			}
 			response := telegramOAuthCallback(state, code, fixture.identity)
 			assert.Contains(t, response.Body.String(), `"success":false`)

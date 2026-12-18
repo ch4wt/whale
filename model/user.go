@@ -88,7 +88,7 @@ type User struct {
 	Avatar               string                     `json:"avatar" gorm:"type:varchar(255);default:''"`
 	Role                 int                        `json:"role" gorm:"type:int;default:1"`   // admin, common
 	Status               int                        `json:"status" gorm:"type:int;default:1"` // enabled, disabled
-	Email                string                     `json:"email" gorm:"type:varchar(50);index;serializer:nullableCredential" validate:"max=50"`
+	Email                string                     `json:"email" gorm:"type:varchar(50);uniqueIndex:ux_local_email;serializer:nullableCredential" validate:"max=50"`
 	GitHubId             string                     `json:"github_id" gorm:"column:github_id;index"`
 	DiscordId            string                     `json:"discord_id" gorm:"column:discord_id;index"`
 	OidcId               string                     `json:"oidc_id" gorm:"column:oidc_id;index"`
@@ -96,8 +96,8 @@ type User struct {
 	UsernameChangeCount  int                        `json:"-" gorm:"not null;default:0"`
 	PhoneVerifiedAt      *time.Time                 `json:"-"`
 	AuthProvider         string                     `json:"-" gorm:"type:varchar(32);not null;default:local_email"`
-	Phone                *string                    `json:"-" gorm:"type:varchar(32);index"`
-	WeChatUnionId        *string                    `json:"-" gorm:"column:wechat_unionid;type:varchar(64);index"`
+	Phone                *string                    `json:"-" gorm:"type:varchar(32);uniqueIndex:ux_local_phone"`
+	WeChatUnionId        *string                    `json:"-" gorm:"column:wechat_unionid;type:varchar(64);uniqueIndex:ux_local_wechat_unionid"`
 	WeChatId             string                     `json:"wechat_openid" gorm:"column:wechat_openid;type:varchar(64);index;serializer:nullableCredential"`
 	TelegramId           string                     `json:"telegram_id" gorm:"column:telegram_id;index"`
 	VerificationCode     string                     `json:"verification_code" gorm:"-:all"`                         // this field is only for Email verification, don't save it to database!

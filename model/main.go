@@ -402,22 +402,16 @@ func migrateDB() error {
 	if err != nil {
 		return err
 	}
-	if err := MigrateUserIdentities(DB); err != nil {
-		return fmt.Errorf("user identity migration: %w", err)
+	if err := InitializeUserIdentitySchema(DB); err != nil {
+		return fmt.Errorf("initialize user identity schema: %w", err)
 	}
 	if len(extraAutoMigrateModels) > 0 {
 		if err := DB.AutoMigrate(extraAutoMigrateModels...); err != nil {
 			return err
 		}
 	}
-	if err := InitializeUserAuthVersions(); err != nil {
-		return err
-	}
 	if err := EnsureLegacyAccessTokenRetireAt(common.GetTimestamp()); err != nil {
 		return fmt.Errorf("initialize legacy access token deadline: %w", err)
-	}
-	if err := InitializeExternalIdentityClaims(); err != nil {
-		return err
 	}
 	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
 		if err := ensureSubscriptionPlanTableSQLite(); err != nil {

@@ -10,27 +10,10 @@ import (
 	"gorm.io/gorm"
 )
 
-// Run after AutoMigrate. Conflicts stop startup without merging identities or
-// renumbering existing owners. Empty legacy identifiers remain unclaimed.
-func MigrateUserIdentities(db *gorm.DB) error {
+// InitializeUserIdentitySchema creates the case-insensitive username constraint
+// and reserves user IDs below 100001. Credential uniqueness belongs to User tags.
+func InitializeUserIdentitySchema(db *gorm.DB) error {
 	return db.Transaction(func(tx *gorm.DB) error {
-		// Normalize before adding unique indexes. NULL leaves unbound seed users unclaimed.
-		for _, column := range []string{"email", "phone", "wechat_unionid", "wechat_openid"} {
-			if err := tx.Model(&User{}).Where("TRIM("+column+") = ?", "").UpdateColumn(column, nil).Error; err != nil {
-				return err
-			}
-		}
-		if err := tx.Exec("UPDATE users SET email=LOWER(TRIM(email)) WHERE email IS NOT NULL").Error; err != nil {
-			return err
-		}
-		for _, column := range []string{"email", "phone", "wechat_unionid"} {
-			name := "ux_local_" + column
-			if !tx.Migrator().HasIndex(&User{}, name) {
-				if err := tx.Exec("CREATE UNIQUE INDEX " + name + " ON users (" + column + ")").Error; err != nil {
-					return err
-				}
-			}
-		}
 		if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
 			if !tx.Migrator().HasColumn(&User{}, "whale_username_key") {
 				if err := tx.Exec("ALTER TABLE users ADD COLUMN whale_username_key VARCHAR(191) GENERATED ALWAYS AS (LOWER(username)) VIRTUAL").Error; err != nil {
@@ -58,12 +41,11 @@ func MigrateUserIdentities(db *gorm.DB) error {
 		}
 		if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
 			return tx.Exec(`DO $$
- DECLARE seq regclass := pg_get_serial_sequence('users','id'); high bigint; used boolean; floor_id bigint;
+ DECLARE seq regclass := pg_get_serial_sequence('users','id'); high bigint; used boolean;
  BEGIN
  LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE;
  EXECUTE format('SELECT last_value, is_called FROM %s', seq) INTO high, used;
- SELECT GREATEST(COALESCE(MAX(id),0),100000) INTO floor_id FROM users;
- IF high < floor_id OR (high = floor_id AND NOT used) THEN PERFORM setval(seq, floor_id, true); END IF;
+ IF high < 100000 OR (high = 100000 AND NOT used) THEN PERFORM setval(seq, 100000, true); END IF;
  END $$`).Error
 		}
 		if err := tx.Exec("INSERT INTO sqlite_sequence(name,seq) SELECT 'users',100000 WHERE NOT EXISTS(SELECT 1 FROM sqlite_sequence WHERE name='users')").Error; err != nil {

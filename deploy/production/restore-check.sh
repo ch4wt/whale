@@ -8,7 +8,7 @@ if [[ $# != 2 || ! -f $1 || ! -f $2 ]]; then
 fi
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-compose=(docker compose --env-file "${DEPLOY_ENV_FILE:-/etc/whale/production.env}" -f "$script_dir/compose.yaml")
+compose=(docker compose --env-file "${DEPLOY_ENV_FILE:-$script_dir/../../.env}" -f "$script_dir/compose.yaml")
 stage=$(mktemp -d)
 scratch_db="whale_restore_$(openssl rand -hex 8)"
 created=false

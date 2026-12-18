@@ -18,7 +18,7 @@ if [[ $mode != --local ]]; then
 fi
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-compose=(docker compose --env-file "${DEPLOY_ENV_FILE:-/etc/whale/production.env}" -f "$script_dir/compose.yaml")
+compose=(docker compose --env-file "${DEPLOY_ENV_FILE:-$script_dir/../../.env}" -f "$script_dir/compose.yaml")
 backup_dir=${BACKUP_DIR:-/var/lib/whale-backup}
 retention_days=${LOCAL_RETENTION_DAYS:-3}
 [[ $retention_days =~ ^[1-9][0-9]{0,2}$ ]] || { printf 'Invalid LOCAL_RETENTION_DAYS.\n' >&2; exit 2; }
