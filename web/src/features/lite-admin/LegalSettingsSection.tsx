@@ -37,7 +37,7 @@ export function LegalSettingsSection() {
           )}
         </p>
       </div>
-      {role < 1000 ? (
+      {role < 100 ? (
         <p className='text-muted-foreground text-sm'>
           {t('Only root administrators can update service agreements.')}
         </p>
@@ -46,7 +46,7 @@ export function LegalSettingsSection() {
         <LegalUpload
           key={document.key}
           document={document}
-          canEdit={role >= 1000}
+          canEdit={role >= 100}
         />
       ))}
     </section>

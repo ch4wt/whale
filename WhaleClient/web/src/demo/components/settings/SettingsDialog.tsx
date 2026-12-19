@@ -139,7 +139,17 @@ const SettingsContent = ({
               {t(item.label)}
             </button>
           ))}
-          <div className={styles.navVersion}>{APP_VERSION}</div>
+          <div className={styles.navVersion}>
+            <div>{APP_VERSION}</div>
+            <a
+              href="https://beian.miit.gov.cn/"
+              target="_blank"
+              rel="noopener noreferrer"
+              style={{ display: "block", marginTop: 4, color: "inherit", textDecoration: "none", fontSize: 11 }}
+            >
+              浙ICP 备2026104549号-1
+            </a>
+          </div>
         </div>
         <div role="tabpanel" className={styles.content}>
           {section === "terms" ? (

@@ -118,6 +118,16 @@ export const LoginGate = ({ children }: { children: React.ReactNode }) => {
         >
           {mode === 'login' ? t('accountToRegister') : t('accountToLogin')}
         </button>
+        <div style={{ marginTop: 12, textAlign: 'center', fontSize: 12, opacity: 0.65 }}>
+          <a
+            href="https://beian.miit.gov.cn/"
+            target="_blank"
+            rel="noopener noreferrer"
+            style={{ color: 'inherit', textDecoration: 'none' }}
+          >
+            浙ICP 备2026104549号-1
+          </a>
+        </div>
       </div>
     </div>
   )

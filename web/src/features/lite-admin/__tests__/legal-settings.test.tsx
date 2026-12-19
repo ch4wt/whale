@@ -18,7 +18,7 @@ import { LegalSettingsSection } from '../LegalSettingsSection'
 
 const originalUser = useAuthStore.getState().auth.user
 beforeEach(() => {
-  useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 1000 })
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
   vi.spyOn(api, 'get').mockResolvedValue({
     data: { success: true, data: '# Current agreement' },
   })
@@ -125,7 +125,7 @@ it('keeps the selected draft visible when the server rejects publishing', async 
 })
 
 it('allows regular administrators to preview but disables uploads', async () => {
-  useAuthStore.getState().auth.setUser({ id: 2, username: 'admin', role: 100 })
+  useAuthStore.getState().auth.setUser({ id: 2, username: 'admin', role: 10 })
   renderSettings()
   expect(screen.getByLabelText('User Agreement')).toBeDisabled()
   expect(screen.getByLabelText('Privacy Policy')).toBeDisabled()
