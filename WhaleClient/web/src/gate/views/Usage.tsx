@@ -342,6 +342,30 @@ export const Usage = ({
 
   return (
     <div className="pf">
+      <header className="pf-mobile-bar">
+        <div className="pf-mobile-top">
+          <a className="pf-mobile-brand" href="/">
+            <img src="brand-avatar.png" alt="" />
+            <span>小虎鲸</span>
+            <span className="pf-badge">开放平台</span>
+          </a>
+          <a className="pf-mobile-chat" href="#chat">
+            <IconChat />
+            <span>进入对话</span>
+          </a>
+        </div>
+        <nav className="pf-mobile-tabs" aria-label="开放平台导航">
+          <a className={billingView ? "" : "on"} href="#usage">
+            用量信息
+          </a>
+          <button type="button" onClick={() => setRecharging(true)}>
+            充值
+          </button>
+          <a className={billingView ? "on" : ""} href="#billing">
+            账单
+          </a>
+        </nav>
+      </header>
       <aside className="pf-side">
         <a className="pf-logo" href="/">
           <img src="brand-avatar.png" alt="" />
