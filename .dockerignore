@@ -7,6 +7,7 @@ Makefile
 docs
 .eslintcache
 .gocache
+/.tmp-go-cache/
 /web/node_modules
 /web/dist
 **/.env
@@ -28,3 +29,5 @@ docs
 /WhaleClient/android-shell/assets/www/
 /deploy/production/admin-access.conf
 !THIRD-PARTY-LICENSES.md
+!setting/system_setting/user-agreement.md
+!setting/system_setting/privacy-policy.md
