@@ -1,6 +1,13 @@
 import type { zh } from "./zh.js";
 
 export const en = {
+  legalUserAgreement: "User Agreement",
+  legalPrivacyPolicy: "Privacy Policy",
+  legalView: "View",
+  legalLoading: "Loading agreement…",
+  legalLoadError: "Could not load the agreement. Please try again.",
+  legalRetry: "Retry",
+  legalEmpty: "This agreement has not been configured yet.",
   artifactHtmlTitle: "HTML interactive preview",
   artifactSvgTitle: "SVG graphic preview",
   artifactReady: "Ready to preview",

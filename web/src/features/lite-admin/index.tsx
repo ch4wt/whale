@@ -49,6 +49,7 @@ import { cn, withOccurrenceKeys } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { LedgerHealthPanel } from './LedgerHealthPanel'
+import { LegalSettingsSection } from './LegalSettingsSection'
 import { ProcurementSection } from './ProcurementSection'
 import {
   LITE_ADMIN_ELEVATED_CARD_CLASS,
@@ -2231,6 +2232,8 @@ function AdminPanel() {
                       <p className='text-[13px] text-[#64748B]'>读取中…</p>
                     )}
                   </div>
+
+                  <LegalSettingsSection />
 
                   <div className='text-[13px] text-[#526075] dark:text-[#94A3B8]'>
                     当前生效值：赠金 {money(settings.new_user_gift)}／倍率{' '}

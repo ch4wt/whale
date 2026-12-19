@@ -1,4 +1,11 @@
 export const zh = {
+  legalUserAgreement: "用户协议",
+  legalPrivacyPolicy: "隐私政策",
+  legalView: "查看",
+  legalLoading: "正在加载协议…",
+  legalLoadError: "协议加载失败，请重试",
+  legalRetry: "重试",
+  legalEmpty: "管理员尚未配置此协议",
   artifactHtmlTitle: "HTML 交互预览",
   artifactSvgTitle: "SVG 图形预览",
   artifactReady: "可直接预览",

@@ -7525,7 +7525,15 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Service Agreements": "Thỏa thuận dịch vụ",
+    "Upload a UTF-8 Markdown file (up to 1 MB), preview it, then publish to registration and system settings.": "Tải tệp Markdown UTF-8 (tối đa 1 MB), xem trước rồi xuất bản lên trang đăng ký và cài đặt.",
+    "Only root administrators can update service agreements.": "Chỉ quản trị viên cấp cao nhất mới có thể cập nhật thỏa thuận.",
+    "Selected file: {{name}}. Preview before publishing.": "Tệp đã chọn: {{name}}. Xem trước khi xuất bản.",
+    "Failed to load agreement. Please retry.": "Không thể tải thỏa thuận. Vui lòng thử lại.",
+    "Choose a Markdown file no larger than 1 MB.": "Chọn tệp Markdown không lớn hơn 1 MB.",
+    "The agreement must contain valid UTF-8 text.": "Thỏa thuận phải chứa văn bản UTF-8 hợp lệ và không trống.",
+    "Publish agreement": "Xuất bản thỏa thuận"
   },
   "Cannot unlink the last sign-in method": "Không thể hủy phương thức đăng nhập cuối cùng",
   "WeChat sign-in is being connected. Please use email for now.": "Đăng nhập WeChat đang được kết nối. Vui lòng dùng email.",

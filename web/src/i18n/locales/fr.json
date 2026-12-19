@@ -7525,7 +7525,15 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Service Agreements": "Conditions de service",
+    "Upload a UTF-8 Markdown file (up to 1 MB), preview it, then publish to registration and system settings.": "Importez un fichier Markdown UTF-8 (1 Mo max.), prévisualisez-le puis publiez-le pour l’inscription et les paramètres.",
+    "Only root administrators can update service agreements.": "Seuls les super administrateurs peuvent modifier les accords.",
+    "Selected file: {{name}}. Preview before publishing.": "Fichier : {{name}}. Vérifiez avant de publier.",
+    "Failed to load agreement. Please retry.": "Échec du chargement. Réessayez.",
+    "Choose a Markdown file no larger than 1 MB.": "Choisissez un fichier Markdown de 1 Mo maximum.",
+    "The agreement must contain valid UTF-8 text.": "L’accord doit contenir du texte UTF-8 valide et non vide.",
+    "Publish agreement": "Publier l’accord"
   },
   "Cannot unlink the last sign-in method": "Impossible de supprimer le dernier mode de connexion",
   "WeChat sign-in is being connected. Please use email for now.": "La connexion WeChat sera bientôt disponible. Utilisez votre e-mail.",

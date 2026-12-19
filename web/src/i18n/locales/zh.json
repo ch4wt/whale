@@ -7525,7 +7525,15 @@
     "Zhipu": "智谱",
     "Zhipu GLM": "智谱GLM",
     "Zhipu V4": "智谱 V4",
-    "Zoom": "缩放"
+    "Zoom": "缩放",
+    "Service Agreements": "服务协议",
+    "Upload a UTF-8 Markdown file (up to 1 MB), preview it, then publish to registration and system settings.": "上传 UTF-8 编码的 Markdown 文件（最大 1 MB），预览后发布，同步更新注册页和系统设置。",
+    "Only root administrators can update service agreements.": "仅超级管理员可更新服务协议。",
+    "Selected file: {{name}}. Preview before publishing.": "已选择：{{name}}，请预览后发布。",
+    "Failed to load agreement. Please retry.": "协议加载失败，请重试。",
+    "Choose a Markdown file no larger than 1 MB.": "请选择不超过 1 MB 的 Markdown 文件。",
+    "The agreement must contain valid UTF-8 text.": "协议须为有效的 UTF-8 文本，且内容不能为空。",
+    "Publish agreement": "发布协议"
   },
   "Cannot unlink the last sign-in method": "不能解绑最后一种登录方式",
   "WeChat sign-in is being connected. Please use email for now.": "微信登录接入中，请先使用邮箱登录",

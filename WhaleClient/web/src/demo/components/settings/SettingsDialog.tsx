@@ -1,3 +1,8 @@
+import {
+  getLegalServer,
+  LegalDocumentDialog,
+  useLegalDocument,
+} from "../../features/legal/LegalDocument.js";
 import clsx from "clsx";
 import { useRef, useState, type ReactNode } from "react";
 import {
@@ -447,16 +452,46 @@ const errorStatus = (key: TranslationKey, error: unknown): Status => ({
   error: true,
 });
 
-const TermsPanel = () => (
-  <div className={styles.terms}>
-    <p>小虎鲸是个人项目，与 DeepSeek 官方无关。</p>
-    <p>使用即表示你同意：不将本服务用于违法用途，不转售或公开传播接口凭据。</p>
-    <p>
-      对话记录与当前登录账号关联并同步至云端服务器，方便跨设备查看与管理；退出登录后将自动清理本机缓存。
-    </p>
-    <p>模型输出由上游服务提供商生成，可能存在错误，请自行判断。</p>
-  </div>
-);
+const TermsPanel = () => {
+  const t = useTranslate();
+  const [server] = useState(getLegalServer);
+  const legal = useLegalDocument(server);
+  return (
+    <>
+      <SettingCell
+        label={t("legalUserAgreement")}
+        status={null}
+        action={
+          <Button
+            variant="outlined"
+            size="m"
+            className={styles.cellButton}
+            onClick={() => legal.open("user-agreement")}
+          >
+            {t("legalView")}
+          </Button>
+        }
+      />
+      <SettingCell
+        label={t("legalPrivacyPolicy")}
+        status={null}
+        action={
+          <Button
+            variant="outlined"
+            size="m"
+            className={styles.cellButton}
+            onClick={() => legal.open("privacy-policy")}
+          >
+            {t("legalView")}
+          </Button>
+        }
+      />
+      {legal.document ? (
+        <LegalDocumentDialog kind={legal.document} server={server} onClose={legal.close} />
+      ) : null}
+    </>
+  );
+};
 
 const SettingCell = ({
   label,

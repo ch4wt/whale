@@ -18,6 +18,7 @@ import { useTranslate } from '../../demo/i18n/index.js'
 import { useIsMobile, useMobileViewport } from '../../demo/app/viewport.js'
 import { Button } from '../../demo/components/base/Button.js'
 import { ApiError, normalizeServer, request } from '../api/http.js'
+import { LegalDocumentDialog, useLegalDocument } from '../../demo/features/legal/LegalDocument.js'
 import { Turnstile } from './Turnstile.js'
 
 const LAST_SERVER = 'whaleclient:server'
@@ -83,7 +84,7 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
   const [answer, setAnswer] = useState('')
   const [sending, setSending] = useState(false)
   const [remaining, setRemaining] = useState(0)
-  const [legal, setLegal] = useState('')
+  const legal = useLegalDocument(api)
   const [retry, setRetry] = useState(0)
   const [loadError, setLoadError] = useState<'whaleAuthMissing' | 'whaleAuthUnavailable'>()
   const pendingImage = useRef(false)
@@ -156,14 +157,6 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
     } finally {
       setSending(false)
       submittingRef.current = false
-    }
-  }
-  const openLegal = async (path: string) => {
-    try {
-      const text = await request<unknown>(api, '/api/' + path)
-      setLegal(typeof text === 'string' && text ? text : t('whaleEmpty'))
-    } catch (err) {
-      setError((err as Error).message)
     }
   }
   useEffect(() => {
@@ -566,25 +559,14 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
                       <input type='checkbox' checked={agreed} onChange={(e) => setAgreed(e.target.checked)} />
                       {t('whaleAgree')}
                     </label>
-                    <button type='button' onClick={() => openLegal('user-agreement')}>
+                    <button type='button' onClick={() => legal.open('user-agreement')}>
                       {t('whaleTerms')}
                     </button>
                     {t('whaleAnd')}
-                    <button type='button' onClick={() => openLegal('privacy-policy')}>
+                    <button type='button' onClick={() => legal.open('privacy-policy')}>
                       {t('whalePrivacy')}
                     </button>
                   </div>
-                  {legal && (
-                    <dialog
-                      ref={(node) => {
-                        if (node && !node.open) node.showModal()
-                      }}
-                      onCancel={() => setLegal('')}
-                    >
-                      <p>{legal}</p>
-                      <Button onClick={() => setLegal('')}>{t('whaleClose')}</Button>
-                    </dialog>
-                  )}
                 </>
               )}
             </>
@@ -596,13 +578,12 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
               <input type='checkbox' checked={agreed} onChange={(event) => setAgreed(event.target.checked)} />
               {t('whaleAgree')}
             </label>
-            <button type='button' onClick={() => openLegal('user-agreement')}>
+            <button type='button' onClick={() => legal.open('user-agreement')}>
               {t('whaleTerms')}
             </button>
-            <button type='button' onClick={() => openLegal('privacy-policy')}>
+            <button type='button' onClick={() => legal.open('privacy-policy')}>
               {t('whalePrivacy')}
             </button>
-            {legal && <p>{legal}</p>}
           </div>
         )}
         {showPassword && showTurnstile ? (
@@ -613,6 +594,10 @@ export const Login = ({ onDone }: { onDone: (auth: StoredAuth) => void }) => {
             onExpire={() => setTurnstileToken('')}
             onError={setError}
           />
+        ) : null}
+
+        {legal.document ? (
+          <LegalDocumentDialog kind={legal.document} server={api} onClose={legal.close} />
         ) : null}
 
         {error ? <Alert tone='error'>{error}</Alert> : null}

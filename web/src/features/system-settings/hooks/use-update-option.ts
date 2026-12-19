@@ -43,6 +43,8 @@ const STATUS_RELATED_KEYS = new Set([
   'general_setting.custom_currency_exchange_rate',
   'oidc.display_name',
   'ServerAddress',
+  'legal.user_agreement',
+  'legal.privacy_policy',
   'passkey.enabled',
   'passkey.rp_id',
   'passkey.legacy_rp_ids',
@@ -61,6 +63,19 @@ export function useUpdateOption() {
       if (data.success) {
         // Always refresh system-options
         queryClient.invalidateQueries({ queryKey: ['system-options'] })
+
+        if (
+          variables.key === 'legal.user_agreement' ||
+          variables.key === 'legal.privacy_policy'
+        ) {
+          queryClient.invalidateQueries({
+            queryKey: [
+              variables.key === 'legal.user_agreement'
+                ? 'user-agreement'
+                : 'privacy-policy',
+            ],
+          })
+        }
 
         // If updating frontend-display-related config, also refresh status
         if (STATUS_RELATED_KEYS.has(variables.key)) {

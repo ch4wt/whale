@@ -30,6 +30,7 @@ import { Landing } from './gate/views/Landing.js'
 import { Usage } from './gate/views/Usage.js'
 import { PhoneBinding } from './gate/views/PhoneBinding.js'
 import { Login } from './gate/views/Login.js'
+import { getLegalServer, LegalDocumentPage } from './demo/features/legal/LegalDocument.js'
 import './gate/styles/app.css'
 
 /** demo 的界面从 localStorage 读 Key；登录拿到 API Key 后写进去再渲染 */
@@ -293,4 +294,13 @@ const Root = () => {
   return <Login onDone={handleLoginDone} />
 }
 
-createRoot(document.getElementById('root') as HTMLElement).render(<Root />)
+// Legal pages are public and do not restore or prepare an authenticated chat session.
+const legalMatch = /^#legal\/(user-agreement|privacy-policy)(?:\?(.*))?$/.exec(location.hash)
+const legalKind = legalMatch?.[1]
+let legalPage = <Root />
+if (legalKind === 'user-agreement' || legalKind === 'privacy-policy') {
+  const server = new URLSearchParams(legalMatch?.[2]).get('server')
+  const legalServer = server && /^https?:\/\//i.test(server) ? server : getLegalServer()
+  legalPage = <LegalDocumentPage kind={legalKind} server={legalServer} />
+}
+createRoot(document.getElementById('root') as HTMLElement).render(legalPage)
