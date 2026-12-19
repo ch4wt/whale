@@ -139,17 +139,7 @@ const SettingsContent = ({
               {t(item.label)}
             </button>
           ))}
-          <div className={styles.navVersion}>
-            <div>{APP_VERSION}</div>
-            <a
-              href="https://beian.miit.gov.cn/"
-              target="_blank"
-              rel="noopener noreferrer"
-              style={{ display: "block", marginTop: 4, color: "inherit", textDecoration: "none", fontSize: 11 }}
-            >
-              浙ICP 备2026104549号-1
-            </a>
-          </div>
+          <div className={styles.navVersion}>{APP_VERSION}</div>
         </div>
         <div role="tabpanel" className={styles.content}>
           {section === "terms" ? (
@@ -163,6 +153,24 @@ const SettingsContent = ({
               <TtsVoiceSetting />
               <LocationSetting />
               {isMobile ? <AutoCollapseThinkingSetting /> : null}
+              <div
+                style={{
+                  marginTop: 32,
+                  paddingTop: 12,
+                  textAlign: "center",
+                  fontSize: 12,
+                  color: "var(--dsw-alias-label-tertiary, #8c8c8c)",
+                }}
+              >
+                <a
+                  href="https://beian.miit.gov.cn/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{ color: "inherit", textDecoration: "none" }}
+                >
+                  浙ICP 备2026104549号-1
+                </a>
+              </div>
             </>
           ) : (
             <>
