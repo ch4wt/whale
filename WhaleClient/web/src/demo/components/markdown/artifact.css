@@ -1,0 +1,98 @@
+.whale-artifact-card {
+  margin: 16px 0;
+  padding: 16px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 14px;
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
+  font-size: 14px;
+}
+.whale-artifact-heading,
+.whale-artifact-actions,
+.whale-artifact-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.whale-artifact-heading strong {
+  overflow-wrap: anywhere;
+}
+.whale-artifact-heading span,
+.whale-artifact-actions > span {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+}
+.whale-artifact-actions {
+  margin-top: 12px;
+}
+.whale-artifact-actions > span {
+  margin-right: auto;
+}
+.whale-artifact-panel.whale-artifact-panel {
+  width: min(1100px, calc(100vw - 48px));
+  height: 90dvh;
+  max-height: 100dvh;
+  min-height: 0;
+  padding: 20px;
+  overscroll-behavior: contain;
+}
+.whale-artifact-main.whale-artifact-main {
+  flex: 1;
+  min-height: 0;
+}
+.whale-artifact-body {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+}
+.whale-artifact-toolbar {
+  flex-shrink: 0;
+}
+.whale-artifact-toolbar [aria-pressed="true"] {
+  background: var(--dsw-alias-interactive-bg-active);
+}
+.whale-artifact-frame {
+  width: 100%;
+  flex: 1;
+  min-height: 0;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-base);
+}
+.whale-artifact-source {
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+.whale-artifact-source pre {
+  white-space: pre;
+  overflow: auto;
+}
+.whale-artifact-error {
+  color: var(--dsw-alias-state-error-primary);
+  background: var(--dsw-alias-interactive-bg-hover-danger);
+  padding: 8px 12px;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+  max-height: 96px;
+  overflow: auto;
+  flex-shrink: 0;
+}
+@media (max-width: 640px) {
+  .whale-artifact-panel.whale-artifact-panel {
+    width: 100vw;
+    max-width: 100vw;
+    height: 100dvh;
+    border-radius: 0;
+    padding: calc(12px + env(safe-area-inset-top, 0px)) 12px
+      calc(12px + env(safe-area-inset-bottom, 0px));
+  }
+  .whale-artifact-toolbar {
+    gap: 6px;
+  }
+}

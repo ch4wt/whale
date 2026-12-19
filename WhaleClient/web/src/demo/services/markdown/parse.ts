@@ -6,6 +6,7 @@ import { mathFromMarkdown } from 'mdast-util-math'
 import { gfm } from 'micromark-extension-gfm'
 import { math } from 'micromark-extension-llm-math'
 import type { Source } from '../chat/view.js'
+import { isFenceClosed } from '../../components/markdown/artifactUtils.js'
 import { normalizeDisplayMath } from './normalizeMath.js'
 
 /** 正文里的 [citation:N]，已换成对应来源 */
@@ -15,6 +16,10 @@ export interface CitationNode extends MdAstNode {
 }
 
 declare module 'mdast' {
+  interface CodeData {
+    artifactClosed?: boolean
+  }
+
   interface RootContentMap {
     citation: CitationNode
   }
@@ -64,6 +69,9 @@ export function toMdAst(
   const simplify = (node: Nodes): Nodes[] => {
     if ('children' in node) {
       ;(node as Parent).children = node.children.flatMap(simplify) as RootContent[]
+    }
+    if (node.type === 'code') {
+      node.data = { ...node.data, artifactClosed: isFenceClosed(raw(node), node.value) }
     }
     switch (node.type) {
       case 'link':

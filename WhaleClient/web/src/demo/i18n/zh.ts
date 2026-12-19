@@ -1,4 +1,13 @@
 export const zh = {
+  artifactHtmlTitle: "HTML 交互预览",
+  artifactSvgTitle: "SVG 图形预览",
+  artifactReady: "可直接预览",
+  artifactGenerating: "生成中…",
+  artifactPreview: "预览",
+  artifactCode: "代码",
+  artifactRefresh: "刷新",
+  artifactDownload: "下载",
+
   whaleLogin: "登录",
   whaleSignup: "注册",
   whaleAccount: "邮箱 / 用户名",

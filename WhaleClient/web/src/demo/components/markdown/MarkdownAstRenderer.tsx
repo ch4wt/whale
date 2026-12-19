@@ -197,6 +197,7 @@ const MarkdownBlockContentOrDefinitionContent = memo(
               key={index}
               code={node.value}
               infostring={node.lang || 'text'}
+              closed={node.data?.artifactClosed === true}
               loading={loading}
             />
           )

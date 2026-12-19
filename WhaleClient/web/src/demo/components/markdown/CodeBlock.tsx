@@ -11,6 +11,8 @@ import { showToast } from '../base/toastState.js'
 import { copyText } from '../../utils/clipboard.js'
 import { MermaidDiagram } from './MermaidDiagram.js'
 import styles from './CodeBlock.module.css'
+import { identifyArtifact } from './artifactUtils.js'
+import { ArtifactCard } from './ArtifactCard.js'
 
 /** 代码块标题栏：左侧语言名，右侧复制 */
 const CodeInfoRow = ({
@@ -70,7 +72,7 @@ const CodeInfoRow = ({
 }
 
 /** 代码块：语言包按需加载，不支持或尚未加载的语言按纯文本显示 */
-export const CodeBlock = memo(function CodeBlock({
+const SourceCodeBlock = memo(function SourceCodeBlock({
   code,
   infostring,
   loading = false,
@@ -121,3 +123,22 @@ export const CodeBlock = memo(function CodeBlock({
     </div>
   )
 })
+
+export const CodeBlock = memo(function CodeBlock(props: {
+  code: string;
+  infostring: string;
+  loading?: boolean;
+  closed?: boolean;
+}) {
+  const kind = identifyArtifact(props.infostring, props.code);
+  const source = <SourceCodeBlock {...props} />;
+  if (!kind) return source;
+  return (
+    <ArtifactCard
+      code={props.code}
+      kind={kind}
+      ready={!props.loading && props.closed === true}
+      source={source}
+    />
+  );
+});

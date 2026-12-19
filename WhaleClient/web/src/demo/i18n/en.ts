@@ -1,6 +1,15 @@
 import type { zh } from "./zh.js";
 
 export const en = {
+  artifactHtmlTitle: "HTML interactive preview",
+  artifactSvgTitle: "SVG graphic preview",
+  artifactReady: "Ready to preview",
+  artifactGenerating: "Generating…",
+  artifactPreview: "Preview",
+  artifactCode: "Code",
+  artifactRefresh: "Refresh",
+  artifactDownload: "Download",
+
   whaleLogin: "Sign in",
   whaleSignup: "Register",
   whaleAccount: "Email / username",

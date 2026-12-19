@@ -131,7 +131,7 @@ const StepItem = ({
         <ContentItem isLast={isLast} active={thinking}>
           <Markdown
             content={step.blocks.map((block) => block.thinking).join('')}
-            loading={thinking}
+            loading={streaming}
             cacheKey={`${message.id}-${step.key}`}
             disableLink
           />
@@ -143,7 +143,7 @@ const StepItem = ({
         <ContentItem isLast={isLast} active={false}>
           <Markdown
             content={step.markdown}
-            loading={streaming && isLast}
+            loading={streaming}
             cacheKey={`${message.id}-${step.key}`}
             disableLink={false}
             sources={sources}
