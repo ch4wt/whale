@@ -205,6 +205,7 @@ export const zh = {
   settingsTtsVoiceStella: "海星（女声）",
   settingsTtsVoiceTide: "暗潮（男声）",
   settingsLocation: "位置信息",
+  settingsAutoCollapseThinking: "思考内容自动折叠",
   settingsLocationProvince: "请选择省份/地区",
   settingsLocationCity: "请选择市",
   settingsLocationRegion: "请选择国家或地区",

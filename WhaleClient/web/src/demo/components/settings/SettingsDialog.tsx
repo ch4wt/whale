@@ -20,6 +20,7 @@ import { useChatStore } from "../../services/chat/store.js";
 import { regionCodes, getRegionName, provinces } from "../../services/location.js";
 import {
   isChineseBrowser,
+  setAutoCollapseThinking,
   setLocale,
   setLocation,
   setThemePreference,
@@ -27,6 +28,7 @@ import {
   useSettings,
   type ThemePreference,
 } from "../../services/settings.js";
+import { useIsMobile } from "../../app/viewport.js";
 import { APP_VERSION } from "../../app/version.js";
 import { useTranslate, type TranslationKey, type TranslationMessage } from "../../i18n/index.js";
 import { Button } from "../base/Button.js";
@@ -97,6 +99,7 @@ const SettingsContent = ({
   historyImport: ReturnType<typeof useHistoryImport>;
 }) => {
   const t = useTranslate();
+  const isMobile = useIsMobile();
   // 打开时按调用方指定的分组选中，之后在弹窗内切换
   const [section, setSection] = useState(() => useSettingsDialog.getState().section);
   const historyDelete = useHistoryDelete();
@@ -144,6 +147,7 @@ const SettingsContent = ({
               <LocaleSetting />
               <TtsVoiceSetting />
               <LocationSetting />
+              {isMobile ? <AutoCollapseThinkingSetting /> : null}
             </>
           ) : (
             <>
@@ -306,6 +310,30 @@ const LocationSetting = () => {
             />
           )}
         </div>
+      }
+    />
+  );
+};
+
+const AutoCollapseThinkingSetting = () => {
+  const t = useTranslate();
+  const autoCollapseThinking = useSettings((state) => state.autoCollapseThinking);
+  const label = t("settingsAutoCollapseThinking");
+  return (
+    <SettingCell
+      label={label}
+      status={null}
+      action={
+        <button
+          type="button"
+          role="switch"
+          aria-checked={autoCollapseThinking}
+          aria-label={label}
+          className={clsx(styles.switch, autoCollapseThinking && styles.switchChecked)}
+          onClick={() => setAutoCollapseThinking(!autoCollapseThinking)}
+        >
+          <span className={styles.switchThumb} />
+        </button>
       }
     />
   );

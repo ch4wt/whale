@@ -49,6 +49,9 @@ declare const styles: {
   readonly "accountExpandForm": string;
   readonly "accountInput": string;
   readonly "accountError": string;
+  readonly "switch": string;
+  readonly "switchChecked": string;
+  readonly "switchThumb": string;
 };
 export = styles;
 

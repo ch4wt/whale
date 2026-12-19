@@ -1,14 +1,21 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 
 /** 窄于 768px 按移动端布局 */
-const query = globalThis.window?.matchMedia?.('not all and (min-width: 768px)')
+const MEDIA_QUERY = 'not all and (min-width: 768px)'
+const query = globalThis.window?.matchMedia?.(MEDIA_QUERY)
 
 const subscribe = (onChange: () => void) => {
-  query?.addEventListener('change', onChange)
-  return () => query?.removeEventListener('change', onChange)
+  const mql = globalThis.window?.matchMedia?.(MEDIA_QUERY) ?? query
+  mql?.addEventListener('change', onChange)
+  return () => mql?.removeEventListener('change', onChange)
 }
 
-export const useIsMobile = () => useSyncExternalStore(subscribe, () => query?.matches ?? false, () => false)
+export const useIsMobile = () =>
+  useSyncExternalStore(
+    subscribe,
+    () => (globalThis.window?.matchMedia?.(MEDIA_QUERY) ?? query)?.matches ?? false,
+    () => false
+  )
 
 const preventPageScroll = (event: TouchEvent) => {
   if (event.touches.length !== 1) {

@@ -210,6 +210,7 @@ export const en = {
   settingsTtsVoiceStella: "Stella (female)",
   settingsTtsVoiceTide: "Tide (male)",
   settingsLocation: "Location",
+  settingsAutoCollapseThinking: "Auto-collapse thinking",
   settingsLocationProvince: "Select province/region",
   settingsLocationCity: "Select city",
   settingsLocationRegion: "Select country or region",

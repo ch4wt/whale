@@ -1,6 +1,8 @@
 import { useTranslate } from '../../i18n/index.js'
 import clsx from 'clsx'
-import { memo, useEffect, useState, type ReactNode } from 'react'
+import { memo, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useIsMobile } from '../../app/viewport.js'
+import { useSettings } from '../../services/settings.js'
 import {
   IconBrowseOutline16,
   IconBrowseWarningOutline16,
@@ -65,7 +67,24 @@ export const ReplyArea = memo(function ReplyArea({
   hasResponse: boolean
 }) {
   useTranslate()
-  const [open, setOpen] = useState(true)
+  const isMobile = useIsMobile()
+  const autoCollapseThinking = useSettings((state) => state.autoCollapseThinking)
+  const shouldAutoCollapse = isMobile && autoCollapseThinking
+  const finished = hasResponse || !streaming
+  const [open, setOpen] = useState(() => !(shouldAutoCollapse && finished))
+  const userToggledRef = useRef(false)
+  const prevMessageIdRef = useRef(message.id)
+  useEffect(() => {
+    if (prevMessageIdRef.current !== message.id) {
+      prevMessageIdRef.current = message.id
+      userToggledRef.current = false
+      setOpen(!(shouldAutoCollapse && finished))
+      return
+    }
+    if (!userToggledRef.current) {
+      setOpen(!(shouldAutoCollapse && finished))
+    }
+  }, [message.id, shouldAutoCollapse, finished])
   const titleActive = streaming && !hasResponse
   useTicker(titleActive, 1000)
   if (view.steps.length === 0 && !(message.thinking && streaming)) {
@@ -78,7 +97,13 @@ export const ReplyArea = memo(function ReplyArea({
   return (
     <div className={styles.area}>
       {title ? (
-        <div className={styles.title} onClick={() => setOpen((value) => !value)}>
+        <div
+          className={styles.title}
+          onClick={() => {
+            userToggledRef.current = true
+            setOpen((value) => !value)
+          }}
+        >
           <span className={clsx(styles.titleIcon, stopped && styles.stoppedIcon)}>
             <IconThinkOutline16 />
           </span>
